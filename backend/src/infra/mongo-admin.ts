@@ -1,5 +1,8 @@
-import { MongoClient } from 'mongodb';
+import { MongoClient, type MongoClientOptions } from 'mongodb';
 import type { MongoAdmin } from '../ports.js';
+
+/** Opcje klienta administracji: wybór serwera do 5 s i limit bezczynności gniazda (AUD-112), żeby zawieszone Mongo nie trzymało purge w transakcji. */
+export const mongoAdminClientOptions = (socketTimeoutMs: number): MongoClientOptions => ({ serverSelectionTimeoutMS: 5000, socketTimeoutMS: socketTimeoutMs });
 
 /**
  * Administracja Mongo: baza + użytkownik z rolą readWrite WYŁĄCZNIE na własną bazę (brak ról clusterowych, brak dostępu do innych baz).
@@ -7,8 +10,8 @@ import type { MongoAdmin } from '../ports.js';
  */
 export class MongoAdminImpl implements MongoAdmin {
   private client: MongoClient;
-  constructor(adminUri: string) {
-    this.client = new MongoClient(adminUri, { serverSelectionTimeoutMS: 5000 });
+  constructor(adminUri: string, socketTimeoutMs = 60_000) {
+    this.client = new MongoClient(adminUri, mongoAdminClientOptions(socketTimeoutMs));
   }
   private async admin() {
     await this.client.connect();

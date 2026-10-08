@@ -14,6 +14,8 @@ import { validateSubdomain } from '../domain/subdomain.js';
  *                                             tylko sieć ns-saas w NetworkingConfig, bez Cmd/Entrypoint, obraz z allowlisty (repo[:tag|@digest]),
  *                                             etykiety tylko saas* i Traefik dla routera ns-<sub> z regułą Host(`<sub>.<baseDomain>`))
  *  - POST /containers/{id}/(start|stop|restart), DELETE /containers/{id} → tylko kontenery z saas=true
+ *  - POST /containers/{id}/rename?name=…    → tylko kontener z saas=true i tylko zamiana ns-<sub> ↔ ns-<sub>.old tej samej subdomeny;
+ *                                             etykieta i nazwa z rozwiązanego kontenera (recreate trzyma stary kontener do udanej sondy nowego, AUD-010)
  *  - WSZYSTKO inne (exec, attach, logs, images, volumes, networks, build, swarm, secrets, system, ...) → 403
  */
 export interface GuardPolicy {
@@ -38,6 +40,8 @@ export const defaultPolicy = (o: Partial<GuardPolicy> = {}): GuardPolicy => ({
 
 export type Decision = { allow: true; rewriteQuery?: string } | { allow: false; reason: string };
 export type LabelLookup = (idOrName: string) => Promise<Record<string, string> | null>; // null = kontener nie istnieje
+/** Rozwiązany kontener (inspect po id albo nazwie): etykiety i aktualna nazwa bez „/”; null = kontener nie istnieje. */
+export type ContainerLookup = (idOrName: string) => Promise<{ labels: Record<string, string>; name: string } | null>;
 
 const ID = '[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}';
 
@@ -107,7 +111,21 @@ export function validateCreateBody(body: any, name: string | null, p: GuardPolic
   return null;
 }
 
-export async function evaluate(method: string, rawUrl: string, body: unknown, lookup: LabelLookup, p: GuardPolicy): Promise<Decision> {
+/**
+ * Zmiana nazwy tylko w parze `ns-<sub>` ↔ `ns-<sub>.old` tej samej, poprawnej i niezastrzeżonej subdomeny (AUD-010, decyzja właściciela 8.10).
+ * `from` to aktualna nazwa rozwiązanego kontenera, nie identyfikator z adresu żądania.
+ */
+export function validateRename(from: string, to: string | null, p: GuardPolicy): string | null {
+  const isOld = from.endsWith('.old');
+  const base = isOld ? from.slice(0, -'.old'.length) : from;
+  if (!p.namePattern.test(base)) return 'container name must match ns-<subdomain>';
+  const sub = validateSubdomain(base.slice(3), p.reservedExtra ?? [], p.hostSuffix ?? '');
+  if (!sub.ok || sub.name !== base.slice(3)) return 'container name must use a valid, non-reserved subdomain';
+  if (to !== (isOld ? base : `${base}.old`)) return 'rename only between ns-<sub> and ns-<sub>.old';
+  return null;
+}
+
+export async function evaluate(method: string, rawUrl: string, body: unknown, lookup: LabelLookup, p: GuardPolicy, resolve?: ContainerLookup): Promise<Decision> {
   const u = new URL(rawUrl, 'http://guard');
   const path = u.pathname.replace(/^\/v\d+\.\d+/, '');
   const deny = (reason: string): Decision => ({ allow: false, reason });
@@ -131,29 +149,55 @@ export async function evaluate(method: string, rawUrl: string, body: unknown, lo
   }
   if (method === 'POST' && (m = path.match(new RegExp(`^/containers/(${ID})/(start|stop|restart)$`)))) return saas(m[1]);
   if (method === 'DELETE' && (m = path.match(new RegExp(`^/containers/(${ID})$`)))) return saas(m[1]);
+  if (method === 'POST' && resolve && (m = path.match(new RegExp(`^/containers/(${ID})/rename$`)))) {
+    const c = await resolve(m[1]);
+    if (!c) return deny('container not found');
+    if (c.labels.saas !== 'true') return deny('container is not managed (label saas=true missing)');
+    const why = validateRename(c.name, u.searchParams.get('name'), p);
+    return why ? deny(why) : { allow: true };
+  }
   return deny(`${method} ${path} is not allowed`);
 }
 
-/** Serwer proxy: nasłuch TCP (w sieci backend), upstream = unix socket Dockera. */
-export function createGuardServer(o: { upstreamSocket: string; policy?: GuardPolicy; log?: (m: string) => void }): Server {
+/**
+ * Limit całego żądania do socketu Dockera (AUD-112): dłuższy niż najdłuższy limit orchestratora (DOCKER_STOP_TIMEOUT_MS, domyślnie 90 s), więc
+ * prawidłowe zatrzymanie kontenera (stop t=15 s) przechodzi, a zawieszony Docker nie trzyma gniazd guarda bez końca.
+ */
+export const GUARD_UPSTREAM_TIMEOUT_MS = 120_000;
+class UpstreamTimeout extends Error {
+  constructor(ms: number) {
+    super(`upstream timeout after ${ms} ms`);
+    this.name = 'UpstreamTimeout';
+  }
+}
+
+/** Serwer proxy: nasłuch TCP (w sieci backend), upstream = unix socket Dockera. Upstream bez odpowiedzi w `upstreamTimeoutMs` = 504. */
+export function createGuardServer(o: { upstreamSocket: string; policy?: GuardPolicy; log?: (m: string) => void; upstreamTimeoutMs?: number }): Server {
   const policy = o.policy ?? defaultPolicy();
   const log = o.log ?? (() => {});
+  const timeoutMs = o.upstreamTimeoutMs ?? GUARD_UPSTREAM_TIMEOUT_MS;
   const up = (method: string, path: string, headers: Record<string, any>, body?: Buffer): Promise<{ status: number; headers: any; body: Buffer }> =>
     new Promise((resolve, reject) => {
       const r = httpRequest({ socketPath: o.upstreamSocket, method, path, headers }, (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => resolve({ status: res.statusCode ?? 502, headers: res.headers, body: Buffer.concat(chunks) }));
+        res.on('error', reject);
       });
+      // zawieszony Docker (pełny dysk, aktualizacja Container Station): żądanie przerwane, orchestrator dostaje 504 zamiast czekać bez końca
+      const timer = setTimeout(() => { const e = new UpstreamTimeout(timeoutMs); r.destroy(e); reject(e); }, timeoutMs);
+      r.on('close', () => clearTimeout(timer));
       r.on('error', reject);
       r.end(body);
     });
-  const lookup: LabelLookup = async (id) => {
+  const resolve: ContainerLookup = async (id) => {
     const r = await up('GET', `/containers/${encodeURIComponent(id)}/json`, {});
     if (r.status === 404) return null;
     if (r.status !== 200) throw new Error(`lookup failed ${r.status}`);
-    return JSON.parse(r.body.toString()).Config?.Labels ?? {};
+    const c = JSON.parse(r.body.toString());
+    return { labels: c.Config?.Labels ?? {}, name: String(c.Name ?? '').replace(/^\//, '') };
   };
+  const lookup: LabelLookup = async (id) => (await resolve(id))?.labels ?? null;
   const readBody = (req: IncomingMessage) =>
     new Promise<Buffer>((resolve, reject) => {
       const chunks: Buffer[] = [];
@@ -168,7 +212,7 @@ export function createGuardServer(o: { upstreamSocket: string; policy?: GuardPol
       const raw = await readBody(req);
       let parsed: unknown = undefined;
       if (raw.length) { try { parsed = JSON.parse(raw.toString()); } catch { return send(400, 'invalid json'); } }
-      const d = await evaluate(req.method ?? 'GET', req.url ?? '/', parsed, lookup, policy);
+      const d = await evaluate(req.method ?? 'GET', req.url ?? '/', parsed, lookup, policy, resolve);
       if (!d.allow) { log(`DENY ${req.method} ${req.url}: ${d.reason}`); return send(403, `docker-guard: ${d.reason}`); }
       const url = new URL(req.url ?? '/', 'http://guard');
       const path = url.pathname + (d.rewriteQuery ?? url.search);
@@ -178,7 +222,8 @@ export function createGuardServer(o: { upstreamSocket: string; policy?: GuardPol
       res.end(r.body);
     } catch (e) {
       log(`ERROR ${(e as Error).message}`);
-      send(502, 'docker-guard: upstream error');
+      if (e instanceof UpstreamTimeout) send(504, 'docker-guard: upstream timeout');
+      else send(502, 'docker-guard: upstream error');
     }
   });
 }

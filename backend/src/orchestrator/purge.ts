@@ -7,6 +7,7 @@ import { applyEvent, lockSub } from '../services/subscriptions.js';
 import { purgeAapsForSubscription } from '../services/aaps/cleanup.js';
 import { gdprPurgeWaitsForProvider } from '../services/provider-cancellations.js';
 import { eraseAccount as eraseAccountData, eraseShiftAndShare } from '../services/retention.js';
+import { previousContainerName } from './reconcile.js';
 import { unpublishRoute } from './routing.js';
 
 export type PurgeResult = 'deleted' | 'not_due' | 'not_applicable' | 'waiting_for_provider';
@@ -36,6 +37,7 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
     for (const i of insts) {
       await unpublishRoute(ctx, i.subdomain);
       await ctx.runtime.remove(containerNameFor(i.subdomain));
+      await ctx.runtime.remove(previousContainerName(containerNameFor(i.subdomain))); // stary kontener z przerwanego recreate (ma te same sekrety w ENV)
       if (i.mongo_db && i.mongo_user) await ctx.mongo.dropTenant({ db: i.mongo_db, user: i.mongo_user });
       const bk = (await tx.query('SELECT id, object_key FROM backups WHERE instance_id=$1', [i.id])).rows;
       for (const b of bk) await ctx.storage.delete(b.object_key);

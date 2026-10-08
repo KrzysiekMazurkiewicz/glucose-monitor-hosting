@@ -19,6 +19,7 @@ import { capacitySnapshot } from './capacity.js';
 import { runDomainCutover } from '../services/domain-cutover.js';
 import { reconcileRoutes } from './routing.js';
 import { purgeSubscription } from './purge.js';
+import { RECONCILE_FAILED_AFTER } from './reconcile.js';
 import { aapsDispatcherTick, type TickResult as AapsTick } from '../services/aaps/dispatcher.js';
 import { aapsHousekeeping, type HousekeepingReport } from '../services/aaps/cleanup.js';
 import { containerNameFor } from '../services/instance-spec.js';
@@ -484,11 +485,16 @@ export async function healthCheck(ctx: Ctx, opts: { budgetMs?: number; concurren
   return { checked, unhealthy };
 }
 
+/** Po RECONCILE_FAILED_AFTER nieudanych zadaniach z rzędu sweep ponawia reconcile instancji najwyżej co tyle, a nie co minutę (admin ma już wpis). */
+const RECONCILE_RETRY_AFTER_FAILED_MS = 15 * 60_000;
+
 /**
  * Odtwarza zadania zgubione po commicie (awaria Redisa między COMMIT a enqueue):
- *  - instancje zapłaconych subskrypcji (provisioning) bez postępu > 2 min -> instance.provision
- *  - instancje, których stan kontenera nie zgadza się ze stanem subskrypcji -> instance.reconcile
- * Zadania są idempotentne, a jobId zawiera minutę, więc nie zalewa kolejki.
+ *  - instancje zapłaconych subskrypcji (provisioning) bez postępu > 2 min -> instance.provision (jobId z minutą, zadania są idempotentne)
+ *  - instancje, których stan kontenera nie zgadza się ze stanem subskrypcji, oraz działające instancje, których sonda nie odpowiada, a Docker nie zna
+ *    ich kontenera albo ten stoi (AUD-010) -> instance.reconcile ze stałym jobId na instancję: dopóki zadanie czeka albo jest ponawiane, sweep niczego
+ *    nie dokłada, a zakończone znika z kolejki (nie leży 14 dni w Redisie). Po RECONCILE_FAILED_AFTER porażkach z rzędu (licznik w instances,
+ *    audit instance.reconcile_failed) ponowienie najwyżej co RECONCILE_RETRY_AFTER_FAILED_MS.
  */
 export async function sweepLostJobs(ctx: Ctx): Promise<number> {
   const now = ctx.clock.now();
@@ -506,16 +512,32 @@ export async function sweepLostJobs(ctx: Ctx): Promise<number> {
     await ctx.queue.enqueue('instance.provision', { instanceId: r.id }, { jobId: `prov-sweep-${r.id}-${minute}` });
     n++;
   }
+  const retry = `(i.reconcile_failures < $2 OR i.reconcile_failed_at IS NULL OR i.reconcile_failed_at <= $3)`;
+  const retryParams = [ctx.config.hostId, RECONCILE_FAILED_AFTER, new Date(now.getTime() - RECONCILE_RETRY_AFTER_FAILED_MS)];
   const drift = (
     await ctx.db.query(
       `SELECT i.id FROM instances i JOIN subscriptions s ON s.id=i.subscription_id
         WHERE i.host_id=$1 AND ((i.status='running' AND s.status IN ('suspended','scheduled_deletion'))
-                             OR (i.status='stopped' AND s.status IN ('active','past_due'))) LIMIT 100`,
-      [ctx.config.hostId],
+                             OR (i.status='stopped' AND s.status IN ('active','past_due'))) AND ${retry} LIMIT 100`,
+      retryParams,
     )
   ).rows;
+  const unhealthy = (
+    await ctx.db.query(
+      `SELECT i.id, i.subdomain FROM instances i JOIN subscriptions s ON s.id=i.subscription_id
+        WHERE i.host_id=$1 AND i.status='running' AND s.status IN ('active','past_due') AND i.health_ok = false AND ${retry} LIMIT 100`,
+      retryParams,
+    )
+  ).rows;
+  const reconcile = (id: string) => ctx.queue.enqueue('instance.reconcile', { instanceId: id }, { jobId: `rec-sweep-${id}`, removeWhenDone: true });
   for (const r of drift) {
-    await ctx.queue.enqueue('instance.reconcile', { instanceId: r.id }, { jobId: `rec-sweep-${r.id}-${minute}` });
+    await reconcile(r.id);
+    n++;
+  }
+  // po dryfie z bazy: niedostępny Docker przerywa pętlę pierwszym błędem (jeden limit czasu na przebieg, nie jeden na instancję)
+  for (const r of unhealthy) {
+    if ((await ctx.runtime.inspect(containerNameFor(r.subdomain)))?.running) continue;
+    await reconcile(r.id);
     n++;
   }
   return n;

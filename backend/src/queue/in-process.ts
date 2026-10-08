@@ -5,11 +5,13 @@ interface Job {
   data: any;
   jobId?: string;
   attempt: number;
+  /** po zakończeniu jobId wolny (BullMQ: removeOnComplete / removeOnFail) */
+  removeWhenDone?: boolean;
 }
 
 /**
  * Kolejka in-process do testów i trybu dev bez Redisa. Zachowuje semantykę BullMQ istotną dla testów:
- * deduplikacja po jobId, retry z kolejnym `attempt`, koniec po maxAttempts. Backoff pomijany (opcjonalny sleep).
+ * deduplikacja po jobId, retry z kolejnym `attempt`, koniec po maxAttempts, `removeWhenDone` zwalnia jobId po zakończeniu. Backoff pomijany (opcjonalny sleep).
  */
 export class InProcessQueue implements JobQueue {
   private handlers: Partial<JobHandlers> = {};
@@ -24,12 +26,12 @@ export class InProcessQueue implements JobQueue {
     this.handlers = handlers;
   }
 
-  async enqueue<N extends JobName>(name: N, data: JobData[N], o?: { jobId?: string }): Promise<void> {
+  async enqueue<N extends JobName>(name: N, data: JobData[N], o?: { jobId?: string; removeWhenDone?: boolean }): Promise<void> {
     if (o?.jobId) {
       if (this.seenIds.has(o.jobId)) return;
       this.seenIds.add(o.jobId);
     }
-    this.pending.push({ name, data, jobId: o?.jobId, attempt: 1 });
+    this.pending.push({ name, data, jobId: o?.jobId, attempt: 1, removeWhenDone: o?.removeWhenDone });
   }
 
   get size(): number {
@@ -48,9 +50,12 @@ export class InProcessQueue implements JobQueue {
         try {
           await h(job.data, { attempt: job.attempt, maxAttempts: max });
           this.processed++;
+          if (job.removeWhenDone && job.jobId) this.seenIds.delete(job.jobId);
         } catch (e) {
-          if (job.attempt >= max) this.deadLetters.push({ name: job.name, data: job.data, error: (e as Error).message });
-          else {
+          if (job.attempt >= max) {
+            this.deadLetters.push({ name: job.name, data: job.data, error: (e as Error).message });
+            if (job.removeWhenDone && job.jobId) this.seenIds.delete(job.jobId);
+          } else {
             await this.opts.sleep?.(JOB_RETRY.backoffBaseMs * 2 ** (job.attempt - 1));
             this.pending.push({ ...job, attempt: job.attempt + 1 });
           }

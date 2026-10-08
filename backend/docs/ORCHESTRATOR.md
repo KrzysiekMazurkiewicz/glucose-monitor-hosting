@@ -30,7 +30,16 @@
 ## Reconcile
 
 `reconcileInstance` robi **wyłącznie** `start`/`stop`: `active`/`past_due` ⇒ działa; `suspended`/`scheduled_deletion` ⇒ zatrzymany. Nigdy nie usuwa Mongo, wolumenów ani backupów.
-Restart na żądanie klienta: `POST /v1/me/instance/restart` (Idempotency-Key opcjonalny, tylko `running`).
+Brakujący kontener (`docker container prune`, przenosiny bez kontenerów, przerwana operacja) powstaje od nowa ze specyfikacji w bazie, tą samą funkcją co recreate; obrazu orchestrator nie pobiera (AUD-010).
+Restart na żądanie klienta: `POST /v1/me/instance/restart` (Idempotency-Key opcjonalny, tylko `running`); brakujący kontener też tworzy z bazy.
+Reconcile, restart, recreate i saga biorą tę samą blokadę doradczą `provision:<id>`: dwie operacje na kontenerze jednej instancji nie idą naraz (zajęta = ponowienie zadania).
+
+Recreate (zmiana źródła danych, zadanie `instance.reconfigure`): stary kontener dostaje nazwę `ns-<sub>.old` i działa dalej, nowy powstaje i przechodzi sondę `GET /api/v1/status` (jak w sadze, ok. 90 s), dopiero potem stary jest usuwany. Brak obrazu albo nieudana sonda: nowy usunięty, stary wraca pod właściwą nazwę.
+Proces przerwany w połowie zostawia stan, który następny reconcile, restart albo recreate sprowadza do jednego kontenera, bez tworzenia trzeciego: jest tylko `ns-<sub>.old` ⇒ wraca pod właściwą nazwę; są oba ⇒ zostaje nowy, jeśli odpowiada na sondę, inaczej wraca stary. Purge usuwa też `ns-<sub>.old`.
+docker-guard sprzed tej reguły (nieodtworzony po wdrożeniu) odpowiada na zmianę nazwy 403: recreate działa wtedy jak dawniej (usuń i utwórz) i loguje `warn`, ale przed usunięciem robi próbne create pod tą samą nazwą. Docker sprawdza obraz przed nazwą, więc 409 (nazwa zajęta) = obraz jest i guard przepuszcza ciało; brak obrazu albo odmowa guarda = stary kontener zostaje.
+
+`sweepLostJobs` (krok `jobSweep`): dryf to rozjazd statusów w bazie albo instancja `running`, której sonda nie odpowiada, a Docker nie zna jej kontenera albo ten stoi. Zadanie `instance.reconcile` ma stały jobId `rec-sweep-<id>`: dopóki czeka albo jest ponawiane, sweep niczego nie dokłada, a zakończone znika z kolejki.
+Ostatnia nieudana próba zadania reconcile podbija `instances.reconcile_failures` (zeruje go udany reconcile, restart albo recreate). Przy 3. porażce z rzędu powstaje wpis audytu `instance.reconcile_failed` (encja `instance`, meta: `failures`, `subscriptionId`, `instanceStatus`, `subscriptionStatus`, skrócony `error`), a sweep ponawia tę instancję najwyżej co 15 min.
 
 Routing (`TRAEFIK_MODE=file`, krok `routes` w pętli maintenance, `reconcileRoutes`): każda instancja `running` tego hosta (`host_id = HOST_ID`) ma plik `ns-<sub>.yml` z aktualną treścią (brakujący jest dopisywany). Zarządzany plik (znacznik `# managed-by: glucohost-orchestrator`) jest usuwany **tylko** wtedy, gdy baza zna jego subdomenę na tym hoście ze statusem `stopped`, `failed` albo `deleted` – tymi samymi, przy których zawieszenie, rollback sagi i purge same zdejmują trasę. Plik subdomeny zapisanej na innym `host_id` (zły `HOST_ID`, np. z `ALLOW_HOST_ID_CHANGE`) i plik subdomeny nieznanej bazie (przywrócona starsza baza) zostają, a orchestrator co przebieg loguje `warn` z liczbami (`kept`, `otherHost`, `unknown`; bez subdomen) – AUD-092. Taki plik usuń ręcznie dopiero po sprawdzeniu, że instancji naprawdę nie ma (brak kontenera `ns-<sub>`).
 
@@ -157,8 +166,10 @@ Profil edytowany w panelu (`PUT /v1/me/therapy/profile`, kolejka `ns_profile_wri
 
 Orchestrator **nie dostaje surowego socketu**. Rozmawia z własnym proxy polityk (`src/infra/docker-guard.ts`, kontener `docker-socket-proxy`), bo gotowe proxy (Tecnativa) filtrują po ścieżce/metodzie, nie po etykiecie ani treści `create`.
 Polityka deny-by-default (34 testy jednostkowe): dozwolone tylko `_ping`, `version`, lista/inspekcja kontenerów z `saas=true`, `create` z nazwą `ns-<subdomena>` i ciałem spełniającym politykę (obraz `nightscout/cgm-remote-monitor*`, sieć `ns-saas`, limit pamięci ≤ 512 MB,
-brak privileged / bindów / urządzeń / portów / cap_add / host-network/pid/ipc), `start|stop|restart` i `DELETE` tylko dla `saas=true`. Wszystko inne (exec, logs, images, volumes, networks, build…) ⇒ 403.
+brak privileged / bindów / urządzeń / portów / cap_add / host-network/pid/ipc), `start|stop|restart` i `DELETE` tylko dla `saas=true`, `rename` tylko dla `saas=true` i tylko w parze `ns-<sub>` ↔ `ns-<sub>.old` tej samej subdomeny (recreate, AUD-010; decyzja właściciela 8.10). Wszystko inne (exec, logs, images, volumes, networks, build…) ⇒ 403.
 Ograniczenia: to własny kod (wymaga przeglądu bezpieczeństwa); ochrona zależy od tego, że sieć `backend` jest `internal` i tylko orchestrator ma dostęp; TOCTOU między sprawdzeniem etykiety a akcją jest akceptowane (etykietę ustawia tylko sam proxy przy create).
+
+Limity czasu (AUD-112): orchestrator przerywa każde żądanie do Dockera po `DOCKER_TIMEOUT_MS` (30 s: inspect, create, start, rename) albo `DOCKER_STOP_TIMEOUT_MS` (90 s: stop, restart, remove, bo Docker odpowiada dopiero po zatrzymaniu procesu, `stop` czeka 15 s). Guard przerywa żądanie do socketu po `GUARD_UPSTREAM_TIMEOUT_MS` (120 s, dłużej niż limity orchestratora) i odpowiada 504. Administracja Mongo ma limit bezczynności gniazda `MONGO_ADMIN_SOCKET_TIMEOUT_MS` (60 s), a S3 limit bezczynności połączenia `S3_SOCKET_TIMEOUT_MS` (60 s, nie całego żądania: nocny backup idzie strumieniem). Kopie Mongo (mongodump, mongorestore) nie idą przez dockerode. Zła wartość zmiennej = wartość domyślna i ostrzeżenie w logu, bez błędu startu.
 
 Traefik używa osobnego proxy **tylko-do-odczytu** (`wollomatic/socket-proxy:1.13.1`; flagi `-allowfrom`, `-allowGET`, `-allowHEAD`, `-listenip` sprawdzone w README projektu, ale kontener **nie był uruchomiony**).
 
