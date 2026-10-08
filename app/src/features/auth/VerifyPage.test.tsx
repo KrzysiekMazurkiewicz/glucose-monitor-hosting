@@ -240,6 +240,67 @@ describe('address confirmation screen (/auth/verify-email, AUD-001)', () => {
     expect(within(box).getByTestId('verify-new-link')).toHaveAttribute('href', '/login');
   });
 
+  it('opened in the browser of the sign-up (its session is here): the password stays, no question about a new one', async () => {
+    const api = makeApi();
+    await api.signup({ email: 'same.browser@example.com', password: 'correct horse battery', locale: 'en', timezone: 'UTC', consents: { terms: true, privacy: true, healthData: true, termsVersion: 'v' } });
+    renderApp(`/auth/verify-email?token=${TOKEN}`, api);
+    expect(await screen.findByTestId('verify-email-success')).toBeInTheDocument();
+    expect(screen.queryByTestId('verify-email-password')).not.toBeInTheDocument();
+    expect(await api.getMe()).toMatchObject({ emailVerified: true, passwordSet: true });
+  });
+
+  it('opened in another browser: the password from the sign-up is gone, so the screen asks for a new one at once (rules as at sign-up)', async () => {
+    const user = userEvent.setup();
+    const api = makeApi();
+    await api.signup({ email: 'other.browser@example.com', password: 'correct horse battery', locale: 'en', timezone: 'UTC', consents: { terms: true, privacy: true, healthData: true, termsVersion: 'v' } });
+    api.getDb().session = null; // another browser: the sign-up session is not here
+    const set = vi.spyOn(api, 'setPassword');
+    renderApp(`/auth/verify-email?token=${TOKEN}`, api);
+    const box = await screen.findByTestId('verify-email-password');
+    expect(box).toHaveTextContent('Set a new password');
+    expect(box).toHaveTextContent('the link was opened in a different browser');
+    const pw = within(box).getByLabelText('New password');
+    expect(pw).toHaveAttribute('autocomplete', 'new-password');
+    await user.type(pw, 'short');
+    await user.click(within(box).getByRole('button', { name: 'Save the password' }));
+    expect(await within(box).findByText('Password is too weak – use at least 12 characters.')).toBeInTheDocument();
+    expect(set).not.toHaveBeenCalled();
+    await user.clear(pw);
+    await user.type(pw, 'Another long passphrase 7');
+    await user.click(within(box).getByRole('button', { name: 'Save the password' }));
+    await waitFor(() => expect(set).toHaveBeenCalledWith({ newPassword: 'Another long passphrase 7' }));
+    expect(await screen.findByTestId('verify-email-password-saved')).toHaveTextContent('Password saved');
+    expect(await api.getMe()).toMatchObject({ emailVerified: true, passwordSet: true });
+  });
+
+  it('"Not now" closes the question: the account signs in with an e-mail link until a password is set on the Password screen', async () => {
+    const user = userEvent.setup();
+    const api = makeApi();
+    await api.signup({ email: 'later@example.com', password: 'correct horse battery', locale: 'en', timezone: 'UTC', consents: { terms: true, privacy: true, healthData: true, termsVersion: 'v' } });
+    api.getDb().session = null;
+    renderApp(`/auth/verify-email?token=${TOKEN}`, api);
+    const box = await screen.findByTestId('verify-email-password');
+    await user.click(within(box).getByRole('button', { name: 'Not now' }));
+    expect(screen.queryByTestId('verify-email-password')).not.toBeInTheDocument();
+    expect(screen.getByTestId('verify-email-success')).toHaveTextContent('set one later under Password in your account');
+    expect(await api.getMe()).toMatchObject({ passwordSet: false });
+  });
+
+  it('pl and de: the question about a new password is translated', async () => {
+    for (const [lang, h, save] of [['pl', 'Ustaw nowe hasło', 'Zapisz hasło'], ['de', 'Neues Passwort festlegen', 'Passwort speichern']] as const) {
+      await setupI18n(lang);
+      const api = makeApi();
+      await api.signup({ email: `${lang}.reset@example.com`, password: 'correct horse battery', locale: lang, timezone: 'UTC', consents: { terms: true, privacy: true, healthData: true, termsVersion: 'v' } });
+      api.getDb().session = null;
+      const { unmount } = renderApp(`/auth/verify-email?token=${TOKEN}-${lang}`, api);
+      const box = await screen.findByTestId('verify-email-password');
+      expect(box).toHaveTextContent(h);
+      expect(within(box).getByRole('button', { name: save })).toBeInTheDocument();
+      unmount();
+    }
+    await setupI18n('en');
+  });
+
   it('pl: the heading and the success text are translated', async () => {
     await setupI18n('pl');
     const api = makeApi();

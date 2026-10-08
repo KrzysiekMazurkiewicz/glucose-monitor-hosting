@@ -54,6 +54,7 @@ const EmailsRoute = page(() => import('@/features/emails/EmailsRoute'), 'EmailsR
 const LoginPage = page(() => import('@/features/auth/LoginPage'), 'LoginPage');
 const VerifyPage = page(() => import('@/features/auth/VerifyPage'), 'VerifyPage');
 const VerifyEmailPage = page(() => import('@/features/auth/VerifyPage'), 'VerifyEmailPage');
+const PasswordPage = page(() => import('@/features/auth/PasswordPage'), 'PasswordPage');
 const AlertActPage = page(() => import('@/features/account/alerts/AlertActPage'), 'AlertActPage');
 const NotFound = page(() => import('@/features/NotFound'), 'NotFound');
 const ContactPage = page(() => import('@/features/contact/ContactPage'), 'ContactPage');
@@ -150,6 +151,7 @@ export const routes: RouteObject[] = [
       { path: 'dashboard/aaps', element: <ScreenGate screen="aaps"><AapsPage /></ScreenGate> },
       { path: 'dashboard/people', element: <Dashboard /> },
       { path: 'dashboard/steps', element: <FirstSteps /> },
+      { path: 'dashboard/password', element: <PasswordPage /> },
       { path: 'dashboard/:screen', element: <AccountPreview /> },
       { path: 'admin', element: <AdminPage /> },
       { path: 'admin/login', element: <AdminLoginPage /> },

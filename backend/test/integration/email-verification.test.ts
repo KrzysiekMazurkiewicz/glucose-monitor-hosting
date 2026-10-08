@@ -36,7 +36,8 @@ describe('Rejestracja: potwierdzenie adresu przed płatnością (AUD-001)', () =
     expect((await h.api('GET', '/v1/me', { token: u.token })).json).toMatchObject({ emailVerified: false });
     const mails = await verificationMails(u.email);
     expect(mails).toHaveLength(1);
-    expect(Object.keys(mails[0]!).sort()).toEqual(['expiresInHours', 'link', 'locale']);
+    // AUD-001 (dokończenie): obok linku 6-cyfrowy kod do wpisania w kreatorze (ważny 15 min)
+    expect(Object.keys(mails[0]!).sort()).toEqual(['code', 'codeExpiresInMinutes', 'expiresInHours', 'link', 'locale']);
     expect(String(mails[0]!.link)).toMatch(/\/#\/auth\/verify-email\?token=[A-Za-z0-9_-]{20,}$/);
     const r = await order(u.token);
     expect(r.status).toBe(409);

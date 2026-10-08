@@ -57,6 +57,10 @@ export const loginBody = z.object({ email, password: z.string().min(1).max(200) 
 export const adminLoginBody = z.object({ email, password: z.string().min(1).max(200), totp: z.string().regex(/^\d{6}$/) }).strict();
 export const magicLinkBody = z.object({ email }).strict();
 export const magicVerifyBody = z.object({ token: z.string().min(1).max(200) }).strict(); // krótki/uszkodzony token => 401 invalid_token (nie 422)
+// kod z maila „potwierdź adres” (6 cyfr; spacje i myślniki przy przepisywaniu są dozwolone) – zły kształt => 422 verification_code_invalid
+export const verifyCodeBody = z.object({ code: z.string().min(1).max(20) }).strict();
+// PUT /v1/me/password: nowe hasło jak przy rejestracji; obecne – albo świeże logowanie linkiem z maila (AUD-001)
+export const passwordChangeBody = z.object({ currentPassword: z.string().min(1).max(200).optional(), newPassword: password }).strict();
 
 export const checkoutBody = z.object({
   planId: z.string().min(1).max(64),

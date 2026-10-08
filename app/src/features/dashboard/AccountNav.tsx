@@ -141,6 +141,15 @@ function NavBody({ current, me, idPrefix }: { current: string; me?: MeDto | null
         </div>
       ))}
       <div className="mt-4 flex flex-col gap-0.5 border-t border-border pt-3">
+        {/* the account's password (AUD-001) is not a plan screen: it sits with Help and Sign out, outside the menu groups */}
+        <Link
+          to="/dashboard/password"
+          aria-current={current === 'password' ? 'page' : undefined}
+          data-testid="account-password"
+          className={cn(row, 'hover:bg-surface2 hover:text-foreground', current === 'password' ? 'bg-surface font-bold text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.06)]' : 'text-muted')}
+        >
+          {t('an_password')}
+        </Link>
         <a href={`mailto:${config.supportEmail}`} className={cn(row, 'text-muted hover:bg-surface2 hover:text-foreground')}>{t('an_help')}</a>
         {/* the way back to a hidden or finished list lives under Help, where the owner looks for it later */}
         {!pill ? <ShowFirstStepsLink variant="nav" /> : null}

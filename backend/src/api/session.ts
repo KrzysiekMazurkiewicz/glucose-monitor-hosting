@@ -76,6 +76,22 @@ export function csrfMatches(header: unknown, cookie: string | undefined): boolea
 }
 
 /**
+ * Konto ważnej sesji tej przeglądarki (Bearer, gdy włączony, albo cookie `gh_session`) albo null – bez wymagania sesji i bez CSRF: sam odczyt.
+ * POST /v1/auth/verify-email porównuje je z kontem z linku (AUD-001: ta sama przeglądarka co rejestracja → hasło zostaje). Obca strona nie zyska na
+ * tym nic: bez tokenu z maila trasa nic nie robi, a sesja innego konta niczego nie zmienia.
+ */
+export async function peekSessionAccount(ctx: Ctx, req: FastifyRequest): Promise<string | null> {
+  const authz = req.headers.authorization;
+  const token = authz && ctx.config.sessionBearerEnabled ? (authz.startsWith('Bearer ') ? authz.slice(7) : undefined) : parseCookies(req.headers.cookie)[SESSION_COOKIE];
+  if (!token) return null;
+  try {
+    return (await authenticateSession(ctx, token, 'invalid_token')).accountId;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Uwierzytelnienie żądania. Kolejność:
  *  1. `Authorization: Bearer` (gdy SESSION_BEARER_ENABLED=true) – bez CSRF (przeglądarka nie dołączy go sama cross-site); błędy 401 `unauthorized`.
  *  2. cookie `gh_session` – dla POST/PUT/PATCH/DELETE wymagany `X-CSRF-Token` == cookie `gh_csrf` (403 `csrf_invalid`); błędy 401 `invalid_token`.

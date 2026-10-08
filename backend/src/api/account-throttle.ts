@@ -15,15 +15,20 @@ const rateLimited = (ttlMs: number) => Object.assign(new Error('rate limited'), 
  * Limit per konto, obok limitu per IP (zmiana adresu IP nie pomaga zgadywać hasła ani kodu TOTP jednego konta).
  * Klucz to SHA-256 e-maila, więc adres nie trafia do Redisa. Licznik nie zależy od tego, czy konto istnieje, a 429 ma ten sam kształt
  * co przy limicie per IP – odpowiedź nie zdradza istnienia konta.
- * `failures`: liczą się tylko odpowiedzi 401 (złe hasło lub kod), udane logowanie nie zużywa limitu. `attempts`: liczy się każde żądanie (magic link wysyła e-mail).
+ * `failures`: liczą się tylko odpowiedzi `failureStatus` (domyślnie 401: złe hasło lub kod), udane logowanie nie zużywa limitu. `attempts`: liczy się każde żądanie (magic link wysyła e-mail).
+ * `key`: zamiast e-maila z body (np. konto z sesji przy zmianie hasła – PUT /v1/me/password).
  */
-export function accountThrottle(app: FastifyInstance, o: { scope: string; max: number; timeWindow: string; count: 'failures' | 'attempts' }) {
+export function accountThrottle(
+  app: FastifyInstance,
+  o: { scope: string; max: number; timeWindow: string; count: 'failures' | 'attempts'; key?: (req: FastifyRequest) => string | null; failureStatus?: number },
+) {
+  const keyOf = o.key ?? bodyEmail;
   const limiter = app.createRateLimit({
     max: o.max, timeWindow: o.timeWindow,
-    keyGenerator: (req) => `acct:${o.scope}:${createHash('sha256').update(bodyEmail(req) ?? '').digest('hex')}`,
+    keyGenerator: (req) => `acct:${o.scope}:${createHash('sha256').update(keyOf(req) ?? '').digest('hex')}`,
   });
   const preHandler = async (req: FastifyRequest) => {
-    if (!bodyEmail(req)) return;
+    if (!keyOf(req)) return;
     if (o.count === 'attempts') {
       const r = await limiter(req);
       if (!r.isAllowed && r.isExceeded) throw rateLimited(r.ttl);
@@ -33,7 +38,7 @@ export function accountThrottle(app: FastifyInstance, o: { scope: string; max: n
     if (!r.isAllowed && r.remaining <= 0) throw rateLimited(r.ttl);
   };
   const onSend = async (req: FastifyRequest, reply: FastifyReply, payload: unknown) => {
-    if (o.count === 'failures' && reply.statusCode === 401 && bodyEmail(req)) await limiter(req);
+    if (o.count === 'failures' && reply.statusCode === (o.failureStatus ?? 401) && keyOf(req)) await limiter(req);
     return payload;
   };
   return { preHandler, onSend };

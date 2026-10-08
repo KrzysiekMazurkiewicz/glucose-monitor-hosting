@@ -448,6 +448,7 @@ export function createMockBundle(): { api: MockApi; control: MockControl } {
     scenarios: SCENARIOS,
     aapsDemo: (subscriptionId, stage) => api.aapsDemo(subscriptionId, stage),
     confirmEmail: () => api.confirmEmail(),
+    verificationCode: () => api.verificationCode(),
     apply(params) {
       const raw = params.get('mock');
       if (!raw) return;

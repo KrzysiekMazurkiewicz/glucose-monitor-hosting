@@ -1,7 +1,7 @@
 import type { TFunction } from 'i18next';
 import type { Draft, Secrets } from './WizardContext';
 import { wireUnits } from './WizardContext';
-import { emailOk, passwordStrength, subdomainValid } from '@/lib/validation';
+import { emailOk, newPasswordOk, subdomainValid } from '@/lib/validation';
 import { THRESHOLD_KEYS, TIMEAGO_MINUTES, disablesLowAlarm, parseNumber, validateInstanceSettings } from '@/lib/instanceSettings';
 import { buildInstanceSettings } from './buildCheckout';
 import { IS, fieldIdOf, issuesToErrors } from './instanceErrors';
@@ -27,7 +27,7 @@ export function validateAccount(d: Draft, s: Secrets, t: TFunction): FieldErrors
   if (!emailOk(d.email)) e[F.email] = t('e_email');
   // the account already exists (created before the trip to the payment page): the password is not needed again
   const created = d.accountCreated !== null && d.accountCreated === d.email.trim().toLowerCase();
-  if (!created && d.authMode === 'password' && (passwordStrength(s.password) < 2 || s.password.length < 12)) {
+  if (!created && d.authMode === 'password' && !newPasswordOk(s.password)) {
     e[F.password] = t('e_pass');
   }
   if (!d.consents.terms) e[F.terms] = t('e_terms');

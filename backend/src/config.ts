@@ -425,6 +425,8 @@ const schema = z.object({
   WEBHOOK_EVENTS_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
   ALERT_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
   AUDIT_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).default(365),
+  // Konto z niepotwierdzonym adresem i bez osób znika po tylu dniach (AUD-001: krótsze okno na „pre-account hijacking”, adres wraca do puli); 0 = nie kasuj.
+  UNVERIFIED_ACCOUNT_TTL_DAYS: z.coerce.number().int().min(0).default(7),
   // Ważność linku dla nauczycielki (Pakiet szkolny); po terminie 404 jak wyłączony, rodzic tworzy nowy.
   SCHOOL_LINK_TTL_DAYS: z.coerce.number().int().min(1).max(730).default(180),
 
@@ -622,7 +624,7 @@ export type AppConfig = {
   /** Masowa awaria pobierania z Nightscoutów (AUD-030): adres operatora (OPS_ALERT_EMAIL, inaczej BACKUP_ALERT_EMAIL; null = bez maila) i próg instancji z błędem. */
   glucoseOutage: { alertEmail: string | null; minFailed: number };
   /** retencja w dniach (0 = bez kasowania): outbox sent/failed, przetworzone webhooki, historia alarmów, audyt */
-  retention: { outboxDays: number; webhookEventsDays: number; alertLogDays: number; auditLogDays: number };
+  retention: { outboxDays: number; webhookEventsDays: number; alertLogDays: number; auditLogDays: number; unverifiedAccountDays: number };
   schoolLinkTtlDays: number;
   rateLimit: {
     /** żądania bez sesji per IP: max w window */
@@ -899,7 +901,7 @@ export function loadConfig(
     glucoseOutage: { alertEmail: e.OPS_ALERT_EMAIL ?? e.BACKUP_ALERT_EMAIL ?? null, minFailed: e.GLUCOSE_OUTAGE_MIN_FAILED },
     retention: {
       outboxDays: e.OUTBOX_RETENTION_DAYS, webhookEventsDays: e.WEBHOOK_EVENTS_RETENTION_DAYS,
-      alertLogDays: e.ALERT_LOG_RETENTION_DAYS, auditLogDays: e.AUDIT_LOG_RETENTION_DAYS,
+      alertLogDays: e.ALERT_LOG_RETENTION_DAYS, auditLogDays: e.AUDIT_LOG_RETENTION_DAYS, unverifiedAccountDays: e.UNVERIFIED_ACCOUNT_TTL_DAYS,
     },
     schoolLinkTtlDays: e.SCHOOL_LINK_TTL_DAYS,
     rateLimit: {

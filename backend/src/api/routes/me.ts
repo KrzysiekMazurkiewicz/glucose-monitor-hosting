@@ -28,8 +28,11 @@ import { setOwnCountry } from '../../services/account-country.js';
 import { getOwnLocale, setOwnLocale } from '../../services/account-locale.js';
 import { withIdempotency } from '../../services/idempotency.js';
 import { ProblemError } from '../../services/errors.js';
-import { checkoutBody, countryBody, deleteMeBody, localeBody, removeInstanceQuery, renewBody, subscriptionQuery, upgradeBody } from '../schemas.js';
+import { checkoutBody, countryBody, deleteMeBody, localeBody, passwordChangeBody, removeInstanceQuery, renewBody, subscriptionQuery, upgradeBody } from '../schemas.js';
 import { principalOf } from '../app.js';
+import { accountThrottle } from '../account-throttle.js';
+import { changePassword } from '../../services/auth.js';
+import { startSession } from '../session.js';
 import { enableNoDataAlarm, onboardingBody, onboardingView, updateOnboarding } from '../../services/onboarding.js';
 import { deletePushSubscription, pushSubscriptionBody, pushUnsubscribeBody, savePushSubscription } from '../../services/push.js';
 
@@ -79,6 +82,15 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   // język i formaty konta (podgląd i zapis); zmiana JĘZYKA przy odbiorcach, którzy za nim idą, pyta najpierw (409 recipients_follow_account)
   app.get('/v1/me/locale', async (req) => getOwnLocale(ctx, principalOf(req).accountId));
   app.put('/v1/me/locale', async (req) => setOwnLocale(ctx, principalOf(req).accountId, localeBody.parse(req.body ?? {})));
+
+  // hasło konta (AUD-001): obecne albo świeże logowanie linkiem z maila; złe obecne hasło liczy się do limitu per konto jak nieudane logowanie
+  const rl = ctx.config.rateLimit;
+  const passwordPerAccount = accountThrottle(app, {
+    scope: 'password', max: rl.loginAccountMax, timeWindow: rl.accountWindow, count: 'failures', failureStatus: 403, key: (req) => req.principal?.accountId ?? null,
+  });
+  app.put('/v1/me/password', { config: { rateLimit: { max: rl.authMax, timeWindow: rl.strictWindow } }, ...passwordPerAccount }, async (req, reply) => (
+    { session: startSession(ctx, reply, await changePassword(ctx, principalOf(req), passwordChangeBody.parse(req.body ?? {}))) }
+  ));
 
   app.post('/v1/me/renew', async (req, reply) => {
     const accountId = principalOf(req).accountId;
