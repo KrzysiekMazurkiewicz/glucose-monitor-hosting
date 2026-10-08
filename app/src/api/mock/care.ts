@@ -18,7 +18,11 @@ export const emptyShifts = (): MockShifts => ({
   week: Array.from({ length: 7 }, () => ({ day: null, night: null })), overrides: [], lastReport: null,
 });
 
-export type MockShareLink = ShareLinkDto & { token: string; pin: string | null; instanceId: string; pinFails: number; lockedUntil: number | null };
+/**
+ * The mock keeps the PIN rules of backend/src/services/share.ts (AUD-078): wrong PINs count for a day from the first one, every 5th locks the link for 15 min,
+ * the third lock switches it off until `unlockShare`; a good PIN clears nothing. `pinLocks` and `pinBlocked` are DTO fields kept in the row, `pinFailed` is computed.
+ */
+export type MockShareLink = ShareLinkDto & { token: string; pin: string | null; instanceId: string; pinFails: number; lockedUntil: number | null; failSince?: number | null };
 
 const TZ = 'Europe/Warsaw';
 const MIN = 60_000;

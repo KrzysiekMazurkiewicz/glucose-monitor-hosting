@@ -252,8 +252,9 @@ export function applyScenario(db: Db, names: string[]): Db {
         const ago = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
         const link = (label: string, scope: 'now' | 'report', token: string, pin: string | null, created: number, days: number | null, viewed: number | null, views: number) => ({
           id: `sh-${token.slice(0, 6)}`, subscriptionId: sub, subdomain: ins.subdomain, label, scope, url: `${window.location.origin}/v/${token}`, hasPin: !!pin,
+          pinLength: pin ? (pin.length === 6 ? 6 as const : 4 as const) : null, pinFailed: 0, pinLocks: 0, pinBlocked: false,
           createdAt: ago(created), expiresAt: days === null ? null : new Date(Date.parse(ago(created)) + days * 86_400_000).toISOString(), expired: false,
-          viewedAt: viewed === null ? null : ago(viewed), views, token, pin, instanceId: ins.id, pinFails: 0, lockedUntil: null,
+          viewedAt: viewed === null ? null : ago(viewed), views, token, pin, instanceId: ins.id, pinFails: 0, lockedUntil: null, failSince: null,
         });
         db.share = [
           link('Babcia Ela', 'now', 'demoShareBabciaEla7Qm2xP9vR4tLs8nW', null, 20, null, 0.1, 42),

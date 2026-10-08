@@ -146,7 +146,7 @@ describe('Sharing (/dashboard/share) and the read-only view (/v/:token)', () => 
     await user.click(within(form).getByTestId('share-create'));
     await waitFor(() => expect(create).toHaveBeenCalledWith({ label: 'dr Nowak', scope: 'report', days: 30, pin: true }, expect.any(String)));
     const created = await screen.findByTestId('share-created');
-    const pin = /PIN: (\d{4})/.exec(within(created).getByTestId('share-created-pin').textContent ?? '')![1]!;
+    const pin = /PIN: (\d{6})/.exec(within(created).getByTestId('share-created-pin').textContent ?? '')![1]!;
     const url = within(created).getByTestId('share-created-url').textContent!;
     expect(url).toMatch(/\/v\/[A-Za-z0-9_-]{24}$/);
     await user.click(within(created).getByTestId('share-created-close'));
@@ -157,7 +157,7 @@ describe('Sharing (/dashboard/share) and the read-only view (/v/:token)', () => 
     // the view: PIN first, a wrong one is refused, the right one shows the report
     const token = url.split('/v/')[1]!;
     await expect(api.getSharedView(token, null)).rejects.toMatchObject({ problem: { code: 'pin_required' } });
-    await expect(api.getSharedView(token, pin === '0000' ? '1111' : '0000')).rejects.toMatchObject({ problem: { code: 'pin_invalid' } });
+    await expect(api.getSharedView(token, pin === '000000' ? '111111' : '000000')).rejects.toMatchObject({ problem: { code: 'pin_invalid' } });
     const view = await api.getSharedView(token, pin);
     expect(view.scope).toBe('report');
     expect(view.report!.agp).toHaveLength(48);
@@ -175,11 +175,11 @@ describe('Sharing (/dashboard/share) and the read-only view (/v/:token)', () => 
     const withPin = await api.createShare({ label: 'dr Nowak', scope: 'report', days: 7, pin: true });
     renderApp(`/v/${withPin.link.url.split('/v/')[1]}`, api);
     const ask = await screen.findByTestId('shared-pin');
-    await user.type(within(ask).getByTestId('shared-pin-input'), withPin.pin === '0000' ? '1111' : '0000');
+    await user.type(within(ask).getByTestId('shared-pin-input'), withPin.pin === '000000' ? '111111' : '000000');
     await user.click(within(ask).getByTestId('shared-pin-go'));
     expect(await screen.findByRole('alert')).toHaveTextContent('Zły PIN. Zostało prób: 4.');
     // the same wrong PIN again is a new attempt (not a dead button)
-    await user.type(screen.getByTestId('shared-pin-input'), withPin.pin === '0000' ? '1111' : '0000');
+    await user.type(screen.getByTestId('shared-pin-input'), withPin.pin === '000000' ? '111111' : '000000');
     await user.click(screen.getByTestId('shared-pin-go'));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Zostało prób: 3.'));
     await user.clear(screen.getByTestId('shared-pin-input'));

@@ -86,6 +86,7 @@ import type {
   ShareCreatedDto,
   SharedViewDto,
   ShareInput,
+  ShareLinkDto,
   ShareListDto,
   ShiftsDto,
   ShiftsInput,
@@ -345,7 +346,12 @@ export interface GlucoApi {
   createShare(body: ShareInput, subscriptionId?: string): Promise<ShareCreatedDto>;
   /** DELETE /v1/me/share/:id */
   revokeShare(id: string): Promise<void>;
-  /** GET /v1/share/:token – public; 401 pin_required / pin_invalid, 429 pin_locked, 404 for a revoked or expired link */
+  /** POST /v1/me/share/:id/unlock – switches a link back on after the third PIN lock (counters from zero, the PIN stays); 404 `share_not_found` */
+  unlockShare(id: string): Promise<ShareLinkDto>;
+  /**
+   * GET /v1/share/:token – public; 401 pin_required / pin_invalid (`pinLength`, `triesLeft`), 429 pin_locked (`retryAfterSeconds`; `blocked` after the third lock),
+   * 404 for a revoked or expired link
+   */
   getSharedView(token: string, pin: string | null, o?: CallOptions): Promise<SharedViewDto>;
   /** POST /v1/promo/check – the price with a promo code before paying (422 promo_invalid + errors[0].code) */
   checkPromo(body: { code: string; planId: string; interval?: 'month' | 'year'; currency?: 'EUR' | 'PLN' | 'USD' }): Promise<PromoQuoteDto>;
