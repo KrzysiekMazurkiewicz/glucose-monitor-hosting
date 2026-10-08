@@ -318,7 +318,6 @@ describe('uprawnienie ekranu i izolacja kont', () => {
     await drop();
     const denied: [string, string, unknown?][] = [
       ['GET', '/v1/me/meds'],
-      ['GET', '/v1/me/meds/export.csv?days=30'],
       ['POST', '/v1/me/meds/medications', { name: 'x', kind: 'oral', unit: 'mg' }],
       ['PATCH', `/v1/me/meds/medications/${m.id}`, { name: 'y' }],
       ['DELETE', `/v1/me/meds/medications/${m.id}`],
@@ -335,6 +334,10 @@ describe('uprawnienie ekranu i izolacja kont', () => {
       expect(r.json, `${method} ${url}`).toMatchObject({ code: 'screen_not_entitled', feature: 'screen_meds' });
     }
     expect(await n('SELECT count(*)::int AS n FROM med_intakes WHERE subscription_id=$1', [a.subscriptionId])).toBe(1); // nic nie skasowane ani dopisane
+    // eksport CSV bez ekranu działa: własne dane zabiera się zawsze (decyzja koordynatora 8.10.2026, AUD-027)
+    const csv = await call(a, 'GET', '/v1/me/meds/export.csv?days=30');
+    expect(csv.status).toBe(200);
+    expect(csv.headers['content-type']).toContain('text/csv');
 
     // zachowana do końca subskrypcji (retained) wystarcza
     await h.ctx.db.query(`INSERT INTO subscription_entitlements(subscription_id, feature_key, source, valid_until, created_at) VALUES ($1,'screen_meds','retained',NULL,now())`, [a.subscriptionId]);
