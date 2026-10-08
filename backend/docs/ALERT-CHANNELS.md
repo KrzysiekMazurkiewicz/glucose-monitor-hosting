@@ -80,8 +80,9 @@ The devices live **only** in `push_subscriptions` (migration 042: `PUT` / `DELET
 app* step of the first-steps list makes). The push channel in `alert_channels` is **one row of the owner recipient** (`is_owner`, the person
 named after the account's e-mail, renamable in the panel; `address` = `devices`, no keys): it switches the owner's devices on / off, carries the
 permanent failure and the delivery rows (`alert_deliveries.channel_id`, the `act` token). Saving the first subscription creates the owner
-recipient and the channel (`ensurePushChannel`); removing the last device removes the channel (`prunePushChannel`); deleting the channel in the
-panel unregisters every device. When an alarm is sent, `targetsOf` expands the channel into one target per device (`Target.device`), so each device
+recipient and the channel (`ensurePushChannel`); removing the last device (e.g. signing out with "Turn off the alarms") keeps the channel with its
+settings, marked `noDevices` (AUD-026: the panel warns, an alarm records a `skipped` delivery with `no_devices`, the next device uses the channel
+again); deleting the channel in the panel (after a confirmation, AUD-153) unregisters every device. When an alarm is sent, `targetsOf` expands the channel into one target per device (`Target.device`), so each device
 gets its own send, its own result in `delivery.ch` (`<channelId>:<deviceId>`) and its own `alert_deliveries` row; one transient failure retries
 only that device. The push service answering 404 / 410 deletes that device from `push_subscriptions`; after the last one the channel gets
 `failed_at` and a recipient without another working channel is muted until a device subscribes again. A person without an account has no device,
@@ -250,8 +251,9 @@ Ustalenia przeglądu QA (qa-p15) świadomie niepoprawiane przed scaleniem. Czę�
 - **Brak `pushsubscriptionchange` w `sw.js` (F4):** gdy przeglądarka sama zmieni subskrypcję, stara dostaje 410 i znika, a push trzeba włączyć na urządzeniu ponownie ręcznie.
 - **Niepasująca para VAPID i rotacja kluczy (Q19):** `loadConfig` sprawdza tylko kształt kluczy. Para „prywatny A, publiczny B” przechodzi start (na Node 24 podpis JWT nie rzuca, na Node 26 rzuca „Invalid JWK EC key”),
   a rozjazd wykrywa dopiero usługa push (401 / 403). Te odpowiedzi, także 403 po ZMIANIE pary, są `failed`, a nie `gone` (tylko 404 / 410), więc urządzenia wpadają w ponowienia (5 prób na alarm)
-  i nigdy nie są sprzątane. Po zmianie pary kluczy wyczyść subskrypcje i kanały push, a użytkownicy włączają push od nowa:
-  `DELETE FROM push_subscriptions; DELETE FROM alert_channels WHERE kind = 'push';`. W backlogu: samokontrola przy starcie orchestratora (próbny JWT zweryfikowany kluczem publicznym; przy rozjeździe
+  i nigdy nie są sprzątane. Po zmianie pary kluczy wyczyść subskrypcje, a użytkownicy włączają push od nowa: `DELETE FROM push_subscriptions;`. Kanały push
+  zostają wtedy „bez urządzeń” (panel ostrzega, a alarm zapisuje pominięcie `no_devices`, AUD-026), a „Włącz na tym urządzeniu” zastępuje subskrypcję przeglądarki
+  zrobioną starym kluczem nową (AUD-150; przed PR-23 front zapisywał starą). Dawne `DELETE FROM alert_channels WHERE kind = 'push';` nie jest potrzebne. W backlogu: samokontrola przy starcie orchestratora (próbny JWT zweryfikowany kluczem publicznym; przy rozjeździe
   ostrzeżenie i wyłączenie push) albo mapowanie powtarzających się 401 / 403 urządzenia na `gone` po N dniach.
 - **Przeniesienie endpointu między kontami naraz w obie strony (Q17, D):** ta sama przeglądarka zapisana równocześnie na koncie A (z urządzenia B) i na koncie B (z urządzenia A) bierze blokady
   właścicieli w odwrotnej kolejności; Postgres przerywa jedną transakcję (deadlock 40P01), a to żądanie kończy się błędem 500 do ponowienia. Stan zostaje spójny, a sytuacja jest praktycznie

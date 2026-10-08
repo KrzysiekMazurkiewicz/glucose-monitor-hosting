@@ -1494,7 +1494,7 @@ paths:
       tags: [me]
       summary: Test do wszystkich kanałów osoby
       description: |
-        Zapisuje wiadomość testową. Proces z nadawcami (bot, Twilio, klucz VAPID) wysyła ją od razu (ta sama dzierżawa wiersza `queued` co pętla orchestratora – druga wysyłka nie powstaje); API ich nie ma (tylko orchestrator), więc zostawia test w kolejce, a orchestrator wysyła go na wszystkie kanały w najbliższym ticku opieki (do ok. minuty). Prawdziwe alarmy dalej czekają na tick. Raz na minutę na osobę – 429 `test_throttled`; najwyżej `ALERT_TEST_DAILY_LIMIT` (domyślnie 20) testów na dobę na konto – 429 `test_daily_limit` z `retryAfterSeconds` (AUD-006). Niepotwierdzony e-mail i SMS odbiorcy nie dostaje testu (doręczenie `skipped` z `error` `unverified`).
+        Zapisuje wiadomość testową. Proces z nadawcami (bot, Twilio, klucz VAPID) wysyła ją od razu (ta sama dzierżawa wiersza `queued` co pętla orchestratora – druga wysyłka nie powstaje); API ich nie ma (tylko orchestrator), więc zostawia test w kolejce, a orchestrator wysyła go na wszystkie kanały w najbliższym ticku opieki (do ok. minuty). Prawdziwe alarmy dalej czekają na tick. Raz na minutę na osobę – 429 `test_throttled`; najwyżej `ALERT_TEST_DAILY_LIMIT` (domyślnie 20) testów na dobę na konto – 429 `test_daily_limit` z `retryAfterSeconds` (AUD-006). Niepotwierdzony e-mail i SMS odbiorcy nie dostaje testu (doręczenie `skipped` z `error` `unverified`), a kanał push bez żadnego urządzenia konta – `skipped` z `error` `no_devices` (AUD-026).
         Przyciski działają jak przy prawdziwym alarmie („Zajmuję się”, „Cofnij”, „Drzemka 15 min”, „Otwórz wykres”), ale test nie tworzy wiersza `alert_state` i nie zmienia eskalacji ani ponowień prawdziwych reguł. Drzemka testu jest tylko na tym wierszu historii.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
@@ -3092,7 +3092,7 @@ paths:
     delete:
       tags: [me]
       summary: Usuń subskrypcję push tej przeglądarki
-      description: Usuwa subskrypcję o podanym `endpoint` z tego konta (wylogowanie, cofnięta zgoda); z ostatnim urządzeniem znika kanał push właściciela. Nieznany albo cudzy endpoint = 204 bez zmian. Audyt `push.unsubscribed`.
+      description: Usuwa subskrypcję o podanym `endpoint` z tego konta (wylogowanie z wyborem „Wyłącz alarmy”, cofnięta zgoda). Kanał push właściciela zostaje z ustawieniami także po ostatnim urządzeniu – w `GET /v1/me/alerts` z `noDevices` true, a alarm zapisuje pominięcie `no_devices` (AUD-026; dotąd kanał znikał). Nieznany albo cudzy endpoint = 204 bez zmian. Audyt `push.unsubscribed`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -4574,7 +4574,7 @@ components:
           type: array
           items:
             type: object
-            required: [id, kind, address, label, priority, enabled, verified, failed, createdAt, verifyStatus, verifySentAt, verifyDeadline]
+            required: [id, kind, address, label, priority, enabled, verified, failed, noDevices, createdAt, verifyStatus, verifySentAt, verifyDeadline]
             properties:
               id: { type: string, format: uuid }
               kind: { enum: [telegram, sms, push, email] }
@@ -4584,6 +4584,7 @@ components:
               enabled: { type: boolean }
               verified: { type: boolean, description: 'adres potwierdzony przez odbiorcę (Telegram i push zawsze)' }
               failed: { type: boolean, description: 'błąd trwały (bot zablokowany, subskrypcja wygasła, zły numer) – kanał pomijany do włączenia' }
+              noDevices: { type: boolean, description: 'AUD-026: kanał push, a konto nie ma żadnego urządzenia z subskrypcją (ostatnie wyrejestrowane, np. wylogowanie z „Wyłącz alarmy”). Kanał zostaje z ustawieniami, ale alarm push nigdzie nie dojdzie – w historii doręczeń `skipped` z `error` `no_devices`; pierwsze urządzenie (`PUT /v1/me/push-subscriptions`) zdejmuje flagę. Inne rodzaje kanałów – zawsze false' }
               createdAt: { type: string, format: date-time }
               verifyStatus:
                 enum: [verified, pending, grace, lapsed, unsubscribed]
@@ -4669,7 +4670,7 @@ components:
                     at: { type: string, format: date-time }
               deliveries:
                 type: array
-                description: 'doręczenia per (odbiorca, kanał): sent = przekazane dostawcy, delivered = potwierdzone przez dostawcę, confirmed = odbiorca odpowiedział tym kanałem, failed, skipped (`error`: `sms_limit` limit SMS, `no_sender`, `unverified` – adres czeka na potwierdzenie, `email_daily_limit` – dzienny limit maili alarmowych na adres)'
+                description: 'doręczenia per (odbiorca, kanał): sent = przekazane dostawcy, delivered = potwierdzone przez dostawcę, confirmed = odbiorca odpowiedział tym kanałem, failed, skipped (`error`: `sms_limit` limit SMS, `no_sender`, `unverified` – adres czeka na potwierdzenie, `email_daily_limit` – dzienny limit maili alarmowych na adres, `no_devices` – kanał push bez żadnego urządzenia konta, AUD-026)'
                 items:
                   type: object
                   additionalProperties: false
