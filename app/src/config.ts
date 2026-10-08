@@ -103,6 +103,28 @@ export function emailTemplatesOverride(env: { VITE_SHOW_EMAIL_TEMPLATES?: string
   return null;
 }
 
+/** Who runs the service in the eyes of the law (Art. 13(1)(a) GDPR). Every field is free text; an empty one is not shown. */
+export interface LegalController {
+  name: string;
+  address: string;
+  /** tax and company numbers as the owner wants them printed (NIP / REGON / KRS …) */
+  registerIds: string;
+  email: string;
+}
+
+/**
+ * The controller of the personal data, shown in section 1 of the privacy policy (features/legal/PrivacyDetails.tsx), next to the version of the
+ * document (`config.termsVersion` below). THE OWNER FILLS THIS IN: nobody guesses a company name, an address or a tax number, so the values stay empty
+ * until the owner enters them here (the lawyer confirms the form). While all four are empty the policy keeps its general sentence (`privacy_p1`).
+ * The version of the document is bumped together with the publication of the version the lawyer approved, not here.
+ */
+export const LEGAL_CONTROLLER: LegalController = {
+  name: '',
+  address: '',
+  registerIds: '',
+  email: '',
+};
+
 export const config = {
   /** the e-mail template preview is open to every visitor at build time (see resolveEmailTemplatesPublic) */
   emailTemplatesPublic: resolveEmailTemplatesPublic(import.meta.env),
@@ -118,6 +140,7 @@ export const config = {
   supportEmail: CONTACT_EMAILS.support,
   contactEmails: CONTACT_EMAILS,
   statusHost: 'status',
+  /** version of the terms and of the privacy policy accepted at the order; stays a draft until the lawyer approves (the controller data: LEGAL_CONTROLLER above) */
   termsVersion: '2026-09-draft-1',
   trialDays: 14,
   apiMode: (import.meta.env.VITE_API_MODE ?? 'mock') as 'mock' | 'http',

@@ -10,6 +10,7 @@ import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { config } from '@/config';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Segmented } from '@/features/plans/PlanCards';
 import { CurrencyCheckoutNotice } from '@/features/payments/CurrencyCheckoutNotice';
@@ -131,7 +132,7 @@ export function DeleteDialog({ open, onOpenChange, onDeleted }: { open: boolean;
   return (
     <Dialog open={open} onOpenChange={(o) => { onOpenChange(o); if (!o) setText(''); }}>
       <DialogContent title={t('act_delete')}>
-        <p className="m-0">{t('del_p')}</p>
+        <p className="m-0">{t('del_p', { email: config.contactEmails.privacy })}</p>
         {error ? <ProblemAlert problem={error} className="mb-0!" /> : null}
         <Field label={t('del_type', { w: word })} id="del-c">
           {(p) => <Input {...p} autoComplete="off" value={text} onChange={(e) => setText(e.target.value)} />}
