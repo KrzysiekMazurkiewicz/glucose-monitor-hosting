@@ -105,7 +105,7 @@ Strefa konta (`accounts.timezone`) służy wyłącznie do formatowania dat w mai
 | `PAYMENT_OVERDUE` | `invoice.payment_failed`, `subscription.updated(past_due/unpaid)`, scheduler (koniec okresu `manual_renewal`) |
 | `GRACE_EXPIRED` | scheduler po `grace_until` |
 | `SUBSCRIPTION_ENDED` | `customer.subscription.deleted`; scheduler przy `cancel_at_period_end` |
-| `ADMIN_SUSPEND` / `ADMIN_RESUME` | admin (2FA), audytowane; `ADMIN_SUSPEND` ustawia `suspended_by_admin`, `ADMIN_RESUME` (unsuspend) zdejmuje |
+| `ADMIN_SUSPEND` / `ADMIN_RESUME` | admin (2FA), audytowane z powodem wpisanym przez admina (`meta.adminReason`, wymagany w ciele żądania); `ADMIN_SUSPEND` ustawia `suspended_by_admin`, `ADMIN_RESUME` (unsuspend) zdejmuje. `ADMIN_SUSPEND` nie wstrzymuje pobierania opłat u dostawcy płatności |
 | `RETENTION_WARNING_DUE` | scheduler po `warn_deletion_at` |
 | `DELETION_DUE` | scheduler po `delete_after` (przez `purgeSubscription`) |
 | `GDPR_DELETE_REQUESTED` | `DELETE /v1/me` |

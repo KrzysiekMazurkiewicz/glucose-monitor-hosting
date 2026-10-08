@@ -615,7 +615,11 @@ export async function scheduleAccountDeletion(
  * sesja zostaje, e-mail konta zostaje (także gdy to ostatnia osoba), rodzeństwo nietknięte.
  * Okres próbny i plan za 0 nie wymagają subskrypcji u dostawcy.
  */
-export async function requestInstanceRemoval(ctx: Ctx, accountId: string, subscriptionId: string) {
+export async function requestInstanceRemoval(
+  ctx: Ctx, accountId: string, subscriptionId: string,
+  /** kto prosi o usunięcie: klient (domyślnie) albo admin panelu („Usuń tylko tę osobę”, ta sama ścieżka i ten sam skutek) */
+  actor: { type: 'customer' | 'admin'; id: string } = { type: 'customer', id: accountId },
+) {
   return withTx(ctx.db, async (tx, after) => {
     await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
     const s = (await tx.query(`SELECT * FROM subscriptions WHERE id=$1 AND account_id=$2 AND status <> 'deleted' FOR UPDATE`, [subscriptionId, accountId])).rows[0] as SubRow | undefined;
@@ -623,7 +627,7 @@ export async function requestInstanceRemoval(ctx: Ctx, accountId: string, subscr
     if (s.status === 'scheduled_deletion' && s.deletion_reason === 'gdpr') {
       return { status: 202 as const, body: { accepted: true, subscriptionId: s.id, deleteAfter: s.delete_after } };
     }
-    const r = await applyEvent(ctx, tx, after, s, 'GDPR_DELETE_REQUESTED', { actor: { type: 'customer', id: accountId }, reason: 'instance_remove' });
+    const r = await applyEvent(ctx, tx, after, s, 'GDPR_DELETE_REQUESTED', { actor, reason: 'instance_remove' });
     if (!r.applied && !r.noop) throw new Error(`invariant violated: GDPR_DELETE_REQUESTED rejected in state ${s.status}`);
     const cur = r.applied ? r.sub : s;
     return { status: 202 as const, body: { accepted: true, subscriptionId: cur.id, deleteAfter: cur.delete_after } };

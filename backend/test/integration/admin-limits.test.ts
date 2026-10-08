@@ -179,7 +179,7 @@ describe('admin limits: efektywna wartość w AAPS i brak kasowania wstecz', () 
     await payRecurring(h, o, { providerSubId: `sub_${o.subdomain}` });
     await h.queue.drain();
     const a = await makeAdmin(h);
-    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: a.token })).status).toBe(200);
+    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: a.token, body: { reason: 'Powód testowy' } })).status).toBe(200);
     await h.queue.drain();
     const s = await subRow(h, o.subscriptionId);
     expect((s.warn_deletion_at as Date).getTime() - (s.suspended_at as Date).getTime()).toBe(60 * DAY_MS);
@@ -196,9 +196,9 @@ describe('admin limits: efektywna wartość w AAPS i brak kasowania wstecz', () 
       warn_deletion_at: (kept.warn_deletion_at as Date).toISOString(),
       delete_after: (kept.delete_after as Date).toISOString(),
     }).toEqual(stamp);
-    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: a.token })).status).toBe(200);
+    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: a.token, body: { reason: 'Powód testowy' } })).status).toBe(200);
     await h.queue.drain();
-    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: a.token })).status).toBe(200);
+    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: a.token, body: { reason: 'Powód testowy' } })).status).toBe(200);
     await h.queue.drain();
     const again = await subRow(h, o.subscriptionId);
     expect((again.warn_deletion_at as Date).getTime() - (again.suspended_at as Date).getTime()).toBe(30 * DAY_MS);
@@ -235,7 +235,7 @@ describe('admin limits: retencja dociśnięta do 30–90', () => {
     await payRecurring(h, o, { providerSubId: `sub_${o.subdomain}` });
     await h.queue.drain();
     const a = await makeAdmin(h);
-    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: a.token })).status).toBe(200);
+    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: a.token, body: { reason: 'Powód testowy' } })).status).toBe(200);
     await h.queue.drain();
     const s = await subRow(h, o.subscriptionId);
     expect((s.warn_deletion_at as Date).getTime() - (s.suspended_at as Date).getTime()).toBe(30 * DAY_MS);
@@ -378,7 +378,7 @@ describe('admin limits: podgląd pojemności', () => {
     const wide = await placeOrder(h);
     await payRecurring(h, wide);
     await h.queue.drain();
-    expect((await h.api('POST', `/v1/admin/subscriptions/${wide.subscriptionId}/suspend`, { token: a.token })).status).toBe(200);
+    expect((await h.api('POST', `/v1/admin/subscriptions/${wide.subscriptionId}/suspend`, { token: a.token, body: { reason: 'Powód testowy' } })).status).toBe(200);
     await h.queue.drain();
     const now = h.clock.now();
     const expires = new Date(now.getTime() + 10 * DAY_MS);

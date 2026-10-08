@@ -127,7 +127,7 @@ describe('3) AdminAccount.subscription.unrefundedPayments', () => {
     await payRecurring(h, o, { providerSubId: PROVIDER_SUB(o) }); await h.queue.drain();
     const other = await placeOrder(h); await payRecurring(h, other, { providerSubId: PROVIDER_SUB(other) }); await h.queue.drain();
     const adm = await makeAdmin();
-    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: adm.token });
+    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: adm.token, body: { reason: 'Powód testowy' } });
     await h.queue.drain();
     const item = async (acc: string) => (await h.api('GET', '/v1/admin/accounts', { token: adm.token })).json.items.find((x: any) => x.id === acc).subscription;
     expect(await item(o.accountId)).toMatchObject({ paidWhileAdminSuspended: false, unrefundedPayments: [] });

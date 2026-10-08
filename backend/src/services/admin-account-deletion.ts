@@ -2,7 +2,8 @@ import type { Ctx } from '../ctx.js';
 import { withTx } from '../db.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
-import { scheduleAccountDeletion } from './customer.js';
+import { requestInstanceRemoval, scheduleAccountDeletion } from './customer.js';
+import { liveSubscriptionSql } from './live-subscriptions.js';
 
 /*
  * Usunięcie kont klientów na polecenie właściciela: skrypt delete-accounts i przycisk „Usuń konto” w panelu admina (adminDeleteAccount).
@@ -93,23 +94,51 @@ export async function deleteAccounts(ctx: Ctx, emails: string[], o: AccountDelet
 
 export interface AdminAccountDeletion { accountId: string; result: 'scheduled' | 'erased'; deleteAfter: string | null; people: number }
 
+/** Usuwać konta i osoby może tylko właściciel panelu (role support i finance: 403) */
+async function requireOwner(ctx: Ctx, adminId: string): Promise<void> {
+  const role = (await ctx.db.query(`SELECT panel_role FROM accounts WHERE id=$1 AND role='admin' AND deleted_at IS NULL`, [adminId])).rows[0] as { panel_role: string | null } | undefined;
+  if (!role || role.panel_role === 'support' || role.panel_role === 'finance') throw new ProblemError(403, 'forbidden', 'Only the owner of the panel can delete accounts');
+}
+
+/** konto, do którego należy subskrypcja; potwierdzenie = jego e-mail przepisany w panelu (bez rozróżniania wielkości liter) */
+async function confirmedAccountOf(ctx: Ctx, subscriptionId: string, confirmEmail: string): Promise<AccountRow> {
+  const acc = (await ctx.db.query(
+    `SELECT a.id, a.email, a.role, a.deleted_at FROM subscriptions s JOIN accounts a ON a.id = s.account_id WHERE s.id=$1`,
+    [subscriptionId],
+  )).rows[0] as AccountRow | undefined;
+  if (!acc) throw new ProblemError(404, 'subscription_not_found', 'No such subscription');
+  if (confirmEmail.trim().toLowerCase() !== acc.email.toLowerCase()) throw new ProblemError(422, 'confirm_mismatch', 'The e-mail does not match the account');
+  return acc;
+}
+
 /**
  * Panel admina, karta klienta: usuwa całe konto, do którego należy subskrypcja – wszystkie osoby (Nightscouty) i dane, bez okna RODO
  * (purge przy najbliższym ticku orchestratora) i bez maila do klienta. Tylko właściciel panelu (role support i finance: 403).
  * Potwierdzenie: e-mail konta przepisany w panelu (`confirmEmail`, bez rozróżniania wielkości liter).
  */
 export async function adminDeleteAccount(ctx: Ctx, adminId: string, subscriptionId: string, confirmEmail: string): Promise<AdminAccountDeletion> {
-  const role = (await ctx.db.query(`SELECT panel_role FROM accounts WHERE id=$1 AND role='admin' AND deleted_at IS NULL`, [adminId])).rows[0] as { panel_role: string | null } | undefined;
-  if (!role || role.panel_role === 'support' || role.panel_role === 'finance') throw new ProblemError(403, 'forbidden', 'Only the owner of the panel can delete accounts');
-  const acc = (await ctx.db.query(
-    `SELECT a.id, a.email FROM subscriptions s JOIN accounts a ON a.id = s.account_id WHERE s.id=$1`,
-    [subscriptionId],
-  )).rows[0] as { id: string; email: string } | undefined;
-  if (!acc) throw new ProblemError(404, 'subscription_not_found', 'No such subscription');
-  if (confirmEmail.trim().toLowerCase() !== acc.email.toLowerCase()) throw new ProblemError(422, 'confirm_mismatch', 'The e-mail does not match the account');
+  await requireOwner(ctx, adminId);
+  const acc = await confirmedAccountOf(ctx, subscriptionId, confirmEmail);
   const [entry] = await deleteAccounts(ctx, [acc.email], { apply: true, now: true, mail: false, adminId });
   if (!entry || entry.result === 'refused' || entry.result === 'would-delete') {
     throw new ProblemError(409, 'account_not_deletable', 'This account cannot be deleted', { reason: entry?.reason ?? 'not_found' });
   }
   return { accountId: entry.accountId!, result: entry.result, deleteAfter: entry.deleteAfter ?? null, people: entry.subscriptions.reduce((n, s) => n + s.instances.length, 0) };
+}
+
+export interface AdminPersonDeletion { subscriptionId: string; accountId: string; deleteAfter: string | null; peopleLeft: number }
+
+/**
+ * Panel admina, „Usuń tylko tę osobę”: usuwa JEDNĄ osobę konta (subskrypcję i jej Nightscout) tą samą funkcją, którą klient usuwa swoją
+ * (`requestInstanceRemoval`, POST /v1/me/instance/remove): okno RODO `GDPR_DELETE_DELAY_HOURS`, mail do klienta, login i pozostałe osoby zostają, a anulowanie
+ * u dostawcy płatności robi zdarzenie maszyny stanów, nie ta funkcja. Aktorem w audycie jest admin. Tylko właściciel panelu; potwierdzenie jak przy usunięciu konta.
+ */
+export async function adminDeletePerson(ctx: Ctx, adminId: string, subscriptionId: string, confirmEmail: string): Promise<AdminPersonDeletion> {
+  await requireOwner(ctx, adminId);
+  const acc = await confirmedAccountOf(ctx, subscriptionId, confirmEmail);
+  const why = refusal(acc);
+  if (why) throw new ProblemError(409, 'account_not_deletable', 'This account cannot be deleted', { reason: why });
+  const r = await requestInstanceRemoval(ctx, acc.id, subscriptionId, { type: 'admin', id: adminId });
+  const left = Number((await ctx.db.query(`SELECT count(*)::int AS n FROM subscriptions WHERE account_id=$1 AND ${liveSubscriptionSql('')}`, [acc.id])).rows[0].n);
+  return { subscriptionId, accountId: acc.id, deleteAfter: iso(r.body.deleteAfter), peopleLeft: left };
 }

@@ -114,7 +114,8 @@ export const adminAccountsQuery = z.object({
 /** Statusy `webhook_events.status` (CHECK w migracji 001) = enum `status` w openapi dla GET /v1/admin/webhooks; nieznany => 422 validation_error. */
 export const WEBHOOK_STATUSES = ['received', 'processed', 'ignored', 'skipped_stale', 'manual_review', 'failed', 'rejected'] as const;
 export const webhookListQuery = z.object({ ...pageBase, status: z.enum(WEBHOOK_STATUSES).optional() });
-export const resolveBody = z.object({ resolution: z.enum(['approve', 'reject']), reason: z.string().min(3).max(500) }).strict();
+/** Powód rozstrzygnięcia zdarzenia (audyt): po przycięciu 3–500 znaków, same spacje to 422 */
+export const resolveBody = z.object({ resolution: z.enum(['approve', 'reject']), reason: z.string().trim().min(3).max(500) }).strict();
 export const adminGrantBody = z.object({
   subscriptionId: z.string().uuid(),
   plan: z.enum(['hosting', 'plus']),
@@ -129,6 +130,8 @@ export const adminGrantExtendBody = z.object({ months: z.number().int().min(1).m
 export const adminSeatsBody = z.object({ total: z.number().int().min(0).max(10000), version: z.number().int().min(0).optional() }).strict();
 export const adminNoteBody = z.object({ note: z.string().max(2000) }).strict();
 export const adminDeleteAccountBody = z.object({ confirmEmail: z.string().trim().min(3).max(320) }).strict();
+/** Powód ręcznego zawieszenia i wznowienia (do audytu): po przycięciu 3–500 znaków. Brak ciała, pusty powód albo obce pole = 422 validation_error. */
+export const adminSubActionBody = z.object({ reason: z.string().trim().min(3).max(500) }).strict();
 export const adminLogsQuery = z.object({ who: z.enum(['all', 'admin', 'customer', 'system', 'billing']).default('all') });
 
 /** ?subscriptionId= – wybór jednej z instancji konta (wiele instancji na konto); brak = najnowsza. Zawsze zawężane do konta z sesji. */
