@@ -22,7 +22,16 @@ export type Units = 'mg/dl' | 'mmol';
 export type DeliveryStatus = 'sent' | 'delivered' | 'confirmed' | 'failed' | 'skipped';
 
 export interface RecipientRow { id: string; account_id: string; name: string; enabled: boolean; created_at: Date; locale: string | null; units: Units | null; is_owner: boolean }
-export interface ChannelRow { id: string; recipient_id: string; kind: ChannelKind; address: string; label: string | null; priority: number; enabled: boolean; verified_at: Date | null; failed_at: Date | null; created_at: Date }
+export interface ChannelRow {
+  id: string; recipient_id: string; kind: ChannelKind; address: string; label: string | null; priority: number; enabled: boolean; verified_at: Date | null; failed_at: Date | null; created_at: Date;
+  /** potwierdzenie adresu (AUD-006, migracja 056): kanał sprzed 056 w okresie przejściowym, ostatnia prośba, koniec okresu, wypis z maila */
+  verify_grace: boolean; verify_sent_at: Date | null; verify_deadline: Date | null; unsubscribed_at: Date | null;
+}
+/**
+ * stan potwierdzenia kanału (AUD-006): `verified` – potwierdzony (Telegram i push zawsze), `pending` – czeka na link / kod, `grace` – kanał sprzed migracji 056 dostaje
+ * alarmy do `verify_deadline` (14 dni od prośby), `lapsed` – okres minął bez potwierdzenia (kanał wyłączony), `unsubscribed` – odbiorca wypisał się z maila
+ */
+export type VerifyStatus = 'verified' | 'pending' | 'grace' | 'lapsed' | 'unsubscribed';
 /** urządzenie push z push_subscriptions (endpoint i klucze szyfrowania zapisane przez PUT /v1/me/push-subscriptions) */
 export interface PushDevice { id: string; endpoint: string; p256dh: string; auth: string }
 /** `channel.address` kanału push (jeden na właściciela): znacznik „urządzenia konta z push_subscriptions”, nie adres */
@@ -30,7 +39,10 @@ export const PUSH_DEVICES_ADDRESS = 'devices';
 /** odbiorca z kanałami, jak w GET /v1/me/alerts */
 export interface RecipientView {
   id: string; name: string; enabled: boolean; createdAt: Date; locale: string | null; units: Units | null; isOwner: boolean;
-  channels: { id: string; kind: ChannelKind; address: string | null; label: string | null; priority: number; enabled: boolean; verified: boolean; failed: boolean; createdAt: Date }[];
+  channels: {
+    id: string; kind: ChannelKind; address: string | null; label: string | null; priority: number; enabled: boolean; verified: boolean; failed: boolean; createdAt: Date;
+    verifyStatus: VerifyStatus; verifySentAt: Date | null; verifyDeadline: Date | null;
+  }[];
 }
 /** cel wysyłki: kanał z odbiorcą (tylko włączone, bez kanałów po błędzie trwałym); push: jeden cel na urządzenie właściciela (`device`) */
 export interface Target { channel: ChannelRow; recipient: RecipientRow; device?: PushDevice }
@@ -66,23 +78,48 @@ export function smsSenderFor(config: Pick<AppConfig, 'sms'>, to: string): string
   return config.sms.senders[regionOfPhone(to)] ?? config.sms.senders.default ?? null;
 }
 
+/**
+ * Odpowiedź „1” / „2” dochodzi tylko do nadawcy-numeru (E.164). Nazwa alfanumeryczna (na produkcji „GlucareHub”, decyzja właściciela 8.10.2026)
+ * nie odbiera SMS-ów, więc alarm z takiego nadawcy nie obiecuje odpowiedzi (smsText `replies`).
+ */
+export const smsSenderTakesReplies = (from: string) => /^\+[1-9]\d{6,14}$/.test(from);
+/** panel może obiecać odpowiedź „1” / „2” na SMS (GET /v1/me/alerts `channels.sms.replies`): każdy nadawca (domyślny i regionów) to numer; bez nadawcy – nie */
+export const smsRepliesWork = (config: Pick<AppConfig, 'sms'>) => {
+  const senders = Object.values(config.sms.senders);
+  return senders.length > 0 && senders.every(smsSenderTakesReplies);
+};
+
 export const smsAvailable = (config: Pick<AppConfig, 'sms'>) => !!config.sms.accountSid && !!config.sms.authToken && Object.keys(config.sms.senders).length > 0;
 /** alarm może wyjść push-em: komplet VAPID (klucz publiczny, prywatny i nadawca; loadConfig wyłącza kanał przy zestawie częściowym albo błędnym, `config.channelIssues.push`) */
 export const pushCanSend = (config: Pick<AppConfig, 'push'>) => !!config.push.publicKey && !!config.push.privateKey && !!config.push.subject;
 
 /**
- * SQL: kanał, którym alarm może teraz dojść: włączony, bez błędu trwałego, a push także z co najmniej jednym urządzeniem konta
- * (push_subscriptions). `c` = alias alert_channels, `r` = alias alert_recipients.
+ * SQL: kanał może dostać alarm, bo adres jest potwierdzony (AUD-006): e-mail i SMS po potwierdzeniu albo kanał sprzed migracji 056 w okresie przejściowym;
+ * Telegram (/start) i push (urządzenie właściciela) zawsze. `now` = parametr z chwilą (ctx.clock), np. `$4`.
  */
-export const liveChannelSql = (c: string, r: string) =>
-  `${c}.enabled AND ${c}.failed_at IS NULL AND (${c}.kind <> 'push' OR EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.account_id = ${r}.account_id))`;
+export const verifiedChannelSql = (c: string, now: string) =>
+  `(${c}.kind NOT IN ('sms', 'email') OR ${c}.verified_at IS NOT NULL OR (${c}.verify_grace AND (${c}.verify_deadline IS NULL OR ${c}.verify_deadline > ${now})))`;
+
+/**
+ * SQL: kanał, którym alarm może teraz dojść: włączony, bez błędu trwałego, z potwierdzonym adresem, a push także z co najmniej jednym urządzeniem konta
+ * (push_subscriptions). `c` = alias alert_channels, `r` = alias alert_recipients, `now` = parametr z chwilą.
+ */
+export const liveChannelSql = (c: string, r: string, now: string) =>
+  `${c}.enabled AND ${c}.failed_at IS NULL AND ${verifiedChannelSql(c, now)} AND (${c}.kind <> 'push' OR EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.account_id = ${r}.account_id))`;
+
+export function verifyStatusOf(c: Pick<ChannelRow, 'kind' | 'verified_at' | 'verify_grace' | 'verify_deadline' | 'unsubscribed_at'>, now: Date): VerifyStatus {
+  if ((c.kind !== 'sms' && c.kind !== 'email') || c.verified_at) return 'verified';
+  if (c.unsubscribed_at) return 'unsubscribed';
+  if (!c.verify_grace) return 'pending';
+  return c.verify_deadline && new Date(c.verify_deadline).getTime() <= now.getTime() ? 'lapsed' : 'grace';
+}
 
 // ------------------------------------------------------------------------------------------------ dane
 
 /** stała kolejność rodzajów przy równym priorytecie (Telegram, SMS, push, e-mail) – deterministyczna także przy tym samym created_at */
 const KIND_ORDER_SQL = `array_position(ARRAY['telegram','sms','push','email']::text[], kind)`;
 
-export async function loadRecipients(q: Queryable, accountId: string): Promise<RecipientView[]> {
+export async function loadRecipients(q: Queryable, accountId: string, now: Date): Promise<RecipientView[]> {
   const rec = (await q.query('SELECT * FROM alert_recipients WHERE account_id=$1 ORDER BY created_at, id', [accountId])).rows as RecipientRow[];
   if (!rec.length) return [];
   const ch = (await q.query(
@@ -93,28 +130,32 @@ export async function loadRecipients(q: Queryable, accountId: string): Promise<R
     id: r.id, name: r.name, enabled: r.enabled, createdAt: r.created_at, locale: r.locale, units: r.units, isOwner: r.is_owner,
     channels: ch.filter((c) => c.recipient_id === r.id).map((c) => ({
       id: c.id, kind: c.kind, address: maskAddress(c.kind, c.address), label: c.label, priority: c.priority, enabled: c.enabled, verified: !!c.verified_at, failed: !!c.failed_at, createdAt: c.created_at,
+      verifyStatus: verifyStatusOf(c, now), verifySentAt: c.verify_sent_at, verifyDeadline: c.verify_deadline,
     })),
   }));
 }
 
 /**
- * Cele wysyłki konta: włączeni odbiorcy × włączone kanały (po trwałym błędzie – `failed_at` – kanał czeka na odnowienie).
- * `onlyRecipient` = dyżur (alarm tylko do osoby na dyżurze). Kolejność: odbiorcy wg dołączenia, kanały wg priorytetu.
+ * Cele wysyłki konta: włączeni odbiorcy × włączone kanały z potwierdzonym adresem (po trwałym błędzie – `failed_at` – kanał czeka na odnowienie;
+ * niepotwierdzony e-mail / SMS nie dostaje niczego, AUD-006). `onlyRecipient` = dyżur (alarm tylko do osoby na dyżurze). Kolejność: odbiorcy wg
+ * dołączenia, kanały wg priorytetu. `unverified: true` – odwrotnie: tylko włączone kanały e-mail / SMS, które czekają na potwierdzenie (do historii
+ * „pominięte – niepotwierdzony”, nigdy do wysyłki).
  */
-export async function targetsOf(q: Queryable, accountId: string, onlyRecipient: string | null, kinds: ChannelKind[] = [...CHANNEL_KINDS]): Promise<Target[]> {
+export async function targetsOf(q: Queryable, accountId: string, onlyRecipient: string | null, kinds: ChannelKind[], now: Date, opts: { unverified?: boolean } = {}): Promise<Target[]> {
   if (!kinds.length) return [];
   const rows = (await q.query(
     `SELECT row_to_json(c) AS channel, row_to_json(r) AS recipient
        FROM alert_channels c JOIN alert_recipients r ON r.id = c.recipient_id
       WHERE r.account_id = $1 AND r.enabled AND c.enabled AND c.failed_at IS NULL AND c.kind = ANY($3::text[])
+        AND ${opts.unverified ? 'NOT ' : ''}${verifiedChannelSql('c', '$4')}
         AND ($2::uuid IS NULL OR r.id = $2)
       ORDER BY r.created_at, r.id, c.priority, ${KIND_ORDER_SQL.replace(/\bkind\b/g, 'c.kind')}, c.created_at, c.id`,
-    [accountId, onlyRecipient, kinds],
+    [accountId, onlyRecipient, kinds, now],
   )).rows as { channel: ChannelRow; recipient: RecipientRow }[];
   const out: Target[] = [];
   let devices: PushDevice[] | null = null;
   for (const x of rows) {
-    const channel = dates(x.channel, ['created_at', 'verified_at', 'failed_at']);
+    const channel = dates(x.channel, ['created_at', 'verified_at', 'failed_at', 'verify_sent_at', 'verify_deadline', 'unsubscribed_at']);
     const recipient = dates(x.recipient, ['created_at']);
     if (channel.kind !== 'push') {
       out.push({ channel, recipient });
@@ -138,12 +179,12 @@ function dates<T extends Record<string, any>>(o: T, keys: string[]): T {
   return out as T;
 }
 
-/** liczba włączonych odbiorców z co najmniej jednym włączonym kanałem (Pierwsze kroki, Dyżury) */
-export async function reachableRecipients(q: Queryable, accountId: string): Promise<number> {
+/** liczba włączonych odbiorców z co najmniej jednym włączonym kanałem z potwierdzonym adresem (Pierwsze kroki, Dyżury) */
+export async function reachableRecipients(q: Queryable, accountId: string, now: Date): Promise<number> {
   return (await q.query(
-    `SELECT count(DISTINCT r.id)::int AS n FROM alert_recipients r JOIN alert_channels c ON c.recipient_id = r.id AND ${liveChannelSql('c', 'r')}
+    `SELECT count(DISTINCT r.id)::int AS n FROM alert_recipients r JOIN alert_channels c ON c.recipient_id = r.id AND ${liveChannelSql('c', 'r', '$2')}
       WHERE r.account_id = $1 AND r.enabled`,
-    [accountId],
+    [accountId, now],
   )).rows[0]!.n as number;
 }
 
@@ -241,11 +282,18 @@ export function monthStart(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }
 
-/** SMS-y konta w tym miesiącu (wysłane, doręczone, potwierdzone – nie liczymy pominiętych i nieudanych) */
+/**
+ * Reguły, których SMS idzie zawsze, poza miesięcznym limitem planu: limit go nie blokuje i SMS się do niego nie liczy (decyzja właściciela 8.10.2026,
+ * AUD-073: „brak danych” nie może zużyć limitu przed „bardzo niskim”). Koszt i tak trafia do alert_deliveries jak każdego SMS-a.
+ */
+export const SMS_OUTSIDE_LIMIT: readonly string[] = ['urgent_low'];
+
+/** SMS-y konta w tym miesiącu liczone do limitu (wysłane, doręczone, potwierdzone – bez pominiętych i nieudanych, bez reguł SMS_OUTSIDE_LIMIT) */
 export async function smsUsage(ctx: Ctx, accountId: string, now: Date): Promise<{ used: number; limit: number; resetsAt: Date }> {
   const used = (await ctx.db.query(
-    `SELECT count(*)::int AS n FROM alert_deliveries WHERE account_id=$1 AND kind='sms' AND status IN ('sent','delivered','confirmed') AND at >= $2`,
-    [accountId, monthStart(now)],
+    `SELECT count(*)::int AS n FROM alert_deliveries d JOIN alert_log l ON l.id = d.alert_id
+      WHERE d.account_id=$1 AND d.kind='sms' AND d.status IN ('sent','delivered','confirmed') AND d.at >= $2 AND l.rule <> ALL($3::text[])`,
+    [accountId, monthStart(now), SMS_OUTSIDE_LIMIT],
   )).rows[0]!.n as number;
   const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
   return { used, limit: await smsLimitOf(ctx, accountId), resetsAt: next };
@@ -253,15 +301,27 @@ export async function smsUsage(ctx: Ctx, accountId: string, now: Date): Promise<
 
 // ------------------------------------------------------------------------------------------------ doręczenia
 
+/**
+ * Zapis doręczenia zaraz po wysyłce (AUD-064). Kanał albo odbiorca usunięty w trakcie wysyłki (panel, /stop) zostaje w historii jako NULL – jak po
+ * ON DELETE SET NULL – zamiast łamać klucz obcy; alarm usunięty razem z instancją nie zostawia wiersza. Usunięcie równoległe między odczytem a
+ * sprawdzeniem klucza: drugi zapis bez odbiorcy i kanału. Poza transakcją (błąd klucza obcego kończyłby całą transakcję).
+ */
 export async function recordDelivery(q: Queryable, d: {
   alertId: string | number; accountId: string; recipientId: string | null; channelId: string | null; kind: ChannelKind; recipientName: string;
   status: DeliveryStatus; error?: string | null; providerRef?: string | null; at: Date;
 }): Promise<void> {
-  await q.query(
+  const insert = (recipientId: string | null, channelId: string | null) => q.query(
     `INSERT INTO alert_deliveries(alert_id, account_id, recipient_id, channel_id, kind, recipient_name, status, error, provider_ref, at, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)`,
-    [d.alertId, d.accountId, d.recipientId, d.channelId, d.kind, d.recipientName, d.status, d.error ?? null, d.providerRef ?? null, d.at],
+     SELECT $1::bigint, $2::uuid, (SELECT id FROM alert_recipients WHERE id = $3::uuid), (SELECT id FROM alert_channels WHERE id = $4::uuid), $5, $6, $7, $8, $9, $10, $10
+      WHERE EXISTS (SELECT 1 FROM alert_log WHERE id = $1::bigint)`,
+    [d.alertId, d.accountId, recipientId, channelId, d.kind, d.recipientName, d.status, d.error ?? null, d.providerRef ?? null, d.at],
   );
+  try {
+    await insert(d.recipientId, d.channelId);
+  } catch (e) {
+    if ((e as { code?: string }).code !== '23503') throw e; // błąd pg niesie SQLSTATE w `code`; 23503 = naruszenie klucza obcego
+    await insert(null, null);
+  }
 }
 
 /** webhook statusu Twilio: `delivered` / `undelivered` / `failed` z ceną (ujemna u Twilio → wartość bezwzględna, w mikro) */
@@ -313,6 +373,24 @@ export function parseActionToken(secret: string, token: string, now: Date): { al
   return { alertId: m[1]!, channelId: m[2]! };
 }
 
+/** osobny klucz HMAC wypisu (inne przeznaczenie niż tokeny akcji, ten sam JWT_SECRET) */
+const unsubscribeKey = (secret: string) => createHmac('sha256', secret).update('glucarehub:alert-unsubscribe:v1').digest();
+/**
+ * Token wypisu z maila alarmu (AUD-006): `u1.<channelId>.<hmac>` – tylko id kanału, bez terminu (link w starym mailu działa dalej). Wypis jedynie
+ * wyłącza ten kanał, więc nie ma czego chronić terminem; nagłówek List-Unsubscribe i link w treści niosą ten sam token.
+ */
+export function unsubscribeToken(secret: string, channelId: string): string {
+  const body = `u1.${channelId}`;
+  return `${body}.${b64u(createHmac('sha256', unsubscribeKey(secret)).update(body).digest()).slice(0, 32)}`;
+}
+export function parseUnsubscribeToken(secret: string, token: string): string | null {
+  const m = /^u1\.([0-9a-f-]{36})\.([A-Za-z0-9_-]{32})$/.exec(token);
+  if (!m) return null;
+  const want = Buffer.from(b64u(createHmac('sha256', unsubscribeKey(secret)).update(`u1.${m[1]}`).digest()).slice(0, 32));
+  const got = Buffer.from(m[2]!);
+  return want.length === got.length && timingSafeEqual(want, got) ? m[1]! : null;
+}
+
 // ------------------------------------------------------------------------------------------------ walidacja (API)
 
 export const recipientBody = z.object({
@@ -335,6 +413,10 @@ export const actBody = z.object({
   token: z.string().min(20).max(200),
   action: z.enum(['ack', 'snooze', 'undo']),
 }).strict();
+/** kod z SMS-a potwierdzającego: 6 cyfr (zły format = 422 validation_error i nie liczy się do prób) */
+export const verifyCodeBody = z.object({ code: z.string().trim().regex(/^\d{6}$/, 'Six digits') }).strict();
+/** token z linku potwierdzającego albo wypisu (publiczne POST /v1/alerts/confirm i /v1/alerts/unsubscribe) */
+export const channelTokenBody = z.object({ token: z.string().min(1).max(200) }).strict();
 
 /** adres kanału po walidacji: SMS → E.164, e-mail → małe litery; zły adres = 422 */
 export function normalizeAddress(kind: 'sms' | 'email', raw: string): string {

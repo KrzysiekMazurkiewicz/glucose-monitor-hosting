@@ -31,6 +31,9 @@ declare module 'fastify' {
   }
 }
 
+/** one-click wypis z nagłówka List-Unsubscribe maila alarmu (RFC 8058, AUD-006): jedyna trasa poza webhookami przyjmująca formularz */
+const ONE_CLICK_UNSUBSCRIBE = '/v1/alerts/unsubscribe';
+
 export interface BuildAppOptions {
   /** Strumień logów pino (domyślnie stdout). Testy podają strumień w pamięci. */
   logStream?: NodeJS.WritableStream;
@@ -104,9 +107,11 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
     }
   });
 
-  // webhooki Twilio (SMS): ciało formularza jako surowy tekst (podpis liczony z parametrów); na innych trasach formularz to 415
+  // webhooki Twilio (SMS): ciało formularza jako surowy tekst (podpis liczony z parametrów); one-click wypis z maila alarmu (RFC 8058, AUD-006) – ciało
+  // `List-Unsubscribe=One-Click` bez znaczenia, token w zapytaniu; na innych trasach formularz to 415
   app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: 64 * 1024 }, (req, body, done) => {
-    if (req.method !== 'POST' || !req.url.split('?')[0]!.startsWith('/v1/webhooks/twilio/')) {
+    const path = req.url.split('?')[0]!;
+    if (req.method !== 'POST' || !(path.startsWith('/v1/webhooks/twilio/') || path === ONE_CLICK_UNSUBSCRIBE)) {
       const e: any = new Error('unsupported media type');
       e.statusCode = 415;
       return done(e, undefined);
@@ -115,9 +120,10 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
     done(null, body);
   });
 
-  // upload klucza AAPS (multipart): ciało jako Buffer, własny limit tylko dla tej trasy; na innych trasach multipart to 415
+  // upload klucza AAPS (multipart): ciało jako Buffer, własny limit tylko dla tej trasy (i one-click wypisu – RFC 8058 dopuszcza też multipart); na innych trasach multipart to 415
   app.addContentTypeParser(/^multipart\/form-data/i, { parseAs: 'buffer', bodyLimit: 320 * 1024 }, (req, body, done) => {
-    if (req.method !== 'POST' || req.url.split('?')[0] !== '/v1/me/aaps/keys/upload') {
+    const path = req.url.split('?')[0];
+    if (req.method !== 'POST' || (path !== '/v1/me/aaps/keys/upload' && path !== ONE_CLICK_UNSUBSCRIBE)) {
       const e: any = new Error('unsupported media type');
       e.statusCode = 415;
       return done(e, undefined);

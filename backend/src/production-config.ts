@@ -1,4 +1,4 @@
-import type { AppConfig } from './config.js';
+import { DEFAULT_APP_URL, DEFAULT_BASE_DOMAIN, type AppConfig } from './config.js';
 
 export interface ProductionConfigReport { errors: string[]; warnings: string[] }
 
@@ -11,6 +11,16 @@ export function isPinnedImage(ref: string): boolean {
   if (i < 0) return false;
   const tag = name.slice(i + 1);
   return tag !== '' && tag.toLowerCase() !== 'latest';
+}
+
+/** URI z danymi logowania (`scheme://user:pass@host` albo `redis://:pass@host`); nieparsowalne = bez nich */
+function hasCredentials(uri: string): boolean {
+  try {
+    const u = new URL(uri.trim());
+    return u.password !== '';
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -32,6 +42,24 @@ export function checkProductionConfig(config: AppConfig, o: { fakes: boolean }):
   }
   if (config.s3.bucket.trim() && !config.backupPassphrase.trim()) {
     errors.push('BACKUP_PASSPHRASE is empty while S3_BUCKET is set (backups cannot be encrypted, so none would be stored)');
+  } else if (config.backupLocalDir && !config.backupPassphrase.trim()) {
+    errors.push('BACKUP_PASSPHRASE is empty while BACKUP_LOCAL_DIR is set (backups cannot be encrypted, so none would be stored)');
+  }
+  // Konfiguracja, która po cichu wyłącza maile, kopie albo izolację instancji (AUD-114, AUD-217); fake'i (staging na atrapach) jej nie potrzebują
+  if (!o.fakes) {
+    if (!config.resendApiKey.trim()) {
+      errors.push('RESEND_API_KEY is empty: alarm e-mails, sign-in links and deletion warnings would only be logged, never sent (set the Resend key)');
+    }
+    if (config.baseDomain === DEFAULT_BASE_DOMAIN) errors.push(`BASE_DOMAIN is the default ${DEFAULT_BASE_DOMAIN}: Nightscout addresses in e-mails and routes would point nowhere (set the real domain)`);
+    if (config.appUrl === DEFAULT_APP_URL) errors.push(`APP_URL is the default ${DEFAULT_APP_URL}: links in e-mails would point to localhost (set the public URL of the panel)`);
+    if (config.traefik.mode === 'labels' && !config.allowTraefikLabels) {
+      errors.push('TRAEFIK_MODE=labels: Traefik would read the environment of instance containers (API secret, Mongo password); use TRAEFIK_MODE=file, or ALLOW_TRAEFIK_LABELS=true as a deliberate exception');
+    }
+    if (!hasCredentials(config.mongoAdminUri)) errors.push('MONGO_ADMIN_URI has no user and password (set mongodb://user:password@host)');
+    if (!hasCredentials(config.redisUrl)) errors.push('REDIS_URL has no password (set redis://:password@host)');
+    // Backup per instancja (S3_BUCKET / BACKUP_LOCAL_DIR) nie jest wymagany: pełną kopię środowiska do odtworzenia po całkowitej awarii robi kontener
+    // kopii hosta (restic, alarm przez BACKUP_MANIFEST_PATH + BACKUP_ALERT_EMAIL) – decyzja właściciela 8.10.2026. Bez celu zapisu backup per instancja
+    // nie startuje i jest jedno ostrzeżenie przy starcie orchestratora (startNightlyBackups), nigdy cichy zapis do katalogu w kontenerze (AUD-217).
   }
   if (!o.fakes && config.instanceRuntime === 'docker' && !config.allowUnpinnedNsImage && !isPinnedImage(config.nsImage)) {
     errors.push('NS_IMAGE must be pinned to a version tag or digest, not untagged or :latest (e.g. nightscout/cgm-remote-monitor:15.0.8); deliberate exception: ALLOW_UNPINNED_NS_IMAGE=true');

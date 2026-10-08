@@ -282,6 +282,8 @@ export interface Mailer {
 // ------------------------------------------------------------------ magazyn obiektów (backupy)
 export interface ObjectStorage {
   put(key: string, body: Buffer): Promise<void>;
+  /** Zapis z pliku na dysku strumieniem, bez wczytania go do pamięci (nocny backup, AUD-120). Plik źródłowy sprząta wołający. */
+  putFile(key: string, path: string): Promise<void>;
   get(key: string): Promise<Buffer>;
   delete(key: string): Promise<void>;
   list(prefix: string): Promise<Array<{ key: string; size: number; lastModified: Date }>>;

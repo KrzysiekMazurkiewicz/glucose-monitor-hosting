@@ -178,7 +178,9 @@ describe('Udostępnianie (Opieka › Udostępnianie)', () => {
     h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48 600 100 200' } } })).status).toBe(201);
+    await h.confirmChannels();
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } })).status).toBe(201);
+    await h.confirmChannels();
     const shared = (await h.api('GET', '/v1/me/share', { token: a.token })).json;
     expect(shared.others.telegram).toEqual([{ name: 'Ola', enabled: true }, { name: 'Babcia', enabled: true }]); // żadna z tych osób nie ma Telegrama
     expect(JSON.stringify(shared)).not.toContain('600 100 200'); // numer ani adres nie wychodzą w tym widoku

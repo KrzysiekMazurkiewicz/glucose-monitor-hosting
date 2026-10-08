@@ -47,6 +47,7 @@ import type {
   RenewResponseDto,
   SessionInfoDto,
   SessionTokenDto,
+  VerifyEmailResultDto,
   StatusDto,
   SubdomainCheckDto,
   RemoveInstanceResultDto,
@@ -58,6 +59,7 @@ import type {
   AlertPersonDto,
   AlertRecipientDto,
   AlertActResult,
+  AlertChannelConfirmResult,
   AlertsDto,
   ModesDto,
   GearDto,
@@ -127,9 +129,9 @@ interface RequestInitEx extends CallOptions {
 export const LEGACY_TOKEN_KEY = 'gh-session-token';
 const PREFIX = '/v1';
 /** endpoints that work without a session: no CSRF token is needed (and none is fetched just for them) */
-const PUBLIC_POST = ['/signup', '/auth/login', '/auth/magic-link', '/auth/magic-link/verify', '/auth/verify-email', '/admin/login', '/waitlist', '/alerts/act'];
+const PUBLIC_POST = ['/signup', '/auth/login', '/auth/magic-link', '/auth/magic-link/verify', '/auth/verify-email', '/admin/login', '/waitlist', '/alerts/act', '/alerts/confirm', '/alerts/unsubscribe'];
 /** a failed sign-in attempt (wrong password / TOTP, dead magic link), a logout or a dead alarm link (401 invalid_token of a signed-in owner) is not "your session expired" */
-const NOT_A_SESSION_LOSS = ['/auth/login', '/auth/magic-link/verify', '/admin/login', '/auth/logout', '/alerts/act'];
+const NOT_A_SESSION_LOSS = ['/auth/login', '/auth/magic-link/verify', '/admin/login', '/auth/logout', '/alerts/act', '/alerts/confirm', '/alerts/unsubscribe'];
 const AUTHENTICATED_PATH = /^\/(me|admin)(\/|$|\?)/;
 
 function defaultReadCookie(name: string): string | undefined {
@@ -360,10 +362,15 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       await post('/auth/magic-link', { email });
     },
     verifyMagicLink: async (t) => afterSignIn((await post<{ session: SessionTokenDto }>('/auth/magic-link/verify', { token: t })).session),
-    verifyEmail: async (t) => afterSignIn((await post<{ session: SessionTokenDto }>('/auth/verify-email', { token: t })).session),
+    verifyEmail: async (t): Promise<VerifyEmailResultDto> => {
+      const r = await post<{ session: SessionTokenDto; passwordReset?: boolean }>('/auth/verify-email', { token: t });
+      return { ...(await afterSignIn(r.session)), ...(r.passwordReset !== undefined ? { passwordReset: r.passwordReset } : {}) };
+    },
+    verifyEmailCode: async (code) => afterSignIn((await post<{ session: SessionTokenDto }>('/auth/verify-email/code', { code })).session),
     resendEmailVerification: async () => {
       await post('/auth/verify-email/resend', {});
     },
+    setPassword: async (req) => afterSignIn((await request<{ session: SessionTokenDto }>('PUT', '/me/password', { body: req })).session),
     logout: async () => {
       try {
         // customer AND admin (a 2FA-less admin session too): bumps accounts.token_version → every token of the account is revoked server-side;
@@ -489,6 +496,10 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       await request<void>('DELETE', `/me/alerts/recipients/${encodeURIComponent(recipientId)}/channels/${encodeURIComponent(channelId)}`);
     },
     actOnAlert: (body) => request<AlertActResult>('POST', '/alerts/act', { body }),
+    verifyAlertChannel: (recipientId, channelId, code) => request<AlertRecipientDto>('POST', `/me/alerts/recipients/${encodeURIComponent(recipientId)}/channels/${encodeURIComponent(channelId)}/verify`, { body: { code } }),
+    resendAlertChannelVerification: (recipientId, channelId) => request<AlertRecipientDto>('POST', `/me/alerts/recipients/${encodeURIComponent(recipientId)}/channels/${encodeURIComponent(channelId)}/resend`, {}),
+    confirmAlertChannel: (body) => request<AlertChannelConfirmResult>('POST', '/alerts/confirm', { body }),
+    unsubscribeAlertChannel: (body) => request<{ ok: true }>('POST', '/alerts/unsubscribe', { body }),
     getModes: (subscriptionId, o) => get<ModesDto>(`/me/modes${subQ(subscriptionId)}`, o),
     createMode: (body, subscriptionId) => request<ModesDto>('POST', `/me/modes${subQ(subscriptionId)}`, { body }),
     updateMode: (id, body, subscriptionId) => request<ModesDto>('PUT', `/me/modes/${encodeURIComponent(id)}${subQ(subscriptionId)}`, { body }),

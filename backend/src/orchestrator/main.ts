@@ -6,7 +6,8 @@ import { createLoops, HEALTH_SERVER_LIMITS, loopSettingsFromEnv, startHealthServ
 import { latestQueueHealth } from './queue-health.js';
 import { heartbeatStartupWarning } from './heartbeat-ping.js';
 import { checkTelegramBot } from './telegram-check.js';
-import { startNightlyBackups } from './nightly-backup.js';
+import { startNightlyBackups, tenantBackupDays } from './nightly-backup.js';
+import { assertHostIdKnown } from './host-id-check.js';
 import { runBackups, MongodumpDumper } from '../backup/service.js';
 import { ensureLocalServer } from '../services/server-registry.js';
 import { applyGlucoseChange } from '../services/glucose.js';
@@ -17,6 +18,8 @@ const settings = loopSettingsFromEnv();
 const heartbeatWarning = heartbeatStartupWarning(config);
 if (heartbeatWarning) ctx.log.warn({ check: 'alerts-heartbeat' }, heartbeatWarning);
 await migrate(ctx.db);
+// HOST_ID spoza rejestru przy osieroconych instancjach innego hosta = odmowa startu (AUD-092), przed rejestracją tego HOST_ID
+await assertHostIdKnown(ctx);
 await ensureLocalServer(ctx);
 // token bota przy starcie (AUD-008): cofnięty = log error; bez czekania na wynik – start pętli nie zależy od Telegrama
 void checkTelegramBot(ctx).catch(() => undefined);
@@ -34,8 +37,9 @@ const loops = createLoops(ctx, settings);
 for (const l of loops) l.start(stop.signal);
 const health = settings.healthPort ? await startHealthServer(settings.healthPort, loops, () => ctx.clock.now().getTime(), settings.healthHost, HEALTH_SERVER_LIMITS, latestQueueHealth) : null;
 
-// nocny backup per instancja do S3 (godz. wg BACKUP_HOUR_UTC, domyślnie 02:xx UTC) – tylko z S3_BUCKET i BACKUP_PASSPHRASE (AUD-120)
-const backupTimer = startNightlyBackups(ctx, config, () => runBackups(ctx, new MongodumpDumper(config.mongoInternalHost)));
+// nocny backup per instancja do S3 (godz. wg BACKUP_HOUR_UTC, domyślnie 02:xx UTC) – tylko z S3_BUCKET i BACKUP_PASSPHRASE (AUD-120);
+// doba przebiegu w admin_settings: restart w tej samej dobie nie powtarza backupu
+const backupTimer = startNightlyBackups(ctx, config, () => runBackups(ctx, new MongodumpDumper(config.mongoInternalHost)), tenantBackupDays(ctx));
 
 console.log(JSON.stringify({
   level: 'info', msg: 'orchestrator started', hostId: config.hostId, loops: loops.map((l) => ({ loop: l.name, intervalMs: l.state.intervalMs })),

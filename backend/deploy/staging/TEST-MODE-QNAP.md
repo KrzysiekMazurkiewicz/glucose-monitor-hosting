@@ -133,7 +133,7 @@ Test dymny (jedno konto testowe, plan `trial-14d`): rejestracja → checkout z s
 2. Usunięcie instancji testowych: **wyłącznie** kontenery z etykietą `saas=true`: `docker ps -a --filter label=saas=true` → po sprawdzeniu listy `docker rm -f <ns-...>`. Baza: `ns_<sub>` i użytkownik `u_<sub>` w Mongo stagingu (mongosh jako admin). Pliki: `rm traefik/dynamic/ns-*.yml`.
 3. `docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps down` (wolumeny zostają); sieć `glucohost-ns` usuń, gdy pusta: `docker network rm glucohost-ns`.
 4. Ręczny wpis `server_name ~^[a-z0-9-]+-gh\.xyz-365\.com$` w NPM/nginx – usuń lub wyłącz (rekord DNS `*.xyz-365.com` należy do QNAP-a, nie ruszać). Wróć do trybu fake: `DEV_FAKES=true`, `ALLOW_FAKES_IN_PRODUCTION=true`, bez `.env.testmode`.
-5. Jeśli orchestrator zdążył zrobić cokolwiek przy awarii: scheduler sam uzgadnia pliki routingu (usuwa tylko pliki ze znacznikiem `# managed-by: glucohost-orchestrator`), a nieudany provisioning wykonuje rollback kontenera i bazy.
+5. Jeśli orchestrator zdążył zrobić cokolwiek przy awarii: scheduler sam uzgadnia pliki routingu (usuwa tylko pliki ze znacznikiem `# managed-by: glucohost-orchestrator` i tylko instancji zatrzymanych, nieudanych albo usuniętych na tym hoście), a nieudany provisioning wykonuje rollback kontenera i bazy.
 
 ## 5. Ochrona kontenerów i Nightscoutów Zosi
 

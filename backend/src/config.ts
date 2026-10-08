@@ -15,6 +15,9 @@ export const DEFAULT_ERROR_TYPE_BASE_URL = 'https://glucarehub.com/problems/';
 export const DEFAULT_CONTACT_DOMAIN = 'glucarehub.com';
 /** Nadawca systemowy na subdomenie `send.` (apex ma Email Routing, więc From nie może być na apexie). */
 export const DEFAULT_MAIL_FROM = 'noreply@send.glucarehub.com';
+/** wartości domyślne, z którymi produkcja nie startuje (production-config, AUD-114) */
+export const DEFAULT_BASE_DOMAIN = 'ns.example.test';
+export const DEFAULT_APP_URL = 'http://localhost:5173';
 
 export interface ContactAddresses {
   support: string;
@@ -236,7 +239,7 @@ const schema = z.object({
   PORT: z.coerce.number().int().default(3000),
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().default('redis://localhost:6379'),
-  BASE_DOMAIN: z.string().min(3).default('ns.example.test'),
+  BASE_DOMAIN: z.string().min(3).default(DEFAULT_BASE_DOMAIN),
   // Opcjonalny sufiks etykiety hosta instancji: host = <subdomena><INSTANCE_HOST_SUFFIX>.<BASE_DOMAIN> (np. `-gh` + example.test => anna-gh.example.test).
   // Pusty = <subdomena>.<BASE_DOMAIN> (bez zmian). Wartość: '-' + [a-z0-9-], bez kropki, bez '-' na końcu i bez '--', max 16 znaków. Sufiks pozwala użyć istniejącego
   // wildcardu pierwszego poziomu (*.domena) i nie zderzyć się z innymi hostami; patrz deploy/staging/TEST-MODE-QNAP.md.
@@ -249,7 +252,7 @@ const schema = z.object({
     'LEGACY_BASE_DOMAIN must be empty or a bare domain',
   ),
   LEGACY_INSTANCE_HOST_SUFFIX: z.string().default('').refine(isValidHostSuffix, `LEGACY_INSTANCE_HOST_SUFFIX must be empty or '-' followed by [a-z0-9-] (no dot, no trailing '-', no '--', max ${HOST_SUFFIX_MAX} chars)`),
-  APP_URL: z.string().default('http://localhost:5173'),
+  APP_URL: z.string().default(DEFAULT_APP_URL),
   // Widoczna marka (maile, Telegram, User-Agent, nazwa produktu w Stripe). Nie jest nazwą kontenera ani kluczem technicznym.
   BRAND: z.string().trim().min(1).max(40).default(DEFAULT_BRAND).refine((v) => /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/.test(v), 'BRAND must be a short display name (letters, digits, space, . _ -)'),
   // Pole `type` w application/problem+json. Domyślnie https://glucarehub.com/problems/ (normalizowane tak, by kończyło się `/`).
@@ -272,6 +275,9 @@ const schema = z.object({
   // Tylko staging w zaufanej sieci: pozwala na DEV_FAKES przy NODE_ENV=production (fake Stripe/Docker/Mongo/mail). Wymaga niepustego STRIPE_WEBHOOK_SECRET.
   ALLOW_FAKES_IN_PRODUCTION: bool.default(false),
   HOST_ID: z.string().default('node-1'),
+  // Orchestrator odmawia startu z HOST_ID spoza rejestru serwerów, gdy instancje innego hosta nie mają żywego heartbeatu (przenosiny z literówką albo bez
+  // HOST_ID odcięłyby je od sond, alarmów, kopii i routingu – AUD-092). true = świadoma zmiana (runbook przenosin w docs/DEPLOY.md).
+  ALLOW_HOST_ID_CHANGE: bool.default(false),
   /** nazwa węzła w panelu admina (np. „QNAP · Dom”); HOST_ID zostaje identyfikatorem w bazie (instances.host_id) – jego zmiana odcięłaby istniejące instancje */
   HOST_LABEL: z.string().trim().max(40).optional(),
   /** Źródła danych: sprawdzaj logowanie LibreLinkUp / Dexcom od razu w API (wymaga wyjścia API na internet). false = sprawdza orchestrator w tle (staging/QNAP: API w sieci internal) */
@@ -300,6 +306,10 @@ const schema = z.object({
   TWILIO_SENDERS: z.string().trim().default(''),
   // Limit SMS na miesiąc per konto wg planu (klucz = id planu; po P2: solo=30, family=100). Po wyczerpaniu alarm idzie kanałami bezpłatnymi.
   SMS_MONTHLY_LIMITS: z.string().trim().default('trial=100,standard=30,plus=100'),
+  // Hamulce nadużyć kanałów alarmów (AUD-006): test z panelu najwyżej tyle razy na dobę na konto (429 test_daily_limit) i najwyżej tyle maili alarmowych
+  // na dobę na jeden adres (ponad limit e-mail jest pomijany – `skipped` / `email_daily_limit` w historii; pozostałe kanały bez zmian).
+  ALERT_TEST_DAILY_LIMIT: z.coerce.number().int().min(1).max(1000).default(20),
+  ALERT_EMAIL_DAILY_LIMIT: z.coerce.number().int().min(1).max(10000).default(100),
   // Publiczny adres API (webhooki Twilio, przyciski push wołające /v1/alerts/act). Puste = APP_URL (front i /v1 pod jedną domeną). Błędny adres (nie http:// ani https://):
   // wraca APP_URL, a SMS (podpis webhooków liczy się z tego adresu) jest niedostępny.
   PUBLIC_API_URL: z.string().trim().default(''),
@@ -343,13 +353,15 @@ const schema = z.object({
   // Limit CPU na kontener instancji (liczba rdzeni, np. 0.5). Puste/0 = bez limitu CPU. Na współdzielonym hoście (QNAP) ustaw, żeby instancja testowa nie zagłodziła cudzych kontenerów.
   INSTANCE_CPUS: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().min(0).max(64).optional()),
 
-  GRACE_DAYS: z.coerce.number().int().default(7),
+  // Terminy nieodwracalnych kroków (zawieszenie, usunięcie danych, wygaśnięcie checkoutu) z dolną granicą (AUD-115): 0 albo wartość ujemna
+  // kasowałaby dane klienta tuż po mailu ostrzegawczym. Poza zakresem = błąd startu z nazwą zmiennej.
+  GRACE_DAYS: z.coerce.number().int().min(1).max(90).default(7),
   // Liczba całkowita. Brak = 60. Poza 30–90 zostaje w configu; odczyt limitów dociska (admin-limits).
   // Niecałkowite (`abc`, `10.5`) nie dochodzi do zoda: readRetentionDays w loadConfig podstawia 60 i loguje ostrzeżenie.
   RETENTION_DAYS: z.coerce.number().int().default(RETENTION_DAYS_DEFAULT),
-  DELETION_WARNING_DAYS: z.coerce.number().int().default(14),
-  GDPR_DELETE_DELAY_HOURS: z.coerce.number().int().default(72),
-  CHECKOUT_TTL_HOURS: z.coerce.number().int().default(24),
+  DELETION_WARNING_DAYS: z.coerce.number().int().min(7).max(365).default(14),
+  GDPR_DELETE_DELAY_HOURS: z.coerce.number().int().min(24).max(720).default(72),
+  CHECKOUT_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
   // zamówienie z wpłatą w drodze (sesja zakończona przed obciążeniem, np. SEPA) czeka na wpłatę najwyżej tyle dni (AUD-004)
   PENDING_PAYMENT_MAX_DAYS: z.coerce.number().int().min(1).default(14),
   // Zewnętrzny strażnik silnika alarmów (healthchecks.io, AUD-018): ping po każdym przebiegu care z udaną oceną i wysyłką, `/fail` przy błędzie.
@@ -377,6 +389,8 @@ const schema = z.object({
   // Routing do instancji: labels = etykiety traefik.* na kontenerze (provider docker; Traefik czyta ENV kontenerów), file = orchestrator zapisuje pliki dynamicznej konfiguracji
   // Traefika (provider file; kontenery bez etykiet traefik.*, Traefik bez dostępu do Dockera). Tryb testowy/QNAP: file.
   TRAEFIK_MODE: z.enum(['labels', 'file']).default('labels'),
+  // NODE_ENV=production odmawia startu z TRAEFIK_MODE=labels (Traefik czyta ENV kontenerów instancji: API_SECRET, hasło Mongo – AUD-114). true = świadomy wybór.
+  ALLOW_TRAEFIK_LABELS: bool.default(false),
   TRAEFIK_DYNAMIC_DIR: z.string().default('/etc/traefik/dynamic'),
   TRAEFIK_ENTRYPOINT: z.string().regex(/^[A-Za-z0-9_-]+$/).default('websecure'),
   // false = router bez sekcji tls (TLS kończy się wcześniej, np. w Nginx Proxy Manager; Traefik słucha na entrypoincie `web`).
@@ -395,18 +409,28 @@ const schema = z.object({
   S3_ACCESS_KEY_ID: z.string().default(''),
   S3_SECRET_ACCESS_KEY: z.string().default(''),
   BACKUP_PASSPHRASE: z.string().default(''),
-  BACKUP_RETENTION_DAYS: z.coerce.number().int().default(14),
+  BACKUP_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(14),
+  // Kopie instancji bez S3: katalog na wolumenie (AUD-217). Dawniej czytany z process.env z pominięciem configu, z cichym ./.backups w kontenerze.
+  // W produkcji (bez fake'ów) wymagane S3_BUCKET albo BACKUP_LOCAL_DIR (production-config). Puste = brak (dev: ./.backups).
+  BACKUP_LOCAL_DIR: optionalPath('BACKUP_LOCAL_DIR'),
   // Panel backupów hosta (skrypt na QNAP, poza procesem). Puste = wyłączone (HTTP 503 backup_not_configured, orchestrator nie wysyła alarmu).
   // Manifest jest tylko do odczytu. Katalog zleceń jest jedynym zapisem API (run-now.json / delete-<id>.json).
   BACKUP_MANIFEST_PATH: optionalPath('BACKUP_MANIFEST_PATH'),
   BACKUP_REQUESTS_DIR: optionalPath('BACKUP_REQUESTS_DIR'),
   // Jeden adres alarmu o backupie hosta. Puste = alarm wyłączony (warn w logu orchestratora, proces wstaje).
   BACKUP_ALERT_EMAIL: optionalAlertEmail('BACKUP_ALERT_EMAIL'),
+  // Alarm operatora o masowej awarii pobierania z Nightscoutów (AUD-030): jeden adres; puste = BACKUP_ALERT_EMAIL, oba puste = bez maila
+  // (log error i zadanie z błędem w heartbeat zostają). Awaria = w jednym ticku co najmniej GLUCOSE_OUTAGE_MIN_FAILED instancji z błędem
+  // pobrania i co najmniej połowa odpytanych (jedna zepsuta instancja jej nie wyzwala).
+  OPS_ALERT_EMAIL: optionalAlertEmail('OPS_ALERT_EMAIL'),
+  GLUCOSE_OUTAGE_MIN_FAILED: z.coerce.number().int().min(2).max(1000).default(3),
   // Retencja danych technicznych w dniach (scheduler `retention`, services/retention.ts); 0 = nie kasuj.
   OUTBOX_RETENTION_DAYS: z.coerce.number().int().min(0).default(30),
   WEBHOOK_EVENTS_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
   ALERT_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
   AUDIT_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).default(365),
+  // Konto z niepotwierdzonym adresem i bez osób znika po tylu dniach (AUD-001: krótsze okno na „pre-account hijacking”, adres wraca do puli); 0 = nie kasuj.
+  UNVERIFIED_ACCOUNT_TTL_DAYS: z.coerce.number().int().min(0).default(7),
   // Ważność linku dla nauczycielki (Pakiet szkolny); po terminie 404 jak wyłączony, rodzic tworzy nowy.
   SCHOOL_LINK_TTL_DAYS: z.coerce.number().int().min(1).max(730).default(180),
 
@@ -535,6 +559,8 @@ export type AppConfig = {
   telegram: { token: string | null; bot: string | null };
   /** SMS przez Twilio: accountSid pusty = kanał niedostępny; senders = nadawca per region (`default` dla reszty); monthlyLimits per id planu */
   sms: { accountSid: string; authToken: string; senders: Record<string, string>; monthlyLimits: Record<string, number> };
+  /** limity kanałów alarmów (AUD-006): testy z panelu na dobę na konto, maile alarmowe na dobę na adres */
+  alertLimits: { testsPerDay: number; emailsPerAddressPerDay: number };
   /** Web Push (VAPID): klucz publiczny dla frontu, prywatny i nadawca tylko do wysyłki; komplet albo nic, brak (także po błędzie konfiguracji) = kanał push niedostępny */
   push: { publicKey: string | null; privateKey: string | null; subject: string | null };
   /** publiczny adres API (webhooki, akcje z push); domyślnie appUrl */
@@ -585,6 +611,10 @@ export type AppConfig = {
   reminderDays: number[];
   nsImage: string;
   allowUnpinnedNsImage: boolean;
+  allowTraefikLabels: boolean;
+  allowHostIdChange: boolean;
+  /** katalog kopii instancji bez S3 (null = nie ustawiono; dev używa ./.backups) */
+  backupLocalDir: string | null;
   dockerNetwork: string;
   dockerHostUrl: string;
   mongoAdminUri: string;
@@ -597,8 +627,10 @@ export type AppConfig = {
   backupRetentionDays: number;
   /** Panel backupów hosta. manifestPath i requestsDir null = funkcja wyłączona. alertEmail null = brak maila. */
   hostBackup: { manifestPath: string | null; requestsDir: string | null; alertEmail: string | null };
+  /** Masowa awaria pobierania z Nightscoutów (AUD-030): adres operatora (OPS_ALERT_EMAIL, inaczej BACKUP_ALERT_EMAIL; null = bez maila) i próg instancji z błędem. */
+  glucoseOutage: { alertEmail: string | null; minFailed: number };
   /** retencja w dniach (0 = bez kasowania): outbox sent/failed, przetworzone webhooki, historia alarmów, audyt */
-  retention: { outboxDays: number; webhookEventsDays: number; alertLogDays: number; auditLogDays: number };
+  retention: { outboxDays: number; webhookEventsDays: number; alertLogDays: number; auditLogDays: number; unverifiedAccountDays: number };
   schoolLinkTtlDays: number;
   rateLimit: {
     /** żądania bez sesji per IP: max w window */
@@ -801,6 +833,7 @@ export function loadConfig(
       ...channels.sms,
       monthlyLimits: Object.fromEntries(Object.entries(parseKeyValues(e.SMS_MONTHLY_LIMITS)).map(([k, v]) => [k, Math.max(0, Number(v) || 0)])),
     },
+    alertLimits: { testsPerDay: e.ALERT_TEST_DAILY_LIMIT, emailsPerAddressPerDay: e.ALERT_EMAIL_DAILY_LIMIT },
     push: channels.push,
     publicApiUrl: channels.publicApiUrl,
     channelIssues: channels.issues,
@@ -849,6 +882,9 @@ export function loadConfig(
     reminderDays: e.REMINDER_DAYS.split(',').map((x) => Number(x.trim())).filter((n) => n > 0).sort((a, b) => b - a),
     nsImage: e.NS_IMAGE,
     allowUnpinnedNsImage: e.ALLOW_UNPINNED_NS_IMAGE,
+    allowTraefikLabels: e.ALLOW_TRAEFIK_LABELS,
+    allowHostIdChange: e.ALLOW_HOST_ID_CHANGE,
+    backupLocalDir: e.BACKUP_LOCAL_DIR ?? null,
     dockerNetwork: e.DOCKER_NETWORK,
     dockerHostUrl: e.DOCKER_HOST_URL,
     mongoAdminUri: e.MONGO_ADMIN_URI,
@@ -869,9 +905,10 @@ export function loadConfig(
       requestsDir: e.BACKUP_REQUESTS_DIR ?? null,
       alertEmail: e.BACKUP_ALERT_EMAIL ?? null,
     },
+    glucoseOutage: { alertEmail: e.OPS_ALERT_EMAIL ?? e.BACKUP_ALERT_EMAIL ?? null, minFailed: e.GLUCOSE_OUTAGE_MIN_FAILED },
     retention: {
       outboxDays: e.OUTBOX_RETENTION_DAYS, webhookEventsDays: e.WEBHOOK_EVENTS_RETENTION_DAYS,
-      alertLogDays: e.ALERT_LOG_RETENTION_DAYS, auditLogDays: e.AUDIT_LOG_RETENTION_DAYS,
+      alertLogDays: e.ALERT_LOG_RETENTION_DAYS, auditLogDays: e.AUDIT_LOG_RETENTION_DAYS, unverifiedAccountDays: e.UNVERIFIED_ACCOUNT_TTL_DAYS,
     },
     schoolLinkTtlDays: e.SCHOOL_LINK_TTL_DAYS,
     rateLimit: {

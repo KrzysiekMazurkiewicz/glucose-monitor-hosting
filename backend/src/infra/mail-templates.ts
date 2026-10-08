@@ -5,7 +5,8 @@ import type { OutgoingEmail } from '../ports.js';
  * Treść maili transakcyjnych (PL/EN wg `payload.locale`). Czysta funkcja: szablon + payload -> temat, tekst, HTML.
  * Wszystkie wartości z payloadu są escapowane w HTML; linki muszą być http(s). Brak danych osobowych poza tym, co jest w payloadzie.
  */
-export interface RenderedMail { subject: string; text: string; html: string }
+/** `headers` – dodatkowe nagłówki wiadomości (List-Unsubscribe maila alarmu, AUD-006) */
+export interface RenderedMail { subject: string; text: string; html: string; headers?: Record<string, string> }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const str = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
@@ -18,17 +19,43 @@ function fmtDate(v: unknown, loc: 'pl' | 'en'): string {
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleDateString(loc === 'pl' ? 'pl-PL' : 'en-GB', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
 }
+/** chwila dla operatora: `2026-01-15 10:01 UTC` (pusto przy złej dacie) */
+function fmtUtc(v: unknown): string {
+  const d = new Date(str(v));
+  return Number.isNaN(d.getTime()) ? '' : `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
 
-interface Body { subject: string; lines: string[]; link?: { url: string; label: string }; /** drugi link (np. „Zajmuję się” w alarmie) */ link2?: { url: string; label: string } }
+interface Body {
+  subject: string; lines: string[]; link?: { url: string; label: string }; /** drugi link (np. „Zajmuję się” w alarmie) */ link2?: { url: string; label: string };
+  /** wypis (mail alarmu): mały link na końcu */ unsubscribe?: { url: string; label: string }; headers?: Record<string, string>;
+}
 type Builder = (p: Record<string, unknown>, loc: 'pl' | 'en', brand: string) => Body;
 const t = (loc: 'pl' | 'en', pl: string, en: string) => (loc === 'pl' ? pl : en);
 
 const TEMPLATES: Record<string, Builder> = {
-  // AUD-001: tylko link (bez danych osoby i glikemii); konto bez potwierdzenia nie płaci i nie dostaje alarmów
-  email_verification: (p, l, brand) => ({
-    subject: t(l, `Potwierdź adres e-mail w ${brand}`, `Confirm your e-mail address for ${brand}`),
-    lines: [t(l, `Kliknij, aby potwierdzić adres i dokończyć zamówienie. Link jest ważny ${str(p.expiresInHours) || '48'} h i działa jednorazowo.`, `Click to confirm your address and finish your order. The link is valid for ${str(p.expiresInHours) || '48'} hours and works once.`),
-      t(l, `Jeśli nie zakładasz konta w ${brand}, zignoruj tę wiadomość – bez potwierdzenia nic się nie stanie.`, `If you are not creating a ${brand} account, ignore this message – nothing happens without the confirmation.`)],
+  // AUD-001: tylko link i kod (bez danych osoby i glikemii); konto bez potwierdzenia nie płaci i nie dostaje alarmów
+  email_verification: (p, l, brand) => {
+    const code = /^\d{6}$/.test(str(p.code)) ? str(p.code) : '';
+    return {
+      subject: t(l, `Potwierdź adres e-mail w ${brand}`, `Confirm your e-mail address for ${brand}`),
+      lines: [t(l, `Kliknij, aby potwierdzić adres i dokończyć zamówienie. Link jest ważny ${str(p.expiresInHours) || '48'} h i działa jednorazowo.`, `Click to confirm your address and finish your order. The link is valid for ${str(p.expiresInHours) || '48'} hours and works once.`),
+        ...(code ? [t(l, `Zamówienie masz otwarte na innym urządzeniu? Wpisz tam kod ${code} (ważny ${str(p.codeExpiresInMinutes) || '15'} min).`, `Is your order open on another device? Enter the code ${code} there (valid for ${str(p.codeExpiresInMinutes) || '15'} minutes).`)] : []),
+        t(l, `Jeśli nie zakładasz konta w ${brand}, zignoruj tę wiadomość – bez potwierdzenia nic się nie stanie.`, `If you are not creating a ${brand} account, ignore this message – nothing happens without the confirmation.`)],
+      link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Potwierdź adres', 'Confirm address') } : undefined,
+    };
+  },
+  // AUD-001 / OWASP ASVS 5.0 6.3.7: powiadomienie o ustawieniu albo zmianie hasła (bez danych; link tylko do ekranu logowania)
+  password_changed: (p, l, brand) => ({
+    subject: t(l, `Hasło do konta ${brand} zostało zmienione`, `Your ${brand} password was changed`),
+    lines: [t(l, `Właśnie ustawiono nowe hasło do Twojego konta ${brand}. Inne zalogowane urządzenia zostały wylogowane.`, `A new password was just set for your ${brand} account. Other signed-in devices were signed out.`),
+      t(l, 'Jeśli to nie Ty, zaloguj się linkiem z maila (bez hasła) i od razu ustaw nowe hasło.', 'If this was not you, sign in with an e-mail link (no password needed) and set a new password right away.')],
+    link: safeUrl(p.loginUrl) ? { url: safeUrl(p.loginUrl), label: t(l, 'Zaloguj się', 'Sign in') } : undefined,
+  }),
+  // AUD-006: prośba o potwierdzenie adresu odbiorcy alarmów – tylko link; bez imienia osoby, glikemii i adresu konta, które dodało ten adres
+  alert_channel_verification: (p, l, brand) => ({
+    subject: t(l, `Potwierdź adres, aby dostawać powiadomienia ${brand}`, `Confirm your address to get ${brand} notifications`),
+    lines: [t(l, `Ktoś dodał ten adres jako odbiorcę powiadomień w ${brand}. Kliknij i potwierdź na stronie, która się otworzy, że to Twój adres i chcesz je dostawać. Link jest ważny ${str(p.expiresInDays) || '7'} dni i działa jednorazowo.`, `Someone added this address as a recipient of ${brand} notifications. Click and confirm on the page that opens that this is your address and you want them. The link is valid for ${str(p.expiresInDays) || '7'} days and works once.`),
+      t(l, 'Jeśli nie wiesz, o co chodzi, zignoruj tę wiadomość – bez potwierdzenia nie wyślemy na ten adres żadnego powiadomienia.', 'If you do not know what this is about, ignore this message – without the confirmation we will not send any notification to this address.')],
     link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Potwierdź adres', 'Confirm address') } : undefined,
   }),
   magic_link: (p, l, brand) => ({
@@ -155,7 +182,27 @@ const TEMPLATES: Record<string, Builder> = {
       t(l, 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.', 'This is an extra notification – keep your CGM app alarms on.')].filter(Boolean),
     link: safeUrl(p.ackUrl) ? { url: safeUrl(p.ackUrl), label: t(l, '✋ Zajmuję się', '✋ On it') } : safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
     link2: safeUrl(p.ackUrl) && safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
+    // AUD-006: wypis odbiorcy (strona z jednym przyciskiem) i List-Unsubscribe – one-click (RFC 8058) dla odbiorcy, ustawienia powiadomień dla właściciela konta
+    unsubscribe: safeUrl(p.unsubscribeUrl) ? { url: safeUrl(p.unsubscribeUrl), label: t(l, 'Nie chcesz tych powiadomień? Wypisz się', 'Do not want these notifications? Unsubscribe') } : undefined,
+    headers: safeUrl(p.listUnsubscribeUrl)
+      ? { 'List-Unsubscribe': `<${safeUrl(p.listUnsubscribeUrl)}>`, ...(p.listUnsubscribeOneClick === true ? { 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } : {}) }
+      : undefined,
   }),
+  // PR-12 (AUD-073): raz na miesiąc limitu, gdy właściciel konta nie ma Telegrama ani push (alerts.ts smsLimitNotice); bez danych osoby
+  sms_limit_reached: (p, l, brand) => {
+    const limit = str(p.limit);
+    const until = fmtDate(p.resetsAt, l);
+    return {
+      subject: t(l, `${brand}: limit SMS na ten miesiąc wyczerpany`, `${brand}: this month's SMS limit is used up`),
+      lines: [
+        ...(limit ? [t(l, `Limit planu: ${limit} SMS na miesiąc.`, `Plan limit: ${limit} SMS a month.`)] : []),
+        t(l, `${until ? `Do ${until}` : 'Do końca miesiąca'} alarmy nie idą SMS-em, tylko Telegramem, push i e-mailem; bardzo niski cukier nadal idzie SMS-em.`,
+          `${until ? `Until ${until}` : 'Until the end of the month'} alarms do not go by SMS, only by Telegram, push and e-mail; very low glucose still goes by SMS.`),
+        t(l, 'Kto ma tylko SMS, nie dostanie pozostałych alarmów – dodaj mu w panelu Telegram albo powiadomienia push.', 'Anyone with SMS only will miss the other alarms – add Telegram or push notifications for them in the panel.'),
+      ],
+      link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
+    };
+  },
   supplies_low: (p, l, brand) => {
     const who = str(p.person) || 'Nightscout';
     const names: Record<string, [string, string]> = { sensor: ['Sensory', 'Sensors'], site: ['Wkłucia', 'Infusion sets'], reservoir: ['Zbiorniki na insulinę', 'Insulin reservoirs'] };
@@ -194,6 +241,40 @@ const TEMPLATES: Record<string, Builder> = {
       link: safeUrl(p.panelUrl) ? { url: safeUrl(p.panelUrl), label: t(l, 'Otwórz panel', 'Open the panel') } : undefined,
     };
   },
+  // AUD-030: masowa awaria pobierania z Nightscoutów – mail operatora; tylko liczby, host i czas (bez osób, subdomen i treści błędów)
+  glucose_fetch_outage: (p, l, brand) => {
+    const host = str(p.hostId);
+    const since = fmtUtc(p.since);
+    const counts = str(p.failed) && str(p.attempted);
+    return {
+      subject: t(l, `${brand}: awaria pobierania danych z Nightscoutów${host ? ` (host ${host})` : ''}`, `${brand}: Nightscout data fetch outage${host ? ` (host ${host})` : ''}`),
+      lines: [
+        t(l, `Orchestrator${host ? ` (host ${host})` : ''} nie może pobrać danych z wielu Nightscoutów naraz${since ? ` od ${since}` : ''}.${counts ? ` W ostatnim przebiegu ${str(p.failed)} z ${str(p.attempted)} odpytanych instancji skończyło się błędem.` : ''}`,
+          `The orchestrator${host ? ` (host ${host})` : ''} cannot fetch data from many Nightscouts at once${since ? ` since ${since}` : ''}.${counts ? ` In the latest run ${str(p.failed)} of ${str(p.attempted)} polled instances failed.` : ''}`),
+        t(l, 'To wygląda na awarię po stronie serwisu (sieć Dockera, Mongo, przeciążony host), nie na problem rodzin. Po progu reguły „brak odczytów” (domyślnie 20 min) rodziny dostają ten alarm w wariancie „nie możemy pobrać danych z Nightscouta”.',
+          'This looks like an outage on the service side (Docker network, Mongo, an overloaded host), not a problem of the families. After the “no readings” threshold (20 min by default) families get that alarm in the “we cannot fetch data from Nightscout” variant.'),
+        t(l, 'Szczegóły w logu orchestratora: „glucose poll: fetch failed” (etap i czas żądania) oraz „glucose poll: mass fetch failure”. Jeśli awaria trwa, następny mail najwcześniej za godzinę; po powrocie danych przyjdzie mail o końcu awarii.',
+          'Details are in the orchestrator log: “glucose poll: fetch failed” (stage and request time) and “glucose poll: mass fetch failure”. If the outage goes on, the next mail comes in an hour at the earliest; when data is back, a mail about the end of the outage follows.'),
+        t(l, 'Ta wiadomość nie zawiera danych osób ani adresów instancji.', 'This message does not include any personal data or instance addresses.'),
+      ],
+    };
+  },
+  glucose_fetch_outage_over: (p, l, brand) => {
+    const host = str(p.hostId);
+    const since = fmtUtc(p.since);
+    const until = fmtUtc(p.until);
+    const minutes = since && until ? Math.round((new Date(str(p.until)).getTime() - new Date(str(p.since)).getTime()) / 60_000) : null;
+    return {
+      subject: t(l, `${brand}: pobieranie danych z Nightscoutów znów działa${host ? ` (host ${host})` : ''}`, `${brand}: Nightscout data fetching works again${host ? ` (host ${host})` : ''}`),
+      lines: [
+        t(l, `Masowa awaria pobierania danych z Nightscoutów${host ? ` (host ${host})` : ''} się skończyła${since && until ? `: od ${since} do ${until} (ostatni przebieg z błędami), ok. ${minutes} min` : ''}.`,
+          `The mass outage of Nightscout data fetching${host ? ` (host ${host})` : ''} is over${since && until ? `: from ${since} to ${until} (the last run with errors), about ${minutes} min` : ''}.`),
+        t(l, 'Od 10 minut żaden przebieg nie miał masowych błędów pobrania. Alarmy „brak odczytów” u rodzin kończą się same po pierwszych świeżych odczytach.',
+          'For 10 minutes no run has had mass fetch errors. The “no readings” alarms of the families end on their own with the first fresh readings.'),
+        t(l, 'Ta wiadomość nie zawiera danych osób ani adresów instancji.', 'This message does not include any personal data or instance addresses.'),
+      ],
+    };
+  },
   instance_removal_scheduled: (p, l) => ({
     subject: t(l, 'Usunięcie Nightscouta zaplanowane', 'Nightscout removal scheduled'),
     lines: [t(l, `Zgodnie z Twoim żądaniem ten Nightscout i jego dane zostaną usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'w ciągu 72 godzin'}. Logowanie do konta zostaje.`, `As requested, this Nightscout and its data will be deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'within 72 hours'}. Your login stays.`)],
@@ -205,8 +286,9 @@ export const KNOWN_TEMPLATES = Object.keys(TEMPLATES);
 export function renderMail(m: Pick<OutgoingEmail, 'template' | 'payload'>, brand: string = DEFAULT_BRAND): RenderedMail {
   const loc: 'pl' | 'en' = String(m.payload?.locale ?? '').toLowerCase().startsWith('pl') ? 'pl' : 'en';
   const b = (TEMPLATES[m.template] ?? ((): Body => ({ subject: brand, lines: [] })))(m.payload ?? {}, loc, brand);
-  const text = [...b.lines, ...(b.link ? [b.link.url] : []), ...(b.link2 ? [`${b.link2.label}: ${b.link2.url}`] : []), '', `— ${brand}`].join('\n\n').replace(/\n\n\n\n/g, '\n\n');
+  const text = [...b.lines, ...(b.link ? [b.link.url] : []), ...(b.link2 ? [`${b.link2.label}: ${b.link2.url}`] : []), ...(b.unsubscribe ? [`${b.unsubscribe.label}: ${b.unsubscribe.url}`] : []), '', `— ${brand}`].join('\n\n').replace(/\n\n\n\n/g, '\n\n');
   const html = `<!doctype html><html><body style="font-family:system-ui,sans-serif;line-height:1.5;color:#1a1a1a">${b.lines.map((x) => `<p>${esc(x)}</p>`).join('')}${
-    b.link ? `<p><a href="${esc(b.link.url)}">${esc(b.link.label)}</a></p>` : ''}${b.link2 ? `<p><a href="${esc(b.link2.url)}">${esc(b.link2.label)}</a></p>` : ''}<p style="color:#666">— ${esc(brand)}</p></body></html>`;
-  return { subject: b.subject, text, html };
+    b.link ? `<p><a href="${esc(b.link.url)}">${esc(b.link.label)}</a></p>` : ''}${b.link2 ? `<p><a href="${esc(b.link2.url)}">${esc(b.link2.label)}</a></p>` : ''}${
+    b.unsubscribe ? `<p style="color:#666;font-size:0.85em"><a href="${esc(b.unsubscribe.url)}">${esc(b.unsubscribe.label)}</a></p>` : ''}<p style="color:#666">— ${esc(brand)}</p></body></html>`;
+  return { subject: b.subject, text, html, ...(b.headers ? { headers: b.headers } : {}) };
 }

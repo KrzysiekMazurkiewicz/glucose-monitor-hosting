@@ -14,6 +14,7 @@ import { Card } from '@/components/ui/card';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 import { useAuth } from './AuthContext';
+import { PasswordForm } from './PasswordForm';
 
 /** Why the link could not be redeemed. `retryable` kinds keep the token in memory so "Try again" works without a reload. */
 export type VerifyFailure = 'missing' | 'invalid' | 'expired' | 'used' | 'network' | 'rate_limited' | 'server';
@@ -42,13 +43,16 @@ export function failureOf(p: ProblemDetails): VerifyFailure {
 }
 
 type State = { phase: 'verifying' } | { phase: 'success' } | { phase: 'error'; kind: VerifyFailure };
+/** after the address link opened outside the browser of the sign-up (`passwordReset`): asking for a new password, saved, or skipped */
+type NewPassword = 'ask' | 'saved' | 'later' | null;
 /** failures whose text differs for the address confirmation link (the rest – network, limits, server – read the same) */
 const EMAIL_TEXTS: readonly VerifyFailure[] = ['expired', 'invalid', 'missing', 'used'];
 
 /**
  * Magic-link screen: `/auth/verify?token=…` (and `/#/auth/verify?token=…` from the e-mail, rewritten by lib/hashRoute).
  * `purpose="email"`: the same screen for the "confirm your address" link after sign-up (`/auth/verify-email`, AUD-001) – POST /v1/auth/verify-email,
- * and on success it stays here (the order goes on in the tab where it was started) with a link to the account.
+ * and on success it stays here (the order goes on in the tab where it was started) with a link to the account. Opened outside the browser of the
+ * sign-up the password from it is gone (`passwordReset`): the screen asks for a new one at once (the fresh session needs no old one), or "Not now".
  * The token is read once, removed from the URL at once (history.replace – it never stays in the history) and kept only in
  * component memory; it is never logged or stored. The session is stored by the API adapter according to VITE_AUTH_MODE
  * (bearer: sessionStorage token, cookie: set by the backend). The link is one-time, so the request is sent exactly once
@@ -67,6 +71,9 @@ export function VerifyPage({ purpose = 'magic' }: { purpose?: 'magic' | 'email' 
   const started = useRef(false);
   /** the one-time token was accepted; a later retry (session lookup failed) must not redeem it a second time */
   const redeemed = useRef(false);
+  /** the answer of verify-email said the password set before it is gone */
+  const passwordReset = useRef(false);
+  const [newPassword, setNewPassword] = useState<NewPassword>(null);
   const mounted = useRef(false);
   const resultRef = useRef<HTMLDivElement>(null);
 
@@ -91,7 +98,8 @@ export function VerifyPage({ purpose = 'magic' }: { purpose?: 'magic' | 'email' 
     setState({ phase: 'verifying' });
     try {
       if (!redeemed.current) {
-        await (purpose === 'email' ? api.verifyEmail(token) : api.verifyMagicLink(token));
+        if (purpose === 'email') passwordReset.current = (await api.verifyEmail(token)).passwordReset === true;
+        else await api.verifyMagicLink(token);
         redeemed.current = true;
       }
       const s = await refresh();
@@ -103,6 +111,7 @@ export function VerifyPage({ purpose = 'magic' }: { purpose?: 'magic' | 'email' 
       }
       setState({ phase: 'success' });
       if (purpose === 'email') {
+        if (passwordReset.current) setNewPassword('ask');
         announce(t('verify_email_success_h'));
         return;
       }
@@ -131,7 +140,21 @@ export function VerifyPage({ purpose = 'magic' }: { purpose?: 'magic' | 'email' 
         <div className="flex flex-col gap-3" data-testid="verify-email-success">
           <Banner tone="info" role="status" title={t('verify_email_success_h')}>
             <p>{t('verify_email_success_p')}</p>
+            {newPassword === 'later' ? <p>{t('verify_email_pw_later_p')}</p> : null}
           </Banner>
+          {newPassword === 'ask' ? (
+            <section className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-5 sm:p-6" aria-labelledby="verify-email-pw-h" data-testid="verify-email-password">
+              <h2 id="verify-email-pw-h" className="m-0 text-[1.15rem] font-bold">{t('verify_email_pw_h')}</h2>
+              <p className="m-0">{t('verify_email_pw_p')}</p>
+              <p className="m-0 text-[0.92rem] text-muted">{t('verify_email_pw_other_device')}</p>
+              <PasswordForm askCurrent={false} onSaved={() => setNewPassword('saved')}>
+                <Button type="button" variant="secondary" size="lg" onClick={() => setNewPassword('later')}>{t('verify_email_pw_later')}</Button>
+              </PasswordForm>
+            </section>
+          ) : null}
+          {newPassword === 'saved' ? (
+            <Banner tone="info" role="status" className="mb-0!" data-testid="verify-email-password-saved"><p>{t('pw_saved')}</p></Banner>
+          ) : null}
           <Link to="/dashboard" className={cn(buttonVariants({ size: 'lg' }), 'self-start no-underline')} data-testid="verify-email-account">
             {t('verify_email_account')}
           </Link>

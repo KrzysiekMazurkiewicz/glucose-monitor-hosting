@@ -79,6 +79,14 @@ export type ProblemCode =
   | 'email_not_verified'
   /** 429 POST /auth/verify-email/resend more often than every 60 s or over 5 an hour (`retryAfterSeconds`) */
   | 'verification_resend_throttled'
+  /** 422 POST /auth/verify-email/code: a wrong or expired code, or one from an older e-mail (`triesLeft`) */
+  | 'verification_code_invalid'
+  /** 429 POST /auth/verify-email/code after 5 wrong codes: only the link from the e-mail confirms the address now */
+  | 'verification_code_locked'
+  /** 403 PUT /me/password: the current password is wrong */
+  | 'invalid_current_password'
+  /** 403 PUT /me/password without the current password: the session is not a sign-in with an e-mail link from the last 15 minutes */
+  | 'reauth_required'
   | 'idempotency_key_required'
   | 'idempotency_key_reuse'
   | 'idempotency_in_progress'
@@ -148,6 +156,12 @@ export type ProblemCode =
   | 'channel_limit_reached'
   | 'channel_not_found'
   | 'alert_not_found'
+  /** AUD-006: more than ALERT_TEST_DAILY_LIMIT tests a day (retryAfterSeconds); wrong SMS code (attemptsLeft); 5 wrong codes; no valid code; SMS confirmation on a server without Twilio */
+  | 'test_daily_limit'
+  | 'invalid_code'
+  | 'code_locked'
+  | 'code_expired'
+  | 'sms_unavailable'
   /** 403 on the account screens that need a plan feature (`screen_<key>`): this subscription does not include the screen */
   | 'screen_not_entitled'
   /** Opieka › Tryby: 404 unknown or foreign mode, 409 name taken (case-insensitive), 409 at most 12 modes per person, 409 another mode was activated at the same moment */
@@ -242,6 +256,8 @@ export interface ProblemDetails {
   feature?: string;
   /** 401 `pin_invalid` (Udostępnianie): PIN attempts left before the link locks */
   triesLeft?: number;
+  /** 422 `invalid_code` (SMS confirmation of a recipient, AUD-006): wrong codes left before the code locks */
+  attemptsLeft?: number;
   /** `instance_limit_reached`: how many instances the account holds now */
   current?: number;
   /** only 422 `aaps_key_invalid`: why the keystore was refused */
@@ -466,6 +482,15 @@ export interface SessionTokenDto {
 /** what the HTTP adapter hands to the UI: the transitional Bearer token is dropped on purpose – the front never stores or forwards it */
 export type SessionInfoDto = Omit<SessionTokenDto, 'token'>;
 
+/** POST /v1/auth/verify-email: `passwordReset` = the link was opened outside the browser of the sign-up and the password set before it is gone (AUD-001). Older backends: missing */
+export type VerifyEmailResultDto = SessionInfoDto & { passwordReset?: boolean };
+
+/** PUT /v1/me/password: `currentPassword` may be left out right after a sign-in with a link from the e-mail (15 min) */
+export interface PasswordChangeRequest {
+  currentPassword?: string;
+  newPassword: string;
+}
+
 export interface SignupResultDto {
   accountId: string;
   /** always false: the address is confirmed by the link in the e-mail (POST /v1/auth/verify-email); until then no payment (409 `email_not_verified`). Older backends: missing */
@@ -661,6 +686,8 @@ export interface MeDto {
   email: string;
   /** the account's e-mail address is confirmed (link after sign-up or a sign-in link); false: no payment, no password sign-in, no e-mails with data. Older backends: missing (= confirmed) */
   emailVerified?: boolean;
+  /** the account has a password; false: it signs in with e-mail links (signed up without one, or the address was confirmed in another browser). Older backends: missing */
+  passwordSet?: boolean;
   role: Role;
   locale: string;
   timezone: string;
@@ -2016,7 +2043,19 @@ export interface AlertChannelDto {
   /** a permanent failure (bot blocked, the last push device expired, bad number): skipped until enabled again */
   failed: boolean;
   createdAt: string;
+  /** AUD-006: whether the address may get alarms – see AlertChannelVerifyStatus (Telegram and push: always `verified`) */
+  verifyStatus: AlertChannelVerifyStatus;
+  /** the last confirmation request (link or code) */
+  verifySentAt: string | null;
+  /** `grace`: the alarms stop on this date without a confirmation (null = the request has not gone out yet) */
+  verifyDeadline: string | null;
 }
+
+/**
+ * AUD-006: `verified` – alarms go; `pending` – waits for the link (e-mail) or the code (SMS), no alarms; `grace` – a channel from before confirmations, alarms go until
+ * `verifyDeadline` (14 days after the one request); `lapsed` – 14 days passed without a confirmation, switched off; `unsubscribed` – the recipient unsubscribed from the e-mail
+ */
+export type AlertChannelVerifyStatus = 'verified' | 'pending' | 'grace' | 'lapsed' | 'unsubscribed';
 
 /** a recipient = a person with a list of channels; every enabled channel gets every alarm whose rule has that kind of channel on */
 export interface AlertRecipientDto {
@@ -2090,8 +2129,8 @@ export interface AlertsDto {
   channels: {
     telegram: { available: boolean; bot: string | null };
     email: string | null;
-    /** SMS this month against the plan's limit; `exhausted` = SMS skipped until `resetsAt`, the alarm goes by the free channels */
-    sms: { available: boolean; /** the server's SMS variables (TWILIO_*, PUBLIC_API_URL) are incomplete or invalid: the channel is off, the server runs ("Channel SMS: incomplete server configuration") */ misconfigured: boolean; used: number; limit: number; exhausted: boolean; resetsAt: string | null };
+    /** SMS this month against the plan's limit; `exhausted` = SMS skipped until `resetsAt`, the alarm goes by the free channels. "Very low" (`urgent_low`) always goes by SMS, outside the limit, and is not counted in `used` (PR-12) */
+    sms: { available: boolean; /** the server's SMS variables (TWILIO_*, PUBLIC_API_URL) are incomplete or invalid: the channel is off, the server runs ("Channel SMS: incomplete server configuration") */ misconfigured: boolean; used: number; limit: number; exhausted: boolean; resetsAt: string | null; /** the SMS sender takes replies "1" / "2" (every sender is a phone number); false for a named sender (e.g. "GlucareHub") and without SMS – then the alarm SMS has no reply instruction and the panel does not promise one (PR-12) */ replies: boolean };
     /** Web Push: `available` = the server has both VAPID keys (an alarm really goes out); `misconfigured` = PUSH_VAPID_* are incomplete or invalid (channel off, server runs); `publicKey` = applicationServerKey for PushManager.subscribe; `devices` = devices of the account with a push subscription (PUT /v1/me/push-subscriptions) */
     push: { available: boolean; misconfigured: boolean; publicKey: string | null; devices: number };
   };
@@ -2125,9 +2164,15 @@ export interface AlertChannelInput {
 /** POST /v1/alerts/act – the answer of "On it" / "Snooze" / "Undo" from a push button or an e-mail link */
 export interface AlertActResult {
   ok: boolean;
-  /** `over` = “On it” / snooze from an alarm that is already over (its episode ended or a new one started); nothing changed */
-  reason: 'acked' | 'snoozed' | 'undone' | 'already' | 'cannot' | 'over';
+  /** `over` = “On it” / snooze from an alarm that is already over (its episode ended or a new one started); `unverified` = the e-mail / number is not confirmed yet (AUD-006); nothing changed */
+  reason: 'acked' | 'snoozed' | 'undone' | 'already' | 'cannot' | 'over' | 'unverified';
   message: string;
+}
+
+/** POST /v1/alerts/confirm – the recipient confirmed the e-mail address (AUD-006) */
+export interface AlertChannelConfirmResult {
+  ok: true;
+  kind: 'email';
 }
 
 /* ------------------------------------------------------------------ Opieka › Tryby */

@@ -49,7 +49,7 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
   const mongo: MongoAdmin = useFakeRuntime ? new FakeMongoAdmin() : orchestrator ? new MongoAdminImpl(config.mongoAdminUri) : (new Proxy({}, { get: () => () => { throw new Error('MongoAdmin is only available in the orchestrator'); } }) as MongoAdmin);
   const storage: ObjectStorage = config.s3.bucket
     ? new S3Storage({ ...config.s3 })
-    : new LocalDirStorage(process.env.BACKUP_LOCAL_DIR ?? './.backups'); // dev: bez S3
+    : new LocalDirStorage(config.backupLocalDir ?? './.backups'); // bez S3: BACKUP_LOCAL_DIR na wolumenie (produkcja wymaga jednego z nich), dev: ./.backups
   const logger = { info: log('info'), warn: log('warn'), error: log('error') };
   // real dependencies: never log the payload (magic-link tokens); dev-runtime (DEV_FAKES) keeps it, it is the only way to sign in there
   const mail = mailerFromConfig(config, () => new LoggingFakeMailer(logger.info, { withPayload: false }), logger);

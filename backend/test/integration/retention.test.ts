@@ -85,13 +85,14 @@ describe('retencja: zawieszenie przez admina ma ten sam zegar co brak płatnośc
     expect((s2.warn_deletion_at as Date).getTime() - (s2.suspended_at as Date).getTime()).toBe(60 * DAY_MS);
     expect((s2.suspended_at as Date).getTime()).toBe(h.clock.now().getTime());
   });
-  it('RETENTION_DAYS=10 jest dociśnięte do 30 przy zawieszeniu; DELETION_WARNING_DAYS=3 zostaje; scheduled_deletion po terminie; domyślny config 60/14', async () => {
-    h = await createHarness({ env: { RETENTION_DAYS: '10', DELETION_WARNING_DAYS: '3' } });
+  // ZMIANA (AUD-115): DELETION_WARNING_DAYS ma minimum 7 (dawniej 3 przechodziło bez dociśnięcia, a 0 kasowało dane zaraz po mailu)
+  it('RETENTION_DAYS=10 jest dociśnięte do 30 przy zawieszeniu; DELETION_WARNING_DAYS=7 (minimum) zostaje; scheduled_deletion po terminie; domyślny config 60/14', async () => {
+    h = await createHarness({ env: { RETENTION_DAYS: '10', DELETION_WARNING_DAYS: '7' } });
     const o = await activeOrder();
     await suspend(o);
     const s = await subRow(h, o.subscriptionId);
     expect((s.warn_deletion_at as Date).getTime() - (s.suspended_at as Date).getTime()).toBe(30 * DAY_MS);
-    expect((s.delete_after as Date).getTime() - (s.warn_deletion_at as Date).getTime()).toBe(3 * DAY_MS);
+    expect((s.delete_after as Date).getTime() - (s.warn_deletion_at as Date).getTime()).toBe(7 * DAY_MS);
     h.clock.set(s.warn_deletion_at as Date);
     await runSchedulerTick(h.ctx); await h.queue.drain();
     expect((await subRow(h, o.subscriptionId)).status).toBe('scheduled_deletion');
@@ -108,7 +109,7 @@ describe('retencja: zawieszenie przez admina ma ten sam zegar co brak płatnośc
       expect(targets, ev).not.toMatch(/"deleted"/);
     }
     expect((TRANSITIONS.suspended as any).RETENTION_WARNING_DUE).toBeDefined();
-    h = await createHarness({ env: { RETENTION_DAYS: '5', DELETION_WARNING_DAYS: '2' } });
+    h = await createHarness({ env: { RETENTION_DAYS: '5', DELETION_WARNING_DAYS: '7' } });
     const o = await activeOrder();
     await suspend(o);
     const s = await subRow(h, o.subscriptionId);

@@ -1,10 +1,12 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Ctx } from '../../ctx.js';
-import { consumeEmailVerification, consumeMagicLink, createAccount, issueToken, loginWithPassword, logout, requestMagicLink, resendEmailVerification } from '../../services/auth.js';
+import {
+  consumeEmailVerification, consumeEmailVerificationCode, consumeMagicLink, createAccount, issueToken, loginWithPassword, logout, requestMagicLink, resendEmailVerification,
+} from '../../services/auth.js';
 import { registrationLocale } from '../../i18n/locale-prefs.js';
-import { adminLoginBody, loginBody, magicLinkBody, magicVerifyBody, signupBody } from '../schemas.js';
+import { adminLoginBody, loginBody, magicLinkBody, magicVerifyBody, signupBody, verifyCodeBody } from '../schemas.js';
 import { principalOf } from '../app.js';
-import { clearSessionCookies, issueCsrf, startSession } from '../session.js';
+import { clearSessionCookies, issueCsrf, peekSessionAccount, startSession } from '../session.js';
 import { accountThrottle } from '../account-throttle.js';
 import { ipKey } from '../rate-budgets.js';
 
@@ -24,8 +26,9 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, require
     // the language of the account: what the client sent, else Accept-Language, else the country, else English; the country completes a bare language here and never later
     const locale = registrationLocale({ locale: b.locale, country: b.country, acceptLanguage: req.headers['accept-language'] });
     const acc = await createAccount(ctx, { email: b.email, password: b.password, locale, timezone: b.timezone, consents: b.consents, country: b.country });
-    // adres niepotwierdzony: sesja wystarcza na kreator i ponowne wysłanie linku; płatność dopiero po kliknięciu linku z maila (AUD-001)
-    return reply.status(201).send({ accountId: acc.id, emailVerified: false, session: startSession(ctx, reply, issueToken(ctx, acc, false)) });
+    // adres niepotwierdzony: sesja wystarcza na kreator i ponowne wysłanie linku; płatność dopiero po kliknięciu linku z maila (AUD-001).
+    // Ten sam kształt także, gdy rejestracja przejęła niepotwierdzone konto na ten adres (createAccount)
+    return reply.status(201).send({ accountId: acc.id, emailVerified: false, session: startSession(ctx, reply, issueToken(ctx, acc, false, 'signup')) });
   });
   app.post('/v1/auth/login', { config: strict, ...loginPerAccount }, async (req, reply) => {
     const b = loginBody.parse(req.body);
@@ -36,8 +39,16 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, require
     return reply.status(202).send({ accepted: true }); // zawsze to samo – brak enumeracji kont
   });
   app.post('/v1/auth/magic-link/verify', { config: strict }, async (req, reply) => ({ session: startSession(ctx, reply, await consumeMagicLink(ctx, magicVerifyBody.parse(req.body).token)) }));
-  // link z maila „potwierdź adres”: potwierdza adres i loguje (nowa sesja; sesje sprzed potwierdzenia przestają działać)
-  app.post('/v1/auth/verify-email', { config: strict }, async (req, reply) => ({ session: startSession(ctx, reply, await consumeEmailVerification(ctx, magicVerifyBody.parse(req.body).token)) }));
+  // link z maila „potwierdź adres”: potwierdza adres i loguje (nowa sesja; sesje sprzed potwierdzenia przestają działać). Sesja rejestracji tego konta
+  // w tej przeglądarce (opcjonalna, bez CSRF) zachowuje hasło; bez niej `passwordReset` i front prosi o nowe hasło
+  app.post('/v1/auth/verify-email', { config: strict }, async (req, reply) => {
+    const r = await consumeEmailVerification(ctx, magicVerifyBody.parse(req.body).token, await peekSessionAccount(ctx, req));
+    return { session: startSession(ctx, reply, r), passwordReset: r.passwordReset };
+  });
+  // kod z tego samego maila wpisany w kreatorze (sesja rejestracji): potwierdza adres bez utraty hasła
+  app.post('/v1/auth/verify-email/code', { config: strict, preHandler: requireValidSession }, async (req, reply) => (
+    { session: startSession(ctx, reply, await consumeEmailVerificationCode(ctx, principalOf(req).accountId, verifyCodeBody.parse(req.body).code)) }
+  ));
   app.post('/v1/auth/verify-email/resend', { config: strict, preHandler: requireValidSession }, async (req, reply) => {
     await resendEmailVerification(ctx, principalOf(req).accountId);
     return reply.status(202).send({ accepted: true });

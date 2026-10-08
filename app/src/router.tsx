@@ -54,7 +54,10 @@ const EmailsRoute = page(() => import('@/features/emails/EmailsRoute'), 'EmailsR
 const LoginPage = page(() => import('@/features/auth/LoginPage'), 'LoginPage');
 const VerifyPage = page(() => import('@/features/auth/VerifyPage'), 'VerifyPage');
 const VerifyEmailPage = page(() => import('@/features/auth/VerifyPage'), 'VerifyEmailPage');
+const PasswordPage = page(() => import('@/features/auth/PasswordPage'), 'PasswordPage');
 const AlertActPage = page(() => import('@/features/account/alerts/AlertActPage'), 'AlertActPage');
+const AlertConfirmPage = page(() => import('@/features/account/alerts/AlertChannelPage'), 'AlertConfirmPage');
+const AlertUnsubscribePage = page(() => import('@/features/account/alerts/AlertChannelPage'), 'AlertUnsubscribePage');
 const NotFound = page(() => import('@/features/NotFound'), 'NotFound');
 const ContactPage = page(() => import('@/features/contact/ContactPage'), 'ContactPage');
 const LegalPage = lazy(async () => ({ default: (await import('@/features/legal/LegalPage')).LegalPage }));
@@ -150,6 +153,7 @@ export const routes: RouteObject[] = [
       { path: 'dashboard/aaps', element: <ScreenGate screen="aaps"><AapsPage /></ScreenGate> },
       { path: 'dashboard/people', element: <Dashboard /> },
       { path: 'dashboard/steps', element: <FirstSteps /> },
+      { path: 'dashboard/password', element: <PasswordPage /> },
       { path: 'dashboard/:screen', element: <AccountPreview /> },
       { path: 'admin', element: <AdminPage /> },
       { path: 'admin/login', element: <AdminLoginPage /> },
@@ -166,6 +170,9 @@ export const routes: RouteObject[] = [
       { path: 'auth/verify-email', element: <VerifyEmailPage /> },
       // "On it" / "Snooze" from the alarm e-mail (P15); the hash form /#/alerts/act?token= is rewritten the same way
       { path: 'alerts/act', element: <AlertActPage /> },
+      // the recipient of alarms confirms the e-mail address / unsubscribes (AUD-006); /#/alerts/confirm?token= and /#/alerts/unsubscribe?token= are rewritten the same way
+      { path: 'alerts/confirm', element: <AlertConfirmPage /> },
+      { path: 'alerts/unsubscribe', element: <AlertUnsubscribePage /> },
       { path: '*', element: <NotFound /> },
     ],
   },

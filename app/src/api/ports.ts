@@ -72,6 +72,7 @@ import type {
   AlertRecipientInput,
   AlertChannelInput,
   AlertActResult,
+  AlertChannelConfirmResult,
   AlertsDto,
   AlertsUpdate,
   ModeActivateInput,
@@ -132,6 +133,8 @@ import type {
   RestartResultDto,
   SessionDto,
   SessionInfoDto,
+  VerifyEmailResultDto,
+  PasswordChangeRequest,
   SignupRequest,
   SignupResultDto,
   StatusDto,
@@ -195,13 +198,25 @@ export interface GlucoApi {
    */
   verifyMagicLink(token: string): Promise<SessionInfoDto>;
   /**
-   * POST /v1/auth/verify-email {token} → {session}: the link from the "confirm your address" e-mail after sign-up (AUD-001). Screen: features/auth/VerifyPage
-   * (/auth/verify-email and /#/auth/verify-email?token=). The first confirmation removes the password set before it and ends older sessions; the answer is a new session.
+   * POST /v1/auth/verify-email {token} → {session, passwordReset}: the link from the "confirm your address" e-mail after sign-up (AUD-001). Screen: features/auth/VerifyPage
+   * (/auth/verify-email and /#/auth/verify-email?token=). The first confirmation ends older sessions; the answer is a new session. Opened in the browser of the sign-up
+   * (its session cookie goes along) the password stays; elsewhere the password set before it is removed – `passwordReset: true`, the screen asks for a new one.
    * 401 `token_expired` | `token_used` | `invalid_token`.
    */
-  verifyEmail(token: string): Promise<SessionInfoDto>;
-  /** POST /v1/auth/verify-email/resend (session of the sign-up): a new link; 429 `verification_resend_throttled` (`retryAfterSeconds`) more often than every 60 s or over 5 an hour */
+  verifyEmail(token: string): Promise<VerifyEmailResultDto>;
+  /**
+   * POST /v1/auth/verify-email/code {code} (session of the sign-up) → {session}: the 6-digit code from the same e-mail typed in the wizard – the address is confirmed
+   * and the password stays. 422 `verification_code_invalid` (`triesLeft`), 429 `verification_code_locked` after 5 wrong codes (the link still works).
+   */
+  verifyEmailCode(code: string): Promise<SessionInfoDto>;
+  /** POST /v1/auth/verify-email/resend (session of the sign-up): a new link and code; 429 `verification_resend_throttled` (`retryAfterSeconds`) more often than every 60 s or over 5 an hour */
   resendEmailVerification(): Promise<void>;
+  /**
+   * PUT /v1/me/password {currentPassword?, newPassword} → {session}: set or change the password (confirmed address). Without `currentPassword` only right after a sign-in
+   * with a link or code from the e-mail (15 min). Other sessions end; this device gets a new one. 403 `invalid_current_password` | `reauth_required`,
+   * 409 `email_not_verified`, 422 `validation_error` (10–200 characters), 429 after repeated wrong current passwords.
+   */
+  setPassword(req: PasswordChangeRequest): Promise<SessionInfoDto>;
   /**
    * Called once at app start: GET /v1/auth/csrf (sets the gh_csrf cookie, the token is kept for X-CSRF-Token) and removal of the Bearer token older versions kept in
    * sessionStorage. Never rejects (a failing CSRF fetch is retried lazily before the first mutation).
@@ -338,7 +353,7 @@ export interface GlucoApi {
   getAlerts(o?: CallOptions): Promise<AlertsDto>;
   /** PUT /v1/me/alerts – rules and quiet hours of one person (422 validation_error for a threshold out of range); `quiet.muteLow` silences the ordinary low at night too */
   updateAlerts(body: AlertsUpdate, subscriptionId?: string): Promise<AlertPersonDto>;
-  /** POST /v1/me/alerts/test – a test to every channel (once a minute, 429 test_throttled) */
+  /** POST /v1/me/alerts/test – a test to every confirmed channel (once a minute, 429 test_throttled; at most 20 a day per account, 429 test_daily_limit) */
   sendAlertTest(subscriptionId?: string): Promise<{ id: string; queued: boolean }>;
   /** POST /v1/me/alerts/telegram/link – one-off t.me link (1 h); with `recipientId` the chat joins that person; 503 telegram_unavailable */
   createTelegramLink(recipientId?: string): Promise<{ url: string; expiresAt: string }>;
@@ -355,6 +370,14 @@ export interface GlucoApi {
   deleteAlertChannel(recipientId: string, channelId: string): Promise<void>;
   /** POST /v1/alerts/act – public: "On it" / "Snooze" / "Undo" with the token from a push button or an e-mail link; 401 invalid_token */
   actOnAlert(body: { token: string; action: 'ack' | 'snooze' | 'undo' }): Promise<AlertActResult>;
+  /** POST /v1/me/alerts/recipients/:id/channels/:channelId/verify – the 6-digit code from the confirmation SMS (AUD-006); 422 invalid_code (attemptsLeft), 409 code_locked / code_expired */
+  verifyAlertChannel(recipientId: string, channelId: string, code: string): Promise<AlertRecipientDto>;
+  /** POST /v1/me/alerts/recipients/:id/channels/:channelId/resend – a new confirmation link (e-mail) or code (SMS); 429 verification_resend_throttled, 503 sms_unavailable */
+  resendAlertChannelVerification(recipientId: string, channelId: string): Promise<AlertRecipientDto>;
+  /** POST /v1/alerts/confirm – public: the recipient confirms the e-mail address with the token from the confirmation e-mail; 401 token_used / token_expired / invalid_token */
+  confirmAlertChannel(body: { token: string }): Promise<AlertChannelConfirmResult>;
+  /** POST /v1/alerts/unsubscribe – public: the unsubscribe link of an alarm e-mail switches that e-mail channel off; 401 invalid_token */
+  unsubscribeAlertChannel(body: { token: string }): Promise<{ ok: true }>;
   /** GET /v1/me/modes – Opieka › Tryby of one person: bounds, base thresholds, presets, own modes, the mode in force (with the effective thresholds) and the history. 403 screen_not_entitled without the screen feature */
   getModes(subscriptionId?: string, o?: CallOptions): Promise<ModesDto>;
   /** POST /v1/me/modes – a new mode (422 validation_error with the field and range, 409 mode_name_taken, 409 mode_limit_reached); answers with the whole screen */
@@ -549,6 +572,8 @@ export interface MockControl {
   aapsDemo(subscriptionId: string, stage: AapsDemoStage): void;
   /** demo "mailbox": the customer clicked the link from the confirmation e-mail (no real mailbox in the mock) */
   confirmEmail(): void;
+  /** demo "mailbox": the code in the latest confirmation e-mail, null when none is waiting */
+  verificationCode(): string | null;
 }
 
 export type AapsDemoStage = 'empty' | 'overview' | 'queue' | 'building' | 'done' | 'error' | 'limit' | 'gate';

@@ -69,6 +69,7 @@ async function kamilEverywhere(hh: Harness, a: { token: string }) {
   expect((await hh.api('POST', `/v1/me/alerts/recipients/${id}/channels`, { token: a.token, body: { kind: 'sms', address: '+48 500 100 200' } })).status).toBe(201);
   expect((await hh.api('POST', `/v1/me/alerts/recipients/${id}/channels`, { token: a.token, body: { kind: 'email', address: 'Kamil@Example.test' } })).status).toBe(201);
   await joinTelegram(hh, a.token, '111', 'Kamil', id);
+  await hh.confirmChannels(); // numer i adres potwierdzone (AUD-006; przepływ potwierdzenia: alert-channel-verify.test.ts)
   return id;
 }
 
@@ -140,6 +141,7 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     await kamilEverywhere(h, a);
     const ola = await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } });
     await joinTelegram(h, a.token, '222', 'Ola', ola.json.id);
+    await h.confirmChannels();
     // 52 mg/dL to też „niski cukier” – zostaje sam „bardzo niski”, żeby liczyć wiadomości jednego alarmu
     await h.api('PUT', `/v1/me/alerts${a.q}`, { token: a.token, body: { rules: [{ rule: 'low', enabled: false, telegram: true, email: false }] } });
     await setReadings(h, a.instanceId, [90, 75, 62, 52]);
@@ -293,6 +295,7 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     const kamil = (await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Kamil', channel: { kind: 'sms', address: '+48500100200' } } })).json.id as string;
     const ola = await ownerPush(h, a.token, 'Ola'); // urządzenie właściciela = push Oli (jedyna osoba z kontem)
     expect((await h.api('POST', `/v1/me/alerts/recipients/${ola}/channels`, { token: a.token, body: { kind: 'email', address: 'ola@example.test' } })).status).toBe(201);
+    await h.confirmChannels();
     const sh = await h.api('GET', '/v1/me/shifts', { token: a.token });
     expect(sh.json).toMatchObject({ telegramAvailable: false, channelsAvailable: true, channels: { telegram: false, sms: true, push: true, email: true } });
     expect(sh.json.recipients.map((r: any) => r.name)).toEqual(['Kamil', 'Ola']);
@@ -335,6 +338,7 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     await joinTelegram(h, a.token, '111', 'Babcia', babcia);
     const tata = (await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Tata', locale: 'en', units: 'mmol', channel: { kind: 'email', address: 'tata@example.test' } } })).json.id as string;
     await joinTelegram(h, a.token, '222', 'Tata', tata);
+    await h.confirmChannels();
     await h.api('PUT', `/v1/me/alerts${a.q}`, { token: a.token, body: { rules: [{ rule: 'urgent_low', enabled: true, telegram: true, email: true }] } });
     await setReadings(h, a.instanceId, [90, 75, 62, 52]);
     await evaluateAlerts(h.ctx);
@@ -551,6 +555,7 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     await kamilEverywhere(h, a);
     const ola = await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } });
     await joinTelegram(h, a.token, '222', 'Ola', ola.json.id);
+    await h.confirmChannels();
     await h.api('PUT', `/v1/me/alerts${a.q}`, { token: a.token, body: { rules: [{ rule: 'low', enabled: false, telegram: true, email: false }] } });
     await setReadings(h, a.instanceId, [90, 75, 62, 52]);
     await evaluateAlerts(h.ctx);
