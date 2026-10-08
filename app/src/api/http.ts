@@ -69,6 +69,7 @@ import type {
   AdminBuildDetailDto,
   ShareCreatedDto,
   SharedViewDto,
+  ShareLinkDto,
   ShareListDto,
   ShiftsDto,
   TeacherViewDto,
@@ -482,6 +483,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     listShare: (o) => get<ShareListDto>('/me/share', o),
     createShare: (body, subscriptionId) => request<ShareCreatedDto>('POST', `/me/share${subQ(subscriptionId)}`, { body }),
     revokeShare: (id) => request<void>('DELETE', `/me/share/${encodeURIComponent(id)}`),
+    unlockShare: (id) => request<ShareLinkDto>('POST', `/me/share/${encodeURIComponent(id)}/unlock`),
     // the PIN travels in a header, never in the URL (access logs, history)
     getSharedView: (token, pin, o) => request<SharedViewDto>('GET', `/share/${encodeURIComponent(token)}`, { ...(o ?? {}), ...(pin ? { headers: { 'X-Share-Pin': pin } } : {}) }),
     checkPromo: (body) => request<PromoQuoteDto>('POST', '/promo/check', { body }),

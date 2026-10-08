@@ -22,7 +22,7 @@ import { createSchoolLink, listSchool, revokeSchoolLink, saveSchool, schoolBody 
 import { createIceLink, iceBody, iceLinkBody, listIce, revokeIceLink, saveIce } from '../../services/ice.js';
 
 import { activateBody, activateMode, createMode, deactivateMode, deleteMode, getModes, modeBody, updateMode } from '../../services/modes.js';
-import { createShare, listShare, revokeShare, shareBody } from '../../services/share.js';
+import { createShare, listShare, revokeShare, shareBody, unlockShare } from '../../services/share.js';
 import { getShifts, overrideBody, setOverride, shiftsBody, updateShifts } from '../../services/shifts.js';
 import { getPrefs, getTherapy, prefsBody, profileBody, therapyQuery, updatePrefs, updateProfile } from '../../services/therapy.js';
 import { setOwnCountry } from '../../services/account-country.js';
@@ -309,6 +309,11 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   app.delete<{ Params: { id: string } }>('/v1/me/share/:id', async (req, reply) => {
     await revokeShare(ctx, principalOf(req).accountId, req.params.id);
     return reply.status(204).send();
+  });
+  // Odblokowanie linku wyłączonego po błędnych PIN-ach (AUD-078): odpowiedź niesie adres z tokenem, jak POST /v1/me/share
+  app.post<{ Params: { id: string } }>('/v1/me/share/:id/unlock', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return unlockShare(ctx, principalOf(req).accountId, req.params.id);
   });
 
   // Powiadomienia: reguły alarmów osoby, odbiorcy na Telegramie, test, historia (wysyła orchestrator)

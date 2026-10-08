@@ -74,7 +74,8 @@ const pl = {
     ago: { now: 'przed chwilą', min: '{n} min temu', h: '{n} godz. temu' } as Record<string, string>,
     trend: { DoubleUp: 'szybko rośnie', SingleUp: 'rośnie', FortyFiveUp: 'powoli rośnie', Flat: 'stabilnie', FortyFiveDown: 'powoli spada', SingleDown: 'spada', DoubleDown: 'szybko spada' } as Record<string, string>,
     reading: 'Odczyt {ago}',
-    refreshed: 'Odświeża się co minutę · {time}',
+    refreshed: 'Odświeża się co minutę · ostatnio {time}',
+    refreshFailed: 'Nie udało się odświeżyć stanu. Widzisz dane z {time}; w razie wątpliwości zadzwoń do rodzica.',
     foot: 'Instrukcje napisał rodzic. GlucareHub nie udziela porad medycznych.',
     gone: 'Ten link nie działa',
     goneP: 'Poproś rodzica o nowy link albo aktualną kartę.',
@@ -159,7 +160,8 @@ const en: SchoolText = {
     ago: { now: 'just now', min: '{n} min ago', h: '{n} h ago' },
     trend: { DoubleUp: 'rising fast', SingleUp: 'rising', FortyFiveUp: 'rising slowly', Flat: 'steady', FortyFiveDown: 'falling slowly', SingleDown: 'falling', DoubleDown: 'falling fast' },
     reading: 'Reading {ago}',
-    refreshed: 'Refreshes every minute · {time}',
+    refreshed: 'Refreshes every minute · last at {time}',
+    refreshFailed: 'Could not refresh the state. You are seeing data from {time}; if in doubt, call a parent.',
     foot: 'Instructions written by a parent. GlucareHub gives no medical advice.',
     gone: 'This link does not work',
     goneP: 'Ask a parent for a new link or an up-to-date card.',
@@ -185,6 +187,8 @@ const de: SchoolText = {
   t: {
     ...en.t, ok: 'Alles in Ordnung. Nichts zu tun.', low: 'Niedriger Zucker', high: 'Hoher Zucker', call: 'Telefon der Eltern',
     trend: { DoubleUp: 'steigt schnell', SingleUp: 'steigt', FortyFiveUp: 'steigt langsam', Flat: 'stabil', FortyFiveDown: 'fällt langsam', SingleDown: 'fällt', DoubleDown: 'fällt schnell' },
+    refreshed: 'Aktualisiert sich jede Minute · zuletzt um {time}',
+    refreshFailed: 'Der Stand konnte nicht aktualisiert werden. Angezeigt werden die Daten von {time}; im Zweifel die Eltern anrufen.',
   },
 };
 

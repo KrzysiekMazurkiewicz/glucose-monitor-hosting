@@ -138,6 +138,7 @@ import type {
   ShareCreatedDto,
   SharedViewDto,
   ShareInput,
+  ShareLinkDto,
   ShareListDto,
   ShiftsDto,
   ShiftsInput,
@@ -2048,8 +2049,13 @@ export class MockApi implements GlucoApi {
   /* ------------------------------------------------------- Udostępnianie */
 
   private shareRow(l: MockShareLink): ShareListDto['links'][number] {
-    const { token: _t, pin: _p, instanceId: _i, pinFails: _f, lockedUntil: _l, ...dto } = l;
-    return { ...dto, expired: !!l.expiresAt && Date.parse(l.expiresAt) <= Date.now() };
+    const { token: _t, pin: _p, instanceId: _i, pinFails: _f, lockedUntil: _l, failSince: _s, ...dto } = l;
+    // a row persisted by an older build has none of the PIN fields: defaults that mean "nothing happened"
+    const inDay = !!l.failSince && l.failSince > Date.now() - 86_400_000;
+    return {
+      ...dto, expired: !!l.expiresAt && Date.parse(l.expiresAt) <= Date.now(),
+      pinLength: l.pin ? (l.pin.length === 6 ? 6 : 4) : null, pinFailed: l.pin && inDay ? l.pinFails : 0, pinLocks: l.pinLocks ?? 0, pinBlocked: l.pinBlocked ?? false,
+    };
   }
 
   async listShare(o?: CallOptions): Promise<ShareListDto> {
@@ -2082,11 +2088,12 @@ export class MockApi implements GlucoApi {
     const list = (this.db.share ??= []);
     if (list.filter((l) => !l.expiresAt || Date.parse(l.expiresAt) > Date.now()).length >= 20) fail('share_limit_reached', 409, 'At most 20 active links – revoke one first');
     const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[b % 64]).join('');
-    const pin = body.pin ? String(crypto.getRandomValues(new Uint32Array(1))[0]! % 10_000).padStart(4, '0') : null;
+    const pin = body.pin ? String(crypto.getRandomValues(new Uint32Array(1))[0]! % 1_000_000).padStart(6, '0') : null;
     const row: MockShareLink = {
       id: crypto.randomUUID(), subscriptionId: slot.subscription.id, subdomain: slot.instance.subdomain, label: body.label.trim(), scope: body.scope,
-      url: `${window.location.origin}/v/${token}`, hasPin: !!pin, createdAt: new Date().toISOString(), expiresAt: body.days ? new Date(Date.now() + body.days * 86_400_000).toISOString() : null,
-      expired: false, viewedAt: null, views: 0, token, pin, instanceId: slot.instance.id, pinFails: 0, lockedUntil: null,
+      url: `${window.location.origin}/v/${token}`, hasPin: !!pin, pinLength: pin ? 6 : null, pinFailed: 0, pinLocks: 0, pinBlocked: false,
+      createdAt: new Date().toISOString(), expiresAt: body.days ? new Date(Date.now() + body.days * 86_400_000).toISOString() : null,
+      expired: false, viewedAt: null, views: 0, token, pin, instanceId: slot.instance.id, pinFails: 0, lockedUntil: null, failSince: null,
     };
     list.unshift(row);
     this.persist(this.db);
@@ -2103,22 +2110,41 @@ export class MockApi implements GlucoApi {
     this.persist(this.db);
   }
 
+  async unlockShare(id: string): Promise<ShareLinkDto> {
+    await this.gate();
+    this.csrfCheck();
+    const l = (this.db.share ?? []).find((x) => x.id === id);
+    if (!l) return fail('share_not_found', 404, 'No such link');
+    Object.assign(l, { pinFails: 0, failSince: null, lockedUntil: null, pinLocks: 0, pinBlocked: false });
+    this.persist(this.db);
+    return this.shareRow(l);
+  }
+
   async getSharedView(token: string, pin: string | null, o?: CallOptions): Promise<SharedViewDto> {
     await this.gate(o);
     const l = (this.db.share ?? []).find((x) => x.token === token && (!x.expiresAt || Date.parse(x.expiresAt) > Date.now()));
     if (!l) return fail('not_found', 404, 'This link does not work');
     if (l.pin) {
-      if (l.lockedUntil && l.lockedUntil > Date.now()) fail('pin_locked', 429, 'Too many wrong PINs – try again later', { retryAfterSeconds: Math.ceil((l.lockedUntil - Date.now()) / 1000) });
-      if (!pin) fail('pin_required', 401, 'This link needs a PIN');
+      const now = Date.now();
+      const pinLength = l.pin.length;
+      if (l.pinBlocked) fail('pin_locked', 429, 'Too many wrong PINs – the link stays blocked until its owner unlocks it', { blocked: true });
+      if (l.lockedUntil && l.lockedUntil > now) fail('pin_locked', 429, 'Too many wrong PINs – try again later', { retryAfterSeconds: Math.ceil((l.lockedUntil - now) / 1000) });
+      if (!pin) fail('pin_required', 401, 'This link needs a PIN', { pinLength });
       if (pin !== l.pin) {
+        // the rules of share.ts: a day from the first wrong PIN, a lock at every 5th, the third lock switches the link off; nothing clears the count but the day
+        if (!l.failSince || l.failSince <= now - 86_400_000) Object.assign(l, { pinFails: 0, failSince: now });
         l.pinFails += 1;
-        const lock = l.pinFails >= 5;
-        if (lock) Object.assign(l, { pinFails: 0, lockedUntil: Date.now() + 15 * 60_000 });
+        const lock = l.pinFails % 5 === 0;
+        if (lock) {
+          l.lockedUntil = now + 15 * 60_000;
+          l.pinLocks = (l.pinLocks ?? 0) + 1;
+          if (l.pinLocks >= 3) l.pinBlocked = true;
+        }
         this.persist(this.db);
+        if (l.pinBlocked) fail('pin_locked', 429, 'Too many wrong PINs – the link stays blocked until its owner unlocks it', { blocked: true });
         if (lock) fail('pin_locked', 429, 'Too many wrong PINs – try again later', { retryAfterSeconds: 900 });
-        fail('pin_invalid', 401, 'Wrong PIN', { triesLeft: 5 - l.pinFails });
+        fail('pin_invalid', 401, 'Wrong PIN', { triesLeft: 5 - (l.pinFails % 5), pinLength });
       }
-      l.pinFails = 0;
     }
     if (!l.viewedAt || Date.now() - Date.parse(l.viewedAt) > 5 * 60_000) Object.assign(l, { viewedAt: new Date().toISOString(), views: l.views + 1 });
     this.persist(this.db);

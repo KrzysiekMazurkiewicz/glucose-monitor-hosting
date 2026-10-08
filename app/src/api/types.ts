@@ -262,6 +262,10 @@ export interface ProblemDetails {
   feature?: string;
   /** 401 `pin_invalid` (Udostępnianie): PIN attempts left before the link locks */
   triesLeft?: number;
+  /** 401 `pin_required` / `pin_invalid` (Udostępnianie): how many digits the PIN of this link has (6 for new links, 4 for links made before AUD-078) */
+  pinLength?: number;
+  /** 429 `pin_locked` (Udostępnianie): the third lock – the link stays off until its owner unlocks it (no `retryAfterSeconds`) */
+  blocked?: true;
   /** 422 `invalid_code` (SMS confirmation of a recipient, AUD-006): wrong codes left before the code locks */
   attemptsLeft?: number;
   /** `instance_limit_reached`: how many instances the account holds now */
@@ -2532,6 +2536,14 @@ export interface ShareLinkDto {
   scope: ShareScope;
   url: string;
   hasPin: boolean;
+  /** digits in the PIN: 6 for new links, 4 for links made before AUD-078 (the panel suggests a new one); null without a PIN */
+  pinLength: 4 | 6 | null;
+  /** wrong PINs in the last 24 hours (a good PIN does not clear them) */
+  pinFailed: number;
+  /** locks since the owner last unlocked the link (0–3) */
+  pinLocks: number;
+  /** the third lock: the link is off until `unlockShare` */
+  pinBlocked: boolean;
   createdAt: string;
   /** null = no expiry */
   expiresAt: string | null;
