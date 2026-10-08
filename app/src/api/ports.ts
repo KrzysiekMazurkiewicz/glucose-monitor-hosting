@@ -297,7 +297,7 @@ export interface GlucoApi {
   updateReading(id: string, patch: ReadingPatch): Promise<MedsReadingItemDto>;
   /** DELETE /v1/me/meds/readings/{id} */
   deleteReading(id: string): Promise<void>;
-  /** GET /v1/me/meds/export.csv – the CSV text (medications, intakes, readings, HbA1c) */
+  /** GET /v1/me/meds/export.csv – the CSV text (medications, intakes, readings, HbA1c); also without screen_meds (one's own data, AUD-027) */
   exportMedsCsv(q: { subscriptionId?: string; days?: number }): Promise<string>;
   /** GET /v1/me/reports – 14 / 30 / 90 days */
   getReport(q: { subscriptionId?: string; days?: 14 | 30 | 90 }, o?: CallOptions): Promise<ReportDto>;
@@ -322,7 +322,7 @@ export interface GlucoApi {
   createSchoolLink(subscriptionId?: string): Promise<SchoolCardDto>;
   /** DELETE /v1/me/school/link */
   revokeSchoolLink(subscriptionId?: string): Promise<SchoolCardDto>;
-  /** GET /v1/school/:token – the teacher view, no login (404 for an unknown / turned-off link); `showValue` false → no `value` / `delta5` in the response */
+  /** GET /v1/school/:token – the teacher view, no login (404 for an unknown / turned-off link and when the person's plan lost the School pack); `showValue` false → no `value` / `delta5` in the response */
   getTeacherView(token: string, o?: CallOptions): Promise<TeacherViewDto>;
   /** GET /v1/me/ice – the ICE card of the people whose subscription has the screen (403 `screen_not_entitled` when none does; Opieka › Karta ICE) */
   listIce(subscriptionId?: string, o?: CallOptions): Promise<{ items: IceCardDto[] }>;
@@ -350,7 +350,7 @@ export interface GlucoApi {
   unlockShare(id: string): Promise<ShareLinkDto>;
   /**
    * GET /v1/share/:token – public; 401 pin_required / pin_invalid (`pinLength`, `triesLeft`), 429 pin_locked (`retryAfterSeconds`; `blocked` after the third lock),
-   * 404 for a revoked or expired link
+   * 404 for a revoked or expired link and when the person's plan lost Sharing (before any PIN, AUD-027)
    */
   getSharedView(token: string, pin: string | null, o?: CallOptions): Promise<SharedViewDto>;
   /** POST /v1/promo/check – the price with a promo code before paying (422 promo_invalid + errors[0].code) */

@@ -14,6 +14,7 @@ import { Input, Select } from '@/components/ui/input';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
+import { useScreenPeople } from '@/features/entitlements/screenPeople';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { useAccountMe } from './hooks';
@@ -75,7 +76,10 @@ function NewLink({ d, S, onCreated }: { d: ShareListDto; S: ShareText; onCreated
   const api = useApi();
   const { toast } = useLive();
   const [forWhom, setForWhom] = useState('');
-  const [sub, setSub] = useState(d.people[0]!.subscriptionId);
+  // a new link only for the people whose plan has Sharing (AUD-025); the links of every person stay listed below, to revoke
+  const screenPeople = useScreenPeople();
+  const people = d.people.filter((p) => !screenPeople || screenPeople(p.subscriptionId));
+  const [sub, setSub] = useState((people[0] ?? d.people[0])!.subscriptionId);
   const [scope, setScope] = useState<ShareScope>('now');
   const [days, setDays] = useState<ShareDays>(30);
   const [pin, setPin] = useState(false);
@@ -101,7 +105,7 @@ function NewLink({ d, S, onCreated }: { d: ShareListDto; S: ShareText; onCreated
           <label className={label}>{S.forWhom}<Input value={forWhom} maxLength={40} placeholder={S.forWhomPh} onChange={(e) => setForWhom(e.target.value)} data-testid="share-label" required /></label>
           <label className={label}>{S.person}
             <Select value={sub} onChange={(e) => setSub(e.target.value)} data-testid="share-person">
-              {d.people.map((p) => <option key={p.subscriptionId} value={p.subscriptionId}>{personName(p.subdomain)}</option>)}
+              {people.map((p) => <option key={p.subscriptionId} value={p.subscriptionId}>{personName(p.subdomain)}</option>)}
             </Select>
           </label>
           <label className={label}>{S.valid}

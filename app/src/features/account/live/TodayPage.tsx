@@ -9,6 +9,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { buttonVariants } from '@/components/ui/button';
 import { previewText } from '@/features/account/previews/text';
 import { AccountShell } from '@/features/dashboard/AccountNav';
+import { useScreenPeople } from '@/features/entitlements/screenPeople';
 import { cn } from '@/lib/utils';
 import { EntryDialog } from './EntryDialog';
 import { ModeBanner } from './ModeBanner';
@@ -121,13 +122,16 @@ export function TodayPage() {
   const me = useAccountMe();
   const customer = !!me.data;
   const glucose = useGlucose(customer);
+  // only the people whose plan has the Today screen (AUD-025); Start keeps showing everybody
+  const screenPeople = useScreenPeople();
+  const shown = screenPeople ? glucose.data?.filter((g) => screenPeople(g.subscriptionId)) : glucose.data;
   const now = useNow();
   const [pick, setPick] = useState<string | null>(null);
   const [range, setRange] = useState<(typeof RANGES)[number]>(6);
   const [view, setView] = useState<View>(0);
   const [adding, setAdding] = useState<{ kind: JournalKind; subscriptionId: string } | null>(null);
   // the person the screen shows now: the banner of the mode in force is about them
-  const bannerSub = (glucose.data?.find((g) => g.subscriptionId === pick) ?? glucose.data?.[0])?.subscriptionId;
+  const bannerSub = (shown?.find((g) => g.subscriptionId === pick) ?? shown?.[0])?.subscriptionId;
 
   const date = new Intl.DateTimeFormat(lang, { weekday: 'long', day: 'numeric', month: 'long' }).format(now);
   const header = (
@@ -136,7 +140,7 @@ export function TodayPage() {
         <span className="text-[0.8rem] text-muted">{date.charAt(0).toUpperCase() + date.slice(1)}</span>
         <PageHeading title={s.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
       </div>
-      {glucose.data?.length ? (
+      {shown?.length ? (
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="text-[0.75rem] text-muted">{s.viewsLabel}</span>
           <Seg label={s.viewsLabel} items={[0, 1, 2] as View[]} value={view} onChange={setView} format={(v) => s.views[v]!} />
@@ -159,7 +163,7 @@ export function TodayPage() {
   } else if (glucose.status === 'error' && !glucose.data) {
     body = <ProblemAlert problem={glucose.error} onRetry={glucose.reload} />;
   } else {
-    const items = glucose.data ?? [];
+    const items = shown ?? [];
     if (!items.length) {
       body = (
         <section className="flex flex-col items-start gap-3 rounded-xl border border-border bg-surface p-6" data-testid="today-none">

@@ -18,6 +18,11 @@ export const SCREEN_PREFIX = 'screen_';
 export const AAPS_FEATURE_KEY = 'aaps_build';
 
 const ALWAYS = new Set(['start', 'people', 'billing']);
+/**
+ * Screens with a part every person keeps whatever the plan: Notifications (the "no data" and urgent-low alarms, recipients and channels – owner's
+ * decision 5.10.2026; switching any alarm off too). Such a screen lists every person; the server refuses only the paid settings of a person without it.
+ */
+const FREE_PART = new Set(['alerts']);
 
 export interface ScreenNavItem {
   k: string;
@@ -85,6 +90,10 @@ export function navKeyFromFeature(key: string): string | null {
 
 export function isAlwaysNav(navKey: string): boolean {
   return ALWAYS.has(navKey);
+}
+
+export function hasFreePart(navKey: string): boolean {
+  return FREE_PART.has(navKey);
 }
 
 export function screenFeatureDto(navKey: string): { key: string; labelPl: string; labelEn: string } {

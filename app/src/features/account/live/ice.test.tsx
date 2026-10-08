@@ -337,20 +337,21 @@ describe('Karta ICE: people and the plan', () => {
 
   it('a person whose plan has no ICE screen gets the plan message, never another person’s card', async () => {
     await setupI18n('pl');
-    const user = userEvent.setup();
     const { api, first, second } = await twoPeople();
     await api.saveIce({ ...CARD, fullName: 'Druga' }, second);
     const other = api.getDb().others!.find((o) => o.subscription.id === first)!;
     other.subscription.entitlements = other.subscription.entitlements.filter((e) => e.key !== 'screen_ice');
-    renderApp('/dashboard/ice', api);
-    const picker = await screen.findByTestId('person-picker');
-    // the first person is picked by default and has no screen: the message, not the second person's card
-    expect(await screen.findByTestId('problem-alert')).toHaveAttribute('data-problem-code', 'screen_not_entitled');
+    // the screen lists only the people whose plan has it (AUD-025): the second person, with no picker, is the default
+    const page = renderApp('/dashboard/ice', api);
+    await waitFor(() => expect(screen.getByTestId('ice-fullname')).toHaveValue('Druga'));
+    expect(screen.queryByTestId('person-picker')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('problem-alert')).not.toBeInTheDocument();
+    page.unmount();
+    // the first person named in the address: the plan message, not the second person's card
+    renderApp(`/dashboard/ice?i=${first}`, api);
+    expect(await screen.findByTestId('plan-upgrade-prompt')).toHaveTextContent('Karta ICE');
     expect(screen.queryByTestId('ice-form')).not.toBeInTheDocument();
     expect(screen.queryByTestId('ice-link')).not.toBeInTheDocument();
-    await user.click(within(picker).getByRole('button', { name: 'Second-kid' }));
-    await waitFor(() => expect(screen.getByTestId('ice-fullname')).toHaveValue('Druga'));
-    expect(screen.queryByTestId('problem-alert')).not.toBeInTheDocument();
   });
 
   it('a plan without the screen: the page asks for a plan, the owner calls are 403, but the public link and turning it off still work', async () => {

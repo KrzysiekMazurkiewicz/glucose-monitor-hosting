@@ -51,13 +51,14 @@ describe('account menu follows the subscription snapshot', () => {
     expect(screen.getAllByTestId('nav-reports')[0]).not.toHaveAttribute('data-locked');
   });
 
-  it('uses entitlements from GET /v1/me/subscription, not the copy on GET /v1/me', async () => {
+  it('uses the entitlements of each person from GET /v1/me instances[], not GET /v1/me/subscription of the newest one (AUD-025)', async () => {
     await setupI18n('pl');
     const api = makeApi((db) => seedCustomer(db));
-    const orig = api.getSubscription.bind(api);
-    api.getSubscription = async (o) => {
-      const sub = await orig(o);
-      return { ...sub, entitlements: [...sub.entitlements, { key: 'screen_reports', source: 'plan' as const }] };
+    const orig = api.getMe.bind(api);
+    api.getMe = async (o) => {
+      const me = await orig(o);
+      const instances = (me.instances ?? []).map((x) => ({ ...x, subscription: { ...x.subscription, entitlements: [...x.subscription.entitlements, { key: 'screen_reports', source: 'plan' as const }] } }));
+      return { ...me, instances };
     };
     renderApp('/dashboard', api);
     await screen.findByTestId('start-hero-paid');
