@@ -8,7 +8,7 @@ import type { AapsDemoStage, CallOptions, GlucoApi } from '../ports';
 import type {
   AdminActivityDto,
   AdminBuildsDto,
-  AdminAccountDeletionDto, AdminClientDto,
+  AdminAccountDeletionDto, AdminClientDto, AdminClientImpactDto, AdminPersonDeletionDto, AdminSuspendResultDto, AdminWebhookResolutionDto, AdminWebhookReviewDto,
   AdminCustomerDto,
   AdminGrantDto,
   AdminGrantRequest,
@@ -168,7 +168,7 @@ import { MODE_LIMITS, emptyModes, endOpen, modesView, resolveEnd, validateModeIn
 import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear';
 import { mockGlucose } from './glucose';
 import { addDays, emptyShifts, sharedViewOf, shiftsView, todayLocal, type MockShareLink } from './care';
-import { activityOf, buildsOf, clientOf, customerPage, grantFrom, instancesOf, MOCK_INSTANCE_MEM_MB, MOCK_SEAT_HARDWARE, MOCK_SEAT_MEMORY_BUDGET, paymentsOf, regionsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
+import { activityOf, approvalLeavesWaiting, buildsOf, clientOf, customerPage, grantFrom, impactOf, instancesOf, MOCK_INSTANCE_MEM_MB, MOCK_REMOVAL_WINDOW_HOURS, MOCK_SEAT_HARDWARE, MOCK_SEAT_MEMORY_BUDGET, paymentsOf, regionsOf, revenueOf, seedConsole, serversOf, settingsOf, webhookReviewsOf, webhooksOf, type MockConsole, type SeededConsole } from './adminConsole';
 import { accountFieldError, countActiveAccounts, limitValues, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, seatsFieldError, type LimitsProbe } from './adminLimits';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
@@ -3400,16 +3400,45 @@ export class MockApi implements GlucoApi {
     this.persist(this.db);
   }
 
-  async suspendCustomer(subscriptionId: string): Promise<void> {
-    await this.gate();
-    this.csrfCheck();
-    this.setCustomer(subscriptionId, 'suspended', true);
+  /** the reason of a suspension or a resumption, as the backend validates it: 3–500 characters after trimming (422 validation_error, field `reason`, otherwise) */
+  private adminReason(reason: unknown): void {
+    const t = typeof reason === 'string' ? reason.trim() : '';
+    if (t.length < 3 || t.length > 500) invalid([{ field: 'reason', code: t.length < 3 ? 'too_small' : 'too_big', message: 'The reason must have 3 to 500 characters' }]);
   }
 
-  async resumeCustomer(subscriptionId: string, byAdmin: boolean): Promise<void> {
+  async suspendCustomer(subscriptionId: string, reason: string): Promise<AdminSuspendResultDto> {
     await this.gate();
     this.csrfCheck();
+    this.adminReason(reason);
+    this.setCustomer(subscriptionId, 'suspended', true);
+    return { id: subscriptionId, status: 'suspended', deleteAfter: addDaysIso(SUSPENSION_RETENTION_DAYS) };
+  }
+
+  async resumeCustomer(subscriptionId: string, byAdmin: boolean, reason: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.adminReason(reason);
     this.setCustomer(subscriptionId, 'active', byAdmin);
+  }
+
+  /** GET /v1/admin/clients/{id}/impact: the people of the whole account and the dates the actions of the drawer will set */
+  async getAdminClientImpact(subscriptionId: string, o?: CallOptions): Promise<AdminClientImpactDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    return impactOf(this.db.adminCustomers, this.adminRow(subscriptionId), this.grantedSubs(), Date.now());
+  }
+
+  /** POST /v1/admin/clients/{id}/delete-person: ONE person of the account goes, the rest stays (the customer's own removal path: 72 h window) */
+  async deleteCustomerPerson(subscriptionId: string, confirmEmail: string): Promise<AdminPersonDeletionDto> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    const c = this.adminRow(subscriptionId);
+    if (confirmEmail.trim().toLowerCase() !== c.email.toLowerCase()) fail('confirm_mismatch', 422, 'The e-mail does not match the account');
+    this.db.adminCustomers = this.db.adminCustomers.filter((r) => r.id !== c.id);
+    this.persist(this.db);
+    const peopleLeft = this.db.adminCustomers.filter((r) => r.email.toLowerCase() === c.email.toLowerCase()).length;
+    return { subscriptionId: c.id, accountId: `acc-${c.id}`, deleteAfter: new Date(Date.now() + MOCK_REMOVAL_WINDOW_HOURS * 3_600_000).toISOString(), peopleLeft };
   }
 
   /** POST /v1/admin/clients/{id}/delete-account: every row of the account (the same e-mail) leaves the console */
@@ -3427,8 +3456,12 @@ export class MockApi implements GlucoApi {
 
   /* ---------------------------------------------------- admin console */
 
-  private console(): MockConsole {
-    return (this.db.adminConsole ??= seedConsole(this.db.adminCustomers, Date.now()));
+  private console(): SeededConsole {
+    const c: MockConsole = (this.db.adminConsole ??= seedConsole(this.db.adminCustomers, Date.now()));
+    // a console saved before the billing events were kept in it gets them now
+    const webhooks = (c.webhooks ??= webhooksOf(this.db.adminCustomers, Date.now()));
+    const reviews = (c.reviews ??= webhookReviewsOf(this.db.adminCustomers, webhooks));
+    return Object.assign(c, { webhooks, reviews });
   }
 
   private adminRow(subscriptionId: string): AdminCustomerDto {
@@ -3454,18 +3487,40 @@ export class MockApi implements GlucoApi {
   async listAdminWebhooks(o?: CallOptions): Promise<AdminWebhookDto[]> {
     await this.gate(o);
     this.requireAdmin();
-    const resolved = this.console().logs.filter((l) => l.text.startsWith('webhook:')).map((l) => l.target);
-    return webhooksOf(this.db.adminCustomers, Date.now()).map((w) => (resolved.includes(String(w.id)) ? { ...w, status: 'processed', resolution: 'approve' } : w));
+    return structuredClone(this.console().webhooks);
   }
 
-  async resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<void> {
+  /** GET /v1/admin/webhooks/{id}/review: the customer, the amount received and the amounts expected, and why the event waits */
+  async getAdminWebhookReview(id: number, o?: CallOptions): Promise<AdminWebhookReviewDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    const w = this.console().webhooks.find((x) => x.id === id);
+    if (!w) fail('webhook_event_not_found', 404, 'No such event');
+    const r = this.console().reviews[id];
+    return structuredClone({ id, type: w.type, receivedAt: w.receivedAt, customer: null, received: null, expected: [], ...r, status: w.status, reason: w.lastError });
+  }
+
+  /**
+   * POST /v1/admin/webhooks/{id}/resolve: reject closes the event; approve applies it, except the events no approval can settle (a dispute, a refund that failed):
+   * those answer 200 with status `manual_review` and `resolution: null` and stay on the list, like the backend. 409 not_in_review when it is no longer waiting.
+   */
+  async resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<AdminWebhookResolutionDto> {
     await this.gate();
     this.requireAdmin();
     this.csrfCheck();
-    void resolution;
-    void reason;
+    this.adminReason(reason);
+    const w = this.console().webhooks.find((x) => x.id === id);
+    if (!w) fail('webhook_event_not_found', 404, 'No such event');
+    if (w.status !== 'manual_review') fail('not_in_review', 409, 'Event is not awaiting manual review');
+    if (resolution === 'approve' && approvalLeavesWaiting(w.type)) return { id, status: w.status, resolution: null, lastError: w.lastError };
+    const settled: 'approved' | 'rejected' = resolution === 'approve' ? 'approved' : 'rejected';
+    w.status = resolution === 'approve' ? 'processed' : 'rejected';
+    w.resolution = settled;
+    w.processedAt = new Date().toISOString();
+    if (resolution === 'approve') w.lastError = null;
     this.console().logs.unshift({ id: `l_wh_${id}`, at: new Date().toISOString(), who: 'admin', text: `webhook:${resolution}`, target: String(id) });
     this.persist(this.db);
+    return { id, status: w.status, resolution: settled, lastError: w.lastError };
   }
 
   async getAdminServers(o?: CallOptions): Promise<AdminServersDto> {

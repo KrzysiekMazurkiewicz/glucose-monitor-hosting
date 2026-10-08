@@ -130,7 +130,7 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     expect(real(ours.calls)).toHaveLength(1);
 
     const write = fakeFetch(() => new Response('Bad Gateway', { status: 502, headers: { 'content-type': 'text/plain' } }));
-    await expect(createHttpApi('', { fetchImpl: write.fetchImpl, sleep: async (ms) => { waits.push(ms); } }).suspendCustomer('sub 1')).rejects.toMatchObject({ problem: { status: 502 } });
+    await expect(createHttpApi('', { fetchImpl: write.fetchImpl, sleep: async (ms) => { waits.push(ms); } }).suspendCustomer('sub 1', 'Powód testowy')).rejects.toMatchObject({ problem: { status: 502 } });
     expect(real(write.calls)).toHaveLength(1);
     expect(waits).toEqual([]);
   });
@@ -234,13 +234,36 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     expect(await createHttpApi('', { fetchImpl }).getSubscription()).toMatchObject({ suspensionReason: 'admin', dataRetainedUntil: '2026-11-01T00:00:00Z' });
   });
 
-  it('admin: suspend / unsuspend / resume go to /v1/admin/subscriptions/{id}/…', async () => {
-    const { fetchImpl, calls } = fakeFetch(() => json({}));
+  it('admin: suspend / unsuspend / resume go to /v1/admin/subscriptions/{id}/… and carry the reason of the admin', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ id: 'sub 1', status: 'suspended', deleteAfter: '2026-12-20T10:00:00.000Z' }));
     const api = createHttpApi('', { fetchImpl });
-    await api.suspendCustomer('sub 1');
-    await api.resumeCustomer('sub 1', true);
-    await api.resumeCustomer('sub 1', false);
+    expect(await api.suspendCustomer('sub 1', 'Prośba rodziny')).toEqual({ id: 'sub 1', status: 'suspended', deleteAfter: '2026-12-20T10:00:00.000Z' });
+    await api.resumeCustomer('sub 1', true, 'Wyjazd się skończył');
+    await api.resumeCustomer('sub 1', false, 'Klient poprosił');
     expect(calls.map((c) => c.url)).toEqual(['/v1/admin/subscriptions/sub%201/suspend', '/v1/admin/subscriptions/sub%201/unsuspend', '/v1/admin/subscriptions/sub%201/resume']);
+    expect(calls.map((c) => JSON.parse(String(c.init.body)))).toEqual([{ reason: 'Prośba rodziny' }, { reason: 'Wyjazd się skończył' }, { reason: 'Klient poprosił' }]);
+  });
+
+  it('admin: the impact of the drawer actions, one person removal and the review of a webhook go to their routes', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ ok: true }));
+    const api = createHttpApi('', { fetchImpl });
+    await api.getAdminClientImpact('sub 1');
+    await api.deleteCustomerPerson('sub 1', 'rodzina@example.test');
+    await api.getAdminWebhookReview(12);
+    await api.resolveAdminWebhook(12, 'approve', 'Klient zapłacił po rabacie');
+    expect(calls.map((c) => `${c.init.method ?? 'GET'} ${c.url}`)).toEqual([
+      'GET /v1/admin/clients/sub%201/impact',
+      'POST /v1/admin/clients/sub%201/delete-person',
+      'GET /v1/admin/webhooks/12/review',
+      'POST /v1/admin/webhooks/12/resolve',
+    ]);
+    expect(JSON.parse(String(calls[1]!.init.body))).toEqual({ confirmEmail: 'rodzina@example.test' });
+    expect(JSON.parse(String(calls[3]!.init.body))).toEqual({ resolution: 'approve', reason: 'Klient zapłacił po rabacie' });
+  });
+
+  it('admin: the answer of an approval that changed nothing reaches the screen as it is (status manual_review, no resolution)', async () => {
+    const { fetchImpl } = fakeFetch(() => json({ id: 7, status: 'manual_review', resolution: null, lastError: 'dispute_opened' }));
+    expect(await createHttpApi('', { fetchImpl }).resolveAdminWebhook(7, 'approve', 'Sprawdzone w panelu operatora')).toEqual({ id: 7, status: 'manual_review', resolution: null, lastError: 'dispute_opened' });
   });
 });
 

@@ -293,6 +293,13 @@ describe('the client drawer finds its client by id', () => {
     await user.click(screen.getByTestId('client-rodzina-2'));
     const drawer = await screen.findByTestId('admin-client');
     await user.click(await within(drawer).findByTestId('adm-delete-account'));
-    expect(await screen.findByTestId('adm-delete-dialog')).toHaveTextContent('every person (3)');
+    const dlg = await screen.findByTestId('adm-delete-dialog');
+    const people = await within(dlg).findByTestId('adm-delete-people'); // the people of the account come from the server, not from the narrowed list
+    expect(dlg).toHaveTextContent('every person (3)');
+    expect([...people.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      expect.stringContaining('rodzina-1'),
+      expect.stringContaining('rodzina-2'),
+      expect.stringContaining('rodzina-3'),
+    ]);
   });
 });

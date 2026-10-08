@@ -9,7 +9,7 @@ import type {
   PaymentMethodType,
   AdminActivityDto,
   AdminBuildsDto,
-  AdminAccountDeletionDto, AdminClientDto,
+  AdminAccountDeletionDto, AdminClientDto, AdminClientImpactDto, AdminPersonDeletionDto, AdminSuspendResultDto, AdminWebhookResolutionDto, AdminWebhookReviewDto,
   AdminCustomerDto,
   AdminGrantDto,
   AdminGrantRequest,
@@ -469,8 +469,13 @@ export interface GlucoApi {
   listAdminInstances(o?: CallOptions): Promise<AdminInstancesDto>;
   /** GET /v1/admin/webhooks (real) */
   listAdminWebhooks(o?: CallOptions): Promise<AdminWebhookDto[]>;
-  /** POST /v1/admin/webhooks/{id}/resolve (real) – manual review: approve = apply, reject = record without effect */
-  resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<void>;
+  /**
+   * POST /v1/admin/webhooks/{id}/resolve (real) – manual review: approve = apply, reject = record without effect. `reason` is the admin's own (3–500 characters, audited).
+   * The answer is the stored event: an approval that left the event in `manual_review` has `resolution: null` (nothing changed). 409 `not_in_review` when somebody was first.
+   */
+  resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<AdminWebhookResolutionDto>;
+  /** GET /v1/admin/webhooks/{id}/review – the customer, the amount received and the amounts expected, and the reason an event waits (the "Approve" dialog) */
+  getAdminWebhookReview(id: number, o?: CallOptions): Promise<AdminWebhookReviewDto>;
   /** GET /v1/admin/servers (nodes with their region and the server registry, read-only) */
   getAdminServers(o?: CallOptions): Promise<AdminServersDto>;
   /** GET /v1/admin/regions – counters per data region (people, clients, servers, seats), read-only */
@@ -541,10 +546,14 @@ export interface GlucoApi {
   listAdminCustomerPage(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomersPageDto>;
   /** GET /v1/admin/accounts, EVERY row that matches (pages of 200 accounts read one after another): the CSV, the refunds, the "needs attention" list, the grant picker */
   listAdminCustomers(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomerDto[]>;
-  /** POST /v1/admin/subscriptions/{id}/suspend (sets suspensionReason=admin) */
-  suspendCustomer(subscriptionId: string): Promise<void>;
-  /** POST /v1/admin/subscriptions/{id}/unsuspend (admin suspension) or /resume (payment suspension) */
-  resumeCustomer(subscriptionId: string, byAdmin: boolean): Promise<void>;
+  /** POST /v1/admin/subscriptions/{id}/suspend { reason } (sets suspensionReason=admin). `reason` is required (3–500 characters after trimming, audited; 422 validation_error otherwise). The answer has the date the data can be deleted */
+  suspendCustomer(subscriptionId: string, reason: string): Promise<AdminSuspendResultDto>;
+  /** POST /v1/admin/subscriptions/{id}/unsuspend (admin suspension) or /resume (payment suspension), both with the required { reason } */
+  resumeCustomer(subscriptionId: string, byAdmin: boolean, reason: string): Promise<void>;
+  /** GET /v1/admin/clients/{subscriptionId}/impact – the people of the whole account and the dates the actions of the drawer will set, read when a dialog opens */
+  getAdminClientImpact(subscriptionId: string, o?: CallOptions): Promise<AdminClientImpactDto>;
+  /** POST /v1/admin/clients/{subscriptionId}/delete-person { confirmEmail }: ONE person of the account, by the customer's own removal path (72 h window, mail to the customer); the other people stay. Owner of the panel only (403 forbidden), 422 confirm_mismatch */
+  deleteCustomerPerson(subscriptionId: string, confirmEmail: string): Promise<AdminPersonDeletionDto>;
   /** POST /v1/admin/clients/{subscriptionId}/delete-account { confirmEmail }: the whole account of this subscription (every person, every Nightscout, the data) at the next orchestrator tick, no mail to the customer. Owner of the panel only (403 forbidden for support / finance), 422 confirm_mismatch, 409 account_not_deletable */
   deleteCustomerAccount(subscriptionId: string, confirmEmail: string): Promise<AdminAccountDeletionDto>;
   /** POST /v1/admin/payments/{id}/mark-refunded (id = unrefundedPayments[].id). Idempotent (alreadyMarked). 404 payment_not_found, 409 payment_not_received_on_admin_suspended, 403 without a 2FA session */

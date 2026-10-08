@@ -14,6 +14,8 @@ import { cn } from '@/lib/utils';
 import { ConfirmDialog } from '@/features/dashboard/dialogs';
 import { fill } from '@/features/account/live/text';
 import { btnGhost, card, Kpi, money, mono, PageTitle, Pill, Section, useConsole } from './shared';
+import { useFocusReturn } from './dialogParts';
+import { WebhookApproveDialog } from './WebhookApproveDialog';
 
 /* Płatności – revenue KPIs, MRR 6 months, refunds to do (mark refunded), recent payments and the billing webhooks */
 
@@ -214,6 +216,9 @@ function Webhooks() {
   const hooks = useAsync<AdminWebhookDto[]>((signal) => api.listAdminWebhooks({ signal }), [api]);
   const [busy, setBusy] = useState<number | null>(null);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
+  // "Approve" opens a dialog with the customer, the amounts and a reason (AUD-179); "Reject" stays one click
+  const [approving, setApproving] = useState<AdminWebhookDto | null>(null);
+  const focus = useFocusReturn();
   const dt = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
   async function resolve(w: AdminWebhookDto, resolution: 'approve' | 'reject') {
@@ -248,7 +253,7 @@ function Webhooks() {
                     <Pill className={WH_TONE[w.status] ?? 'bg-surface2 text-muted'}>{T.whStatus[w.status as keyof typeof T.whStatus] ?? w.status}</Pill>
                     {w.status === 'manual_review' ? (
                       <span className="flex gap-1.5">
-                        <button type="button" disabled={busy === w.id} onClick={() => void resolve(w, 'approve')} className={btnGhost}>{T.approve}</button>
+                        <button type="button" disabled={busy === w.id} onClick={(ev) => { focus.remember(ev.currentTarget); setApproving(w); }} className={btnGhost}>{T.approve}</button>
                         <button type="button" disabled={busy === w.id} onClick={() => void resolve(w, 'reject')} className={cn(btnGhost, 'text-[#B42A2A] dark:text-[#FF8A7A]')}>{T.reject}</button>
                       </span>
                     ) : null}
@@ -259,6 +264,7 @@ function Webhooks() {
           )}
         </Section>
       </div>
+      {approving ? <WebhookApproveDialog key={approving.id} event={approving} onClose={() => { setApproving(null); focus.restore(); }} onChanged={() => hooks.reload()} /> : null}
     </section>
   );
 }

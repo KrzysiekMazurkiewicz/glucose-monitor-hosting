@@ -2,6 +2,7 @@ import type {
   AdminActivityDto,
   AdminBuildsDto,
   AdminClientDto,
+  AdminClientImpactDto,
   AdminCustomerDto,
   AdminCustomersPageDto,
   AdminCustomersQuery,
@@ -21,6 +22,7 @@ import type {
   AdminSettingsDto,
   AdminStatusFilter,
   AdminWebhookDto,
+  AdminWebhookReviewDto,
 } from '../types';
 import { limitsState } from './adminLimits';
 
@@ -47,7 +49,20 @@ export interface MockConsole {
   grants: AdminGrantDto[];
   notes: Record<string, string>;
   logs: AdminLogDto[];
+  /** the billing events of the demo (GET /v1/admin/webhooks); an approval or a rejection changes the stored event, as on the server. Missing in a console saved before: the API seeds them */
+  webhooks?: AdminWebhookDto[];
+  /** what GET /v1/admin/webhooks/{id}/review answers, by event id (an event without an entry has no customer and no amounts) */
+  reviews?: Record<number, AdminWebhookReviewDto>;
 }
+/** a console with the billing events in it (what `MockApi` works on) */
+export type SeededConsole = MockConsole & { webhooks: AdminWebhookDto[]; reviews: Record<number, AdminWebhookReviewDto> };
+
+/** the retention the demo server is configured with (backend RETENTION_DAYS 60 + DELETION_WARNING_DAYS 14) and the removal window of one person (GDPR_DELETE_DELAY_HOURS) */
+export const MOCK_RETENTION = { dataAfterSuspendDays: 60, warningDays: 14 } as const;
+export const MOCK_REMOVAL_WINDOW_HOURS = 72;
+/** the events an approval can never settle: the handler answers manual_review again (a dispute, a refund that failed), the real backend's `charge.dispute.created` and `refund.failed` */
+const NO_EFFECT_TYPES: readonly string[] = ['charge.dispute.created', 'refund.failed'];
+export const approvalLeavesWaiting = (type: string): boolean => NO_EFFECT_TYPES.includes(type);
 
 /** a stable number 0..1 from a string */
 function rnd(seed: string, salt = 0): number {
@@ -173,7 +188,7 @@ export function serversOf(items: AdminInstanceDto[], high: boolean): AdminServer
 /** The one status of a person as the console shows it (the backend's `display`, the same rules as `statusOf` in console/shared.tsx). */
 type Display = 'suspended' | 'unpaid' | 'payment_failed' | 'pending' | 'granted' | 'trial' | 'active';
 
-function displayOf(c: AdminCustomerDto, granted: ReadonlySet<string>): Display {
+export function displayOf(c: AdminCustomerDto, granted: ReadonlySet<string>): Display {
   if (c.accountStatus === 'suspended') return 'suspended';
   if (c.accountStatus === 'past_due') return c.billingMode === 'manual_renewal' ? 'unpaid' : 'payment_failed';
   if (c.accountStatus !== 'active') return 'pending';
@@ -243,7 +258,7 @@ export function activityOf(rows: AdminCustomerDto[], now: number): AdminActivity
   return { activeToday: active, accounts: rows.length, logins7d: logins7, linkOpens7d: logins7 * 2 + 4, alertsSent7d: Math.round(rows.length * 4.5), daily, perSubscription: per };
 }
 
-export function seedConsole(rows: AdminCustomerDto[], now: number): MockConsole {
+export function seedConsole(rows: AdminCustomerDto[], now: number): SeededConsole {
   const by = (sd: string) => rows.find((r) => r.subdomain.startsWith(sd));
   const grants: AdminGrantDto[] = [];
   const g = (c: AdminCustomerDto | undefined, plan: AdminGrantPlan, reason: AdminGrantDto['reason'], daysAgo: number, months: number | null, note: string | null) => {
@@ -267,7 +282,8 @@ export function seedConsole(rows: AdminCustomerDto[], now: number): MockConsole 
     { id: 'l7', at: iso(now - 9 * HOUR), who: 'admin', text: 'Przyznano dostęp Plus (tester)', target: by('jan')?.email ?? '' },
     { id: 'l8', at: iso(now - 26 * HOUR), who: 'billing', text: 'checkout.session.completed', target: rows[3]?.email ?? '' },
   ];
-  return { grants, notes: {}, logs };
+  const webhooks = webhooksOf(rows, now);
+  return { grants, notes: {}, logs, webhooks, reviews: webhookReviewsOf(rows, webhooks) };
 }
 
 export function grantFrom(req: AdminGrantRequest, c: AdminCustomerDto, now: number, by: string): AdminGrantDto {
@@ -324,9 +340,53 @@ export function webhooksOf(rows: AdminCustomerDto[], now: number): AdminWebhookD
     w(118, 'invoice.paid', 12, 'processed'),
     w(117, 'invoice.payment_failed', 47, 'processed'),
     w(116, 'customer.subscription.updated', 95, 'processed'),
-    w(115, 'charge.refunded', 160, 'manual_review', 'amount mismatch'),
+    w(115, 'invoice.paid', 160, 'manual_review', 'amount_or_currency_mismatch'),
     w(114, 'checkout.session.completed', 380, 'processed'),
   ];
+}
+
+/** what the "Approve" dialog shows for the events of the demo that wait: a paying client paid 2.00 instead of the price of Hosting */
+export function webhookReviewsOf(rows: AdminCustomerDto[], events: AdminWebhookDto[]): Record<number, AdminWebhookReviewDto> {
+  const payer = rows.find((r) => r.plan !== 'trial' && r.accountStatus === 'active') ?? rows[0];
+  const out: Record<number, AdminWebhookReviewDto> = {};
+  for (const w of events) {
+    if (w.status !== 'manual_review') continue;
+    out[w.id] = {
+      id: w.id, type: w.type, status: w.status, receivedAt: w.receivedAt, reason: w.lastError,
+      customer: payer ? { subscriptionId: payer.id, email: payer.email, subdomain: payer.subdomain || null } : null,
+      received: { amountMinor: 200, currency: 'PLN' },
+      expected: [{ amountMinor: PRICE_MINOR.hosting, currency: 'PLN' }],
+    };
+  }
+  return out;
+}
+
+/**
+ * GET /v1/admin/clients/{id}/impact of the mock: the people of the account are the rows with the same e-mail (an account is an e-mail here), the dates are the demo
+ * server's retention and removal window. `billingContinues` is a client who pays by card (recurring) and is not on trial.
+ */
+export function impactOf(rows: AdminCustomerDto[], c: AdminCustomerDto, granted: ReadonlySet<string>, now: number): AdminClientImpactDto {
+  const account = rows.filter((r) => r.email.toLowerCase() === c.email.toLowerCase());
+  const suspendDays = MOCK_RETENTION.dataAfterSuspendDays + MOCK_RETENTION.warningDays;
+  return {
+    subscriptionId: c.id,
+    people: account.map((r) => ({
+      subscriptionId: r.id,
+      subdomain: r.subdomain || null,
+      planId: r.plan === 'trial' ? 'trial-14d' : 'standard-month-eur',
+      tier: r.plan === 'trial' ? 'trial' : 'standard',
+      status: displayOf(r, granted),
+      current: r.id === c.id,
+    })),
+    suspend: {
+      ...MOCK_RETENTION,
+      deleteAfter: iso(now + suspendDays * DAY),
+      billingContinues: c.billingMode === 'recurring' && c.plan !== 'trial',
+    },
+    // the demo has no hand-renewed period that ended: a payment-suspended client in the seed has a period that ended a week ago, so say so for them
+    resume: { periodEnded: c.accountStatus === 'suspended' && !c.suspendedByAdmin && c.billingMode === 'manual_renewal', currentPeriodEnd: c.accountStatus === 'suspended' ? iso(now - 7 * DAY) : null },
+    removePerson: { windowHours: MOCK_REMOVAL_WINDOW_HOURS, deleteAfter: iso(now + MOCK_REMOVAL_WINDOW_HOURS * HOUR) },
+  };
 }
 
 export function buildsOf(rows: AdminCustomerDto[], now: number): AdminBuildsDto {
