@@ -32,6 +32,8 @@
 `reconcileInstance` robi **wyłącznie** `start`/`stop`: `active`/`past_due` ⇒ działa; `suspended`/`scheduled_deletion` ⇒ zatrzymany. Nigdy nie usuwa Mongo, wolumenów ani backupów.
 Restart na żądanie klienta: `POST /v1/me/instance/restart` (Idempotency-Key opcjonalny, tylko `running`).
 
+Routing (`TRAEFIK_MODE=file`, krok `routes` w pętli maintenance, `reconcileRoutes`): każda instancja `running` tego hosta (`host_id = HOST_ID`) ma plik `ns-<sub>.yml` z aktualną treścią (brakujący jest dopisywany). Zarządzany plik (znacznik `# managed-by: glucohost-orchestrator`) jest usuwany **tylko** wtedy, gdy baza zna jego subdomenę na tym hoście ze statusem `stopped`, `failed` albo `deleted` – tymi samymi, przy których zawieszenie, rollback sagi i purge same zdejmują trasę. Plik subdomeny zapisanej na innym `host_id` (zły `HOST_ID`, np. z `ALLOW_HOST_ID_CHANGE`) i plik subdomeny nieznanej bazie (przywrócona starsza baza) zostają, a orchestrator co przebieg loguje `warn` z liczbami (`kept`, `otherHost`, `unknown`; bez subdomen) – AUD-092. Taki plik usuń ręcznie dopiero po sprawdzeniu, że instancji naprawdę nie ma (brak kontenera `ns-<sub>`).
+
 ## Retencja (scheduler: `warnBeforeDeletion`)
 
 Konto w `suspended` z `warn_deletion_at <= now` dostaje `RETENTION_WARNING_DUE` → `scheduled_deletion` + mail `deletion_warning`. **Dotyczy też zawieszenia przez admina** (`suspended_by_admin`): ten sam zegar co brak płatności – `RETENTION_DAYS` (60) od zawieszenia, potem `DELETION_WARNING_DAYS` (14) do purge; oba parametry konfigurowalne env. `unsuspend` zeruje zegar. Nigdy `suspended → deleted` w jednym kroku: jeden tick wykonuje tylko jedno przejście.
