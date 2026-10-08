@@ -208,6 +208,7 @@ describe('AUD-174: "Suspend" and "Resume" ask first, say what happens and want a
     expect(ask).toHaveBeenCalledWith('sub_003', expect.anything());
 
     await user.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.getByTestId('adm-ola-2')).toHaveFocus()); // a dialog opened from code gives the focus back to the button
     ask.mockResolvedValue(impact({ suspend: { dataAfterSuspendDays: 60, warningDays: 14, deleteAfter: '2027-01-20T10:00:00.000Z', billingContinues: false } }));
     await user.click(await openDrawer('adm-ola-2'));
     dlg = await screen.findByTestId('adm-suspend-dialog');
@@ -397,11 +398,14 @@ describe('AUD-179: "Approve" shows the money and the customer, wants a reason an
     const real = api.getAdminWebhookReview.bind(api);
     vi.spyOn(api, 'getAdminWebhookReview').mockImplementation(async (id, o) => ({ ...(await real(id, o)), status: 'processed' }));
     renderApp('/admin/payments', api);
-    await user.click(await within(await screen.findByTestId('admin-webhooks')).findByRole('button', { name: 'Approve' }));
+    const box = await screen.findByTestId('admin-webhooks');
+    await user.click(await within(box).findByRole('button', { name: 'Approve' }));
     const dlg = await screen.findByTestId('adm-wh-dialog');
     expect(await within(dlg).findByTestId('adm-wh-gone')).toHaveTextContent('This event no longer waits for a decision (status: OK).');
     await user.type(within(dlg).getByTestId('adm-wh-note'), 'Too late');
     expect(within(dlg).getByTestId('adm-wh-confirm')).toBeDisabled();
+    await user.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(within(box).getByRole('button', { name: 'Approve' })).toHaveFocus()); // the focus goes back to the button that opened the dialog
   });
 });
 
