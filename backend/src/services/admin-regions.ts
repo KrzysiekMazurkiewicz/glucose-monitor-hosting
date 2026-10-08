@@ -19,7 +19,7 @@ export interface AdminRegionCounters {
   servers: { active: number; total: number };
   /** instances (people) that are not deleted, by status */
   people: { total: number } & Record<(typeof PEOPLE_STATUSES)[number], number>;
-  /** accounts that own at least one person in the region */
+  /** accounts that own at least one person in the region in a seat status (SLOT_STATUSES): an abandoned checkout or a failed setup is not a client yet */
   clients: number;
   /**
    * Seats taken in the region (instances in a seat status, see SLOT_STATUSES) and the seats its active servers can hold:
@@ -37,7 +37,7 @@ export async function adminRegions(q: Queryable): Promise<{ items: AdminRegionCo
     `SELECT data_region, status, count(*)::int AS n FROM instances WHERE status <> 'deleted' GROUP BY data_region, status`,
   )).rows as { data_region: string; status: string; n: number }[];
   const perRegion = (await q.query(
-    `SELECT data_region, count(DISTINCT account_id)::int AS clients, count(*) FILTER (WHERE status IN ${SLOT_STATUSES})::int AS seats
+    `SELECT data_region, count(DISTINCT account_id) FILTER (WHERE status IN ${SLOT_STATUSES})::int AS clients, count(*) FILTER (WHERE status IN ${SLOT_STATUSES})::int AS seats
        FROM instances WHERE status <> 'deleted' GROUP BY data_region`,
   )).rows as { data_region: string; clients: number; seats: number }[];
 

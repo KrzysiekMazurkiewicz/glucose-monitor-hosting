@@ -22,7 +22,7 @@ export function stateKey(i: AdminInstanceDto): 'running' | 'stopped' | 'provisio
 export const STATE_DOT = { running: '#16A36E', stopped: '#8A9492', provisioning: '#4F72B8', failed: '#B42A2A', unhealthy: '#B42A2A' } as const;
 
 export function Resources() {
-  const { T, lang, instances, customers, openClient } = useConsole();
+  const { T, lang, instances, openClient } = useConsole();
   const api = useApi();
   const servers = useAsync<AdminServersDto>((signal) => api.getAdminServers({ signal }), [api]);
   const [sort, setSort] = useState<Sort>('cpu');
@@ -31,7 +31,6 @@ export function Resources() {
     const k = { cpu: 'cpuPct', ram: 'ramMb', disk: 'diskMb', req: 'reqPerMin' } as const;
     return (b.metrics?.[k[sort]] ?? -1) - (a.metrics?.[k[sort]] ?? -1);
   });
-  const emailOf = (i: AdminInstanceDto) => customers.data?.find((c) => c.id === i.subscriptionId || c.subdomain === i.subdomain.replace(/-\d$/, ''))?.email ?? '—';
   const measured = items.some((i) => i.metrics);
 
   return (
@@ -120,7 +119,7 @@ export function Resources() {
       </Section>
       <section className={cn(card, 'overflow-hidden')} aria-labelledby="adm-inst-h">
         <div className="flex flex-wrap items-center justify-between gap-3 px-[18px] py-4">
-          <h2 id="adm-inst-h" className="m-0 text-[1rem] font-extrabold">{fill(T.instancesH, { n: items.length })}</h2>
+          <h2 id="adm-inst-h" className="m-0 text-[1rem] font-extrabold">{fill(T.instancesH, { n: instances.data?.total ?? items.length })}</h2>
           <div className="flex items-center gap-2">
             <span className="text-[0.75rem] text-muted" id="adm-sort-l">{T.sort}</span>
             <div role="group" aria-labelledby="adm-sort-l" className="flex gap-0.5 rounded-[10px] bg-surface2 p-[3px]">
@@ -151,7 +150,7 @@ export function Resources() {
                         </span>
                       </div>
                     </td>
-                    <td className="max-w-[220px] truncate px-[18px] py-[11px] text-muted">{emailOf(i)}</td>
+                    <td className="max-w-[220px] truncate px-[18px] py-[11px] text-muted">{i.email ?? '—'}</td>
                     <td className={cn('px-[18px] py-[11px] text-[0.75rem] text-muted', mono)}>{i.hostId ?? '—'}</td>
                     <td className={cn('px-[18px] py-[11px] text-[0.75rem] text-muted', mono)} data-testid={`instance-region-${i.subdomain}`}>{i.region ?? '—'}</td>
                     <td className="px-[18px] py-[11px]">{m ? <div className="flex items-center gap-2"><div aria-hidden="true" className="h-1.5 flex-1 overflow-hidden rounded-[3px] bg-surface2"><div className="h-full bg-primary" style={{ width: `${Math.min(100, m.cpuPct * 10)}%` }} /></div><span className="w-[42px] text-right font-bold tabular-nums">{pct(m.cpuPct, lang)}</span></div> : '—'}</td>

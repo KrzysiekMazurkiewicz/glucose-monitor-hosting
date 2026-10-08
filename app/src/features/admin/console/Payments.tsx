@@ -117,7 +117,7 @@ function Refunds() {
   const lang = i18n.language;
   const api = useApi();
   const { toast } = useLive();
-  const { refunds, customers } = useConsole();
+  const { refunds, stats } = useConsole();
   const [refund, setRefund] = useState<RefundTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ProblemDetails | null>(null);
@@ -144,13 +144,13 @@ function Refunds() {
       setMarkedIds((s) => new Set(s).add(id));
       toast(res.alreadyMarked ? t('a_refund_already') : t('a_refund_done', { amount: amount(refund.payment), email: refund.email }));
       close();
-      customers.reload();
+      stats.reload();
       refunds.reload();
     } catch (e) {
       const p = toProblem(e);
       if (p.code === 'payment_not_found' || p.code === 'payment_not_received_on_admin_suspended') {
         // the list is stale: show the reason in the dialog and refresh the list behind it
-        customers.reload();
+        stats.reload();
         refunds.reload();
       }
       setError(p);

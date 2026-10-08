@@ -2343,11 +2343,31 @@ paths:
   /v1/admin/accounts:
     get:
       tags: [admin]
-      summary: Lista kont (bez sekretów)
+      summary: Lista kont klientów z wyszukiwaniem, filtrami i sumami po stronie serwera (bez sekretów)
+      description: >-
+        Wiersz to osoba: konto × subskrypcja × instancja (bez usuniętych). `limit` i `offset` liczą KONTA, nie wiersze: strona ma `limit` kont, a `items` to wszystkie
+        pasujące wiersze (osoby) tych kont, od najnowszego konta; kont jest mniej niż wierszy, gdy konto ma kilka osób. `total` i sumy to count(DISTINCT account_id)
+        liczone w bazie, więc nie zależą od strony.
+        `q`: fragment e-maila konta albo subdomeny osoby, bez względu na wielkość liter (ILIKE); znaki % _ \ są szukane dosłownie.
+        `status`: `all` (każdy klient z subskrypcją), `active` (aktywna, bez okresu próbnego i dostępu przyznanego), `trial` (okres próbny), `granted` (dostęp przyznany przez admina),
+        `past_due` (płatność nieudana albo nieopłacone odnowienie ręczne), `payment_failed` (tylko płatność nieudana: odnowienie automatyczne), `unpaid` (tylko odnowienie ręczne nieopłacone),
+        `suspended` (zawieszone, także w trakcie planowanego usunięcia), `refund` (wpłata odebrana po zawieszeniu przez admina, jeszcze niezwrócona), `failed` (nieudane zakładanie instancji po wpłacie).
+        Każda osoba ma jeden stan, pierwszy pasujący w tej kolejności: `suspended`, `unpaid` albo `payment_failed`, `failed`, w toku (`pending_payment`, `provisioning`; bez własnego klucza, tylko w `all`),
+        `granted`, `trial`, `active`. `past_due` łączy `unpaid` i `payment_failed`, a `refund` nakłada się na pozostałe. Inny tekst to wewnętrzny status subskrypcji (np. `pending_payment`),
+        nieznany daje pustą listę. Bez `status` lista obejmuje też konta bez subskrypcji (`subscription: null`).
+        `region`: region danych osoby. `subscriptionId`: tylko wiersz tej osoby.
+        `total`: konta pasujące do wszystkich filtrów. `counts`: konta według stanu (filtry `q` i `region`, bez filtra `status`). `regions`: konta według regionu osoby (filtry `q` i `status`,
+        bez filtra `region`), `regions.total` to konta w dowolnym regionie.
       security: [{ bearer: [] }, { cookieAuth: [] }]
-      parameters: [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Offset' }, { name: status, in: query, schema: { type: string } }]
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Offset' }
+        - { name: status, in: query, schema: { type: string, maxLength: 40 }, description: 'Klucz filtra (all, active, trial, granted, past_due, payment_failed, unpaid, suspended, refund, failed) albo wewnętrzny status subskrypcji.' }
+        - { name: q, in: query, schema: { type: string, maxLength: 200 }, description: 'Fragment e-maila konta albo subdomeny osoby (ILIKE, znaki % _ \ dosłownie). Puste = bez filtra.' }
+        - { name: region, in: query, schema: { type: string, maxLength: 64 }, description: 'Klucz regionu danych osoby (np. eu-central). Puste = bez filtra.' }
+        - { name: subscriptionId, in: query, schema: { type: string, format: uuid }, description: 'Tylko wiersz tej osoby (karta klienta).' }
       responses:
-        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/AdminAccount' } } } } } } }
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminAccountsPage' } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
@@ -2357,10 +2377,11 @@ paths:
     get:
       tags: [admin]
       summary: Lista instancji + pojemność węzła
+      description: 'Żywe instancje (bez usuniętych, które tylko zajmowałyby miejsce na liście), od najnowszej. `total` to wszystkie żywe instancje, niezależnie od strony. `items[].email` to właściciel konta.'
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Offset' }]
       responses:
-        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { capacity: { $ref: '#/components/schemas/Capacity' }, items: { type: array, items: { $ref: '#/components/schemas/AdminInstance' } } } } } } }
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [capacity, total, items], properties: { capacity: { $ref: '#/components/schemas/Capacity' }, total: { type: integer, description: 'Wszystkie żywe instancje (bez usuniętych).' }, items: { type: array, items: { $ref: '#/components/schemas/AdminInstance' } } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
@@ -2506,7 +2527,7 @@ paths:
     get:
       tags: [admin]
       summary: Aktywność klientów (logowania, linki, maile operacyjne)
-      description: 'Logowania = audit customer.login (hasło i magic link, bez sekretu). Otwarcia linków = magic_links.used_at. Alarmy = wysłane maile operacyjne (email_outbox status=sent, bez magic_link) – bez treści. Bez danych zdrowotnych.'
+      description: 'Logowania = audit customer.login (hasło i magic link, bez sekretu). Otwarcia linków = magic_links.used_at. Alarmy = wysłane maile operacyjne (email_outbox status=sent, bez magic_link) – bez treści. Bez danych zdrowotnych. Wszystkie żywe subskrypcje (bez limitu), sumy liczy baza: `accounts` to konta z żywą subskrypcją, `perSubscription` ma wpis dla każdej z nich.'
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminActivity' } } } }
@@ -4875,6 +4896,7 @@ components:
         createdAt: { type: string, format: date-time }
         deleted: { type: boolean }
         subdomain: { type: [string, 'null'] }
+        peopleInAccount: { type: integer, minimum: 0, description: 'Liczba osób konta (żywych subskrypcji) niezależnie od filtrów listy: tyle osób usunie „Usuń konto”. 0 dla konta bez subskrypcji.' }
         subscription:
           type: [object, 'null']
           properties:
@@ -4891,12 +4913,44 @@ components:
               description: Niezwrócone płatności odebrane na koncie zawieszonym przez admina (audyt payment.received_on_admin_suspended + payments.refund_handled_at IS NULL), rosnąco po czasie odbioru (remis – kolejność zapisu audytu)
               items: { type: object, properties: { id: { type: string, format: uuid, description: 'payments.id (do POST /v1/admin/payments/{id}/mark-refunded)' }, amountMinor: { type: integer }, currency: { type: string }, receivedAt: { type: string, format: date-time } } }
             paidWhileAdminSuspended: { type: boolean, description: 'true, gdy unrefundedPayments jest niepusta (istnieje wpis audit_log payment.received_on_admin_suspended, którego płatność ma payments.refund_handled_at IS NULL). Gaśnie po POST /v1/admin/payments/{id}/mark-refunded; wpis audytu zostaje.' }
+    AdminAccountsPage:
+      type: object
+      required: [items, total, counts, regions]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AdminAccount' } }
+        total: { type: integer, minimum: 0, description: 'Konta pasujące do q, status i region (count DISTINCT account_id), wszystkie strony.' }
+        counts:
+          type: object
+          description: 'Konta według stanu, przy filtrach q i region (bez filtra status). Konto z osobami w różnych stanach jest w kilku sumach, w `all` raz.'
+          required: [all, active, trial, granted, past_due, payment_failed, unpaid, suspended, refund, failed]
+          properties:
+            all: { type: integer }
+            active: { type: integer }
+            trial: { type: integer }
+            granted: { type: integer }
+            past_due: { type: integer, description: 'payment_failed + unpaid' }
+            payment_failed: { type: integer }
+            unpaid: { type: integer }
+            suspended: { type: integer }
+            refund: { type: integer }
+            failed: { type: integer }
+        regions:
+          type: object
+          description: 'Konta według regionu danych osoby, przy filtrach q i status (bez filtra region).'
+          required: [total, items]
+          properties:
+            total: { type: integer, description: 'Konta w dowolnym regionie.' }
+            items:
+              type: array
+              description: 'Regiony osób wśród kont pasujących do q, po kluczu; region bez pasujących kont ma count 0.'
+              items: { type: object, required: [key, count], properties: { key: { type: string }, count: { type: integer } } }
     AdminInstance:
       type: object
       properties:
         id: { type: string, format: uuid }
         accountId: { type: string, format: uuid }
         subscriptionId: { type: [string, 'null'], format: uuid, description: 'Subskrypcja właściciela (otwiera szufladę klienta).' }
+        email: { type: [string, 'null'], description: 'E-mail właściciela konta (kolumna „Klient” na ekranie zasobów).' }
         subdomain: { type: string }
         metrics:
           type: ['object', 'null']
@@ -5022,7 +5076,7 @@ components:
                   running: { type: integer }
                   stopped: { type: integer }
                   failed: { type: integer }
-              clients: { type: integer, description: 'Konta, które mają w regionie co najmniej jedną osobę.' }
+              clients: { type: integer, description: 'Konta, które mają w regionie co najmniej jedną osobę w statusie zajmującym miejsce (zakładana, działająca, zatrzymana). Porzucony checkout, nieudane zakładanie i lista oczekujących nie robią z konta klienta.' }
               seats:
                 type: object
                 required: [taken, total]

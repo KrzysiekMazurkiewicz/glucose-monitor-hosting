@@ -1,6 +1,6 @@
 import { Info } from 'lucide-react';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import type { AdminActivityDto, AdminCustomerDto, AdminGrantDto, AdminInstancesDto, Currency, HostBackupPanelDto, ProblemDetails } from '@/api/types';
+import type { AdminActivityDto, AdminCustomerDto, AdminCustomersPageDto, AdminGrantDto, AdminInstancesDto, Currency, HostBackupPanelDto, ProblemDetails } from '@/api/types';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { Async } from '@/lib/async';
@@ -19,9 +19,14 @@ export type ClientStatus = 'active' | 'trial' | 'failed' | 'unpaid' | 'granted' 
 export interface ConsoleData {
   T: ConsoleText;
   lang: string;
-  /** every client (the top search narrows it) */
-  customers: Async<AdminCustomerDto[]>;
-  /** clients with payments to refund (GET /v1/admin/accounts, status=refund) */
+  /**
+   * The sums of the clients as the server counted them over ALL pages (GET /v1/admin/accounts, one row asked for): the Overview tiles and the badge of the sidebar.
+   * Not narrowed by the top search. The list itself (search, chips, pages) is read by the Clients screen.
+   */
+  stats: Async<AdminCustomersPageDto>;
+  /** clients with a payment to chase (GET /v1/admin/accounts, status=past_due), every page: the "needs attention" list */
+  pastDue: Async<AdminCustomerDto[]>;
+  /** clients with payments to refund (GET /v1/admin/accounts, status=refund), every page */
   refunds: Async<AdminCustomerDto[]>;
   instances: Async<AdminInstancesDto>;
   grants: Async<AdminGrantDto[] | null>;
@@ -29,6 +34,8 @@ export interface ConsoleData {
   /** GET /v1/admin/backups: the "needs attention" list takes its `alerts[]` from here; null = the server has no backup panel (503 backup_not_configured) */
   backups: Async<HostBackupPanelDto | null>;
   q: string;
+  /** goes up with every reloadAll(): a screen that reads its own data includes it in its deps to read again */
+  epoch: number;
   openClient: (subscriptionId: string) => void;
   openGrant: (subscriptionId?: string) => void;
   go: (s: Screen) => void;

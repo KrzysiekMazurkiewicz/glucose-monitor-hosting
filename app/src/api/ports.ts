@@ -29,6 +29,7 @@ import type {
   AdminWebhookDto,
   AdminLoginRequest,
   MarkRefundedResultDto,
+  AdminCustomersPageDto,
   AdminCustomersQuery,
   AdminEventDto,
   AdminMetricsDto,
@@ -473,7 +474,7 @@ export interface GlucoApi {
   /** PUT /v1/admin/aaps/build-window – 422 `aaps_window_invalid` (errors[]: start, end, timezone, days), 403 `aaps_window_forbidden`. Does not interrupt a running build */
   updateAapsBuildWindow(body: AapsBuildWindowDto): Promise<AapsBuildWindowAdminDto>;
   /* admin console – contract: src/api/ADMIN-API.md */
-  /** GET /v1/admin/instances (real; metrics only where measured) */
+  /** GET /v1/admin/instances (real; metrics only where measured): every live instance, pages of 200 read one after another; `total` is counted by the server */
   listAdminInstances(o?: CallOptions): Promise<AdminInstancesDto>;
   /** GET /v1/admin/webhooks (real) */
   listAdminWebhooks(o?: CallOptions): Promise<AdminWebhookDto[]>;
@@ -542,7 +543,12 @@ export interface GlucoApi {
   getAdminClient(subscriptionId: string, o?: CallOptions): Promise<AdminClientDto>;
   /** PUT /v1/admin/clients/{subscriptionId}/note { note } */
   setAdminNote(subscriptionId: string, note: string): Promise<void>;
-  /** GET /v1/admin/accounts */
+  /**
+   * GET /v1/admin/accounts, ONE page: `limit` accounts (default 50, max 200) from `offset`, with `total` and the sums per status and per region counted by the server
+   * over all pages. `q`, `status` and `region` are filtered by the server (client rows without a subscription are left out).
+   */
+  listAdminCustomerPage(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomersPageDto>;
+  /** GET /v1/admin/accounts, EVERY row that matches (pages of 200 accounts read one after another): the CSV, the refunds, the "needs attention" list, the grant picker */
   listAdminCustomers(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomerDto[]>;
   /** POST /v1/admin/subscriptions/{id}/suspend (sets suspensionReason=admin) */
   suspendCustomer(subscriptionId: string): Promise<void>;

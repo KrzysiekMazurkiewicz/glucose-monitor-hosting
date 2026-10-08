@@ -36,7 +36,9 @@ import type {
   PaymentCapabilitiesDto,
   PaymentMethodInfoDto,
   UnrefundedPaymentDto,
+  AdminCustomersPageDto,
   AdminCustomersQuery,
+  AdminStatusFilter,
   BackupsDto,
   CheckoutResponseDto,
   CountryHintDto,
@@ -330,6 +332,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     country?: string | null;
     region?: string | null;
     subdomain: string | null;
+    peopleInAccount?: number;
     subscription: null | {
       id: string;
       clientStatus: SubscriptionDto['status'];
@@ -340,6 +343,55 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       paidWhileAdminSuspended?: boolean;
     };
   }
+  interface AdminAccountsPageWire {
+    items: AdminAccountWire[];
+    total?: number;
+    counts?: Partial<Record<AdminStatusFilter, number>>;
+    regions?: { total: number; items: { key: string; count: number }[] };
+  }
+  type AdminInstanceWire = Omit<AdminInstanceDto, 'metrics' | 'subscriptionId' | 'serverId' | 'region' | 'email'> & { subscriptionId?: string | null; serverId?: string | null; region?: string | null; email?: string | null; metrics?: AdminInstanceDto['metrics'] };
+  interface AdminInstancesWire { capacity: { total: number; taken?: number; used?: number; waitlist?: number }; total?: number; items: AdminInstanceWire[] }
+
+  /** the most /admin/accounts and /admin/instances give per page; a list read "to the end" stops after MAX_PAGES pages even if the server never says it is done */
+  const PAGE_MAX = 200;
+  const MAX_PAGES = 100;
+  /** the rows of one page of accounts; an account without a subscription is not a client (there is nothing to open for it) */
+  const customerRows = (items: AdminAccountWire[]): AdminCustomerDto[] => {
+    const rows: AdminCustomerDto[] = [];
+    for (const a of items) {
+      const s = a.subscription;
+      if (!s) continue;
+      rows.push({
+        id: s.id,
+        email: a.email,
+        subdomain: a.subdomain ?? '',
+        plan: s.planId.startsWith('trial') ? 'trial' : 'standard',
+        accountStatus: s.clientStatus,
+        suspendedByAdmin: s.suspendedByAdmin,
+        billingMode: s.billingMode,
+        unrefundedPayments: s.unrefundedPayments ?? [],
+        paidWhileAdminSuspended: s.paidWhileAdminSuspended ?? (s.unrefundedPayments?.length ?? 0) > 0,
+        country: a.country ?? null,
+        region: a.region ?? null,
+        peopleInAccount: a.peopleInAccount ?? 1,
+        mrrMinorEur: null,
+        instanceState: null,
+      });
+    }
+    return rows;
+  };
+  /** GET /admin/accounts: the query goes to the server as it is (search, status, region); no status means the clients (`all`) */
+  const accountsPath = (q: AdminCustomersQuery, limit: number, offset: number): string => {
+    const p = new URLSearchParams();
+    p.set('status', q.status ?? 'all');
+    const needle = (q.q ?? '').trim().slice(0, 200); // the server takes up to 200 characters; a longer paste is cut, not a 422
+    if (needle) p.set('q', needle);
+    if (q.region) p.set('region', q.region);
+    if (q.subscriptionId) p.set('subscriptionId', q.subscriptionId);
+    p.set('limit', String(limit));
+    p.set('offset', String(offset));
+    return `/admin/accounts?${p.toString()}`;
+  };
 
   return {
     getPlans: (o) => get<PlansCatalogDto>('/plans', o),
@@ -577,10 +629,14 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     // ---- admin (needs an admin session from POST /v1/admin/login: 2 h, claim otp=true)
     getAapsBuildWindow: (o) => get<AapsBuildWindowAdminDto>('/admin/aaps/build-window', o),
     listAdminInstances: async (o) => {
-      const r = await get<{ capacity: { total: number; taken?: number; used?: number; waitlist?: number }; items: Array<Omit<AdminInstanceDto, 'metrics' | 'subscriptionId' | 'serverId' | 'region'> & { subscriptionId?: string | null; serverId?: string | null; region?: string | null; metrics?: AdminInstanceDto['metrics'] }> }>('/admin/instances?limit=200', o);
+      const read = (page: number) => get<AdminInstancesWire>(`/admin/instances?limit=${PAGE_MAX}${page ? `&offset=${page * PAGE_MAX}` : ''}`, o);
+      const first = await read(0);
+      const wire = [...first.items];
+      for (let page = 1; page < MAX_PAGES && page * PAGE_MAX < (first.total ?? 0); page += 1) wire.push(...(await read(page)).items);
       return {
-        capacity: { total: r.capacity.total, taken: r.capacity.taken ?? r.capacity.used ?? 0, waitlist: r.capacity.waitlist ?? 0 },
-        items: r.items.map((i) => ({ ...i, subscriptionId: i.subscriptionId ?? null, serverId: i.serverId ?? null, region: i.region ?? null, metrics: i.metrics ?? null })),
+        capacity: { total: first.capacity.total, taken: first.capacity.taken ?? first.capacity.used ?? 0, waitlist: first.capacity.waitlist ?? 0 },
+        total: first.total ?? wire.length,
+        items: wire.map((i) => ({ ...i, subscriptionId: i.subscriptionId ?? null, serverId: i.serverId ?? null, region: i.region ?? null, email: i.email ?? null, metrics: i.metrics ?? null })),
       };
     },
     listAdminWebhooks: async (o) => (await get<{ items: AdminWebhookDto[] }>('/admin/webhooks?limit=50', o)).items,
@@ -616,45 +672,19 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     getAdminClient: (subscriptionId, o) => get<AdminClientDto>(`/admin/clients/${enc(subscriptionId)}`, o),
     setAdminNote: async (subscriptionId, note) => { await request<void>('PUT', `/admin/clients/${enc(subscriptionId)}/note`, { body: { note } }); },
     updateAapsBuildWindow: (body) => request<AapsBuildWindowAdminDto>('PUT', '/admin/aaps/build-window', { body }),
+    listAdminCustomerPage: async (q: AdminCustomersQuery, o): Promise<AdminCustomersPageDto> => {
+      const r = await get<AdminAccountsPageWire>(accountsPath(q, q.limit ?? 50, q.offset ?? 0), o);
+      const items = customerRows(r.items);
+      const total = r.total ?? items.length;
+      const none = { all: total, active: 0, trial: 0, granted: 0, past_due: 0, payment_failed: 0, unpaid: 0, suspended: 0, refund: 0, failed: 0 };
+      return { items, total, counts: { ...none, ...r.counts }, regions: r.regions ?? { total, items: [] } };
+    },
     listAdminCustomers: async (q: AdminCustomersQuery, o) => {
-      const { items } = await get<{ items: AdminAccountWire[] }>('/admin/accounts?limit=200', o);
-      const needle = (q.q ?? '').trim().toLowerCase();
-      const rows: AdminCustomerDto[] = [];
-      for (const a of items) {
-        const s = a.subscription;
-        if (!s) continue;
-        rows.push({
-          id: s.id,
-          email: a.email,
-          subdomain: a.subdomain ?? '',
-          plan: s.planId.startsWith('trial') ? 'trial' : 'standard',
-          accountStatus: s.clientStatus,
-          suspendedByAdmin: s.suspendedByAdmin,
-          billingMode: s.billingMode,
-          unrefundedPayments: s.unrefundedPayments ?? [],
-          paidWhileAdminSuspended: s.paidWhileAdminSuspended ?? (s.unrefundedPayments?.length ?? 0) > 0,
-          country: a.country ?? null,
-          region: a.region ?? null,
-          mrrMinorEur: null,
-          instanceState: null,
-        });
-      }
-      return rows.filter((r) => {
-        if (needle && !r.email.toLowerCase().includes(needle) && !r.subdomain.includes(needle)) return false;
-        switch (q.status ?? 'all') {
-          case 'active':
-            return r.accountStatus === 'active' && r.plan !== 'trial';
-          case 'past_due':
-          case 'suspended':
-            return r.accountStatus === q.status;
-          case 'trial':
-            return r.plan === 'trial';
-          case 'refund':
-            return r.paidWhileAdminSuspended;
-          default:
-            return true;
-        }
-      });
+      const read = (page: number) => get<AdminAccountsPageWire>(accountsPath(q, PAGE_MAX, page * PAGE_MAX), o);
+      const first = await read(0);
+      const rows = customerRows(first.items);
+      for (let page = 1; page < MAX_PAGES && page * PAGE_MAX < (first.total ?? 0); page += 1) rows.push(...customerRows((await read(page)).items));
+      return rows;
     },
     markPaymentRefunded: (paymentId) => post<MarkRefundedResultDto>(`/admin/payments/${enc(paymentId)}/mark-refunded`, undefined),
     suspendCustomer: async (sid) => {

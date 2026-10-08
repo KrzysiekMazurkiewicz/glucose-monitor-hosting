@@ -27,6 +27,7 @@ import type {
   AdminLimitsUpdateResult,
   AdminWebhookDto,
   InstanceDto,
+  AdminCustomersPageDto,
   AdminCustomersQuery,
   AdminLoginRequest,
   InstanceSettingsDto,
@@ -168,7 +169,7 @@ import { MODE_LIMITS, emptyModes, endOpen, modesView, resolveEnd, validateModeIn
 import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear';
 import { mockGlucose } from './glucose';
 import { addDays, emptyShifts, sharedViewOf, shiftsView, todayLocal, type MockShareLink } from './care';
-import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, MOCK_INSTANCE_MEM_MB, MOCK_SEAT_HARDWARE, MOCK_SEAT_MEMORY_BUDGET, paymentsOf, regionsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
+import { activityOf, buildsOf, clientOf, customerPage, grantFrom, instancesOf, MOCK_INSTANCE_MEM_MB, MOCK_SEAT_HARDWARE, MOCK_SEAT_MEMORY_BUDGET, paymentsOf, regionsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
 import { accountFieldError, countActiveAccounts, limitValues, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, seatsFieldError, type LimitsProbe } from './adminLimits';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
@@ -3442,29 +3443,21 @@ export class MockApi implements GlucoApi {
     };
   }
 
+  /** the people the console shows as "Access granted" (a grant on their subscription) */
+  private grantedSubs(): ReadonlySet<string> {
+    return new Set(this.console().grants.map((g) => g.subscriptionId));
+  }
+
+  async listAdminCustomerPage(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomersPageDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    return customerPage(this.db.adminCustomers, q, this.grantedSubs());
+  }
+
   async listAdminCustomers(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomerDto[]> {
     await this.gate(o);
     this.requireAdmin();
-    const needle = (q.q ?? '').trim().toLowerCase();
-    return structuredClone(
-      this.db.adminCustomers.filter((r) => {
-        if (needle && !r.email.toLowerCase().includes(needle) && !r.subdomain.includes(needle)) return false;
-        switch (q.status ?? 'all') {
-          case 'active':
-            return r.accountStatus === 'active' && r.plan !== 'trial';
-          case 'past_due':
-            return r.accountStatus === 'past_due';
-          case 'suspended':
-            return r.accountStatus === 'suspended';
-          case 'trial':
-            return r.plan === 'trial';
-          case 'refund':
-            return r.paidWhileAdminSuspended;
-          default:
-            return true;
-        }
-      }),
-    );
+    return customerPage(this.db.adminCustomers, { ...q, offset: 0, limit: Number.MAX_SAFE_INTEGER }, this.grantedSubs()).items;
   }
 
   /**

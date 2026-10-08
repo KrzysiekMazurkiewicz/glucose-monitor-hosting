@@ -68,6 +68,7 @@ const C = (
     paidWhileAdminSuspended: false,
     country,
     region: 'eu-central',
+    peopleInAccount: 1,
     mrrMinorEur: trial || (accountStatus !== 'active' && accountStatus !== 'past_due') ? 0 : plan?.currency === 'PLN' ? Math.round(eur / 4.3) : eur,
     instanceState,
   };

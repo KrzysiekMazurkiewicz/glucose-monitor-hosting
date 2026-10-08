@@ -7,7 +7,7 @@ import { statusOf } from './shared';
 const NOW = Date.parse('2026-10-08T12:00:00.000Z');
 const client = (o: Partial<AdminCustomerDto> = {}): AdminCustomerDto => ({
   id: 'sub_t1', email: 't1@example.test', subdomain: 't1', plan: 'standard', accountStatus: 'active', suspendedByAdmin: false, billingMode: 'manual_renewal',
-  unrefundedPayments: [], paidWhileAdminSuspended: false, country: 'PL', region: 'eu-central', mrrMinorEur: 1499, instanceState: 'online', ...o,
+  unrefundedPayments: [], paidWhileAdminSuspended: false, country: 'PL', region: 'eu-central', mrrMinorEur: 1499, instanceState: 'online', peopleInAccount: 1, ...o,
 });
 const grant = (until: string | null): AdminGrantDto => ({
   id: 'g1', subscriptionId: 'sub_t1', email: 't1@example.test', name: 't1', plan: 'plus', instanceIds: null, people: 1, reason: 'tester', note: null,

@@ -97,8 +97,20 @@ export const paymentMethodsQuery = z.object({ currency: z.string().regex(/^[A-Z]
 export const plansQuery = z.object({ currency: z.enum(['EUR', 'PLN', 'USD']).optional() });
 export const subdomainParam = z.object({ name: z.string().min(1).max(100) });
 const pageBase = { limit: z.coerce.number().int().min(1).max(200).default(50), offset: z.coerce.number().int().min(0).default(0) };
-/** Lista kont: `status` to dowolny wewnętrzny status subskrypcji (openapi: string) – bez enuma, nieznany daje pustą listę. */
+/** Lista instancji: `status` jest przyjmowany i pomijany (jak dotąd). */
 export const pageQuery = z.object({ ...pageBase, status: z.string().max(40).optional() });
+/**
+ * GET /v1/admin/accounts: `limit` i `offset` liczą KONTA (nie wiersze: osoba to subskrypcja, więc wierszy bywa więcej niż kont), `q` to fragment e-maila albo subdomeny
+ * (znaki % _ \ są szukane dosłownie), `status` to klucz filtra (ACCOUNT_STATUS_KEYS w services/admin.ts) albo wewnętrzny status subskrypcji (openapi: string, bez enuma,
+ * nieznany daje pustą listę), `region` to region danych osoby, `subscriptionId` zawęża do wiersza jednej osoby. Puste `q` i `region` to brak filtra.
+ */
+export const adminAccountsQuery = z.object({
+  ...pageBase,
+  status: z.string().max(40).optional(),
+  q: z.string().trim().max(200).optional(),
+  region: z.string().trim().max(64).optional(),
+  subscriptionId: z.string().uuid().optional(),
+});
 /** Statusy `webhook_events.status` (CHECK w migracji 001) = enum `status` w openapi dla GET /v1/admin/webhooks; nieznany => 422 validation_error. */
 export const WEBHOOK_STATUSES = ['received', 'processed', 'ignored', 'skipped_stale', 'manual_review', 'failed', 'rejected'] as const;
 export const webhookListQuery = z.object({ ...pageBase, status: z.enum(WEBHOOK_STATUSES).optional() });
