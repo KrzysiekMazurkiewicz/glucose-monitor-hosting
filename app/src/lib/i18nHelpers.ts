@@ -29,6 +29,8 @@ export function problemMessage(t: TFunction, p: ProblemDetails, o: { lang?: stri
   }
   if (code === 'aaps_key_limit_reached' && p.limit) return tl(t, 'problem_aaps_key_limit_reached_n', { limit: p.limit });
   if (code === 'refresh_throttled' && p.retryAfterSeconds && p.retryAfterSeconds > 0) return tl(t, 'problem_refresh_throttled_in', { time: formatWait(p.retryAfterSeconds) });
+  // AUD-001: a wrong code from the "confirm your address" e-mail says how many tries are left before only the link works
+  if (code === 'verification_code_invalid' && typeof p.triesLeft === 'number') return tl(t, 'problem_verification_code_invalid_n', { n: p.triesLeft });
   const key = `problem_${code}`;
   const msg = tl(t, key, { defaultValue: '' });
   if (msg) return msg;

@@ -132,6 +132,8 @@ import type {
   RestartResultDto,
   SessionDto,
   SessionInfoDto,
+  VerifyEmailResultDto,
+  PasswordChangeRequest,
   SignupRequest,
   SignupResultDto,
   StatusDto,
@@ -195,13 +197,25 @@ export interface GlucoApi {
    */
   verifyMagicLink(token: string): Promise<SessionInfoDto>;
   /**
-   * POST /v1/auth/verify-email {token} → {session}: the link from the "confirm your address" e-mail after sign-up (AUD-001). Screen: features/auth/VerifyPage
-   * (/auth/verify-email and /#/auth/verify-email?token=). The first confirmation removes the password set before it and ends older sessions; the answer is a new session.
+   * POST /v1/auth/verify-email {token} → {session, passwordReset}: the link from the "confirm your address" e-mail after sign-up (AUD-001). Screen: features/auth/VerifyPage
+   * (/auth/verify-email and /#/auth/verify-email?token=). The first confirmation ends older sessions; the answer is a new session. Opened in the browser of the sign-up
+   * (its session cookie goes along) the password stays; elsewhere the password set before it is removed – `passwordReset: true`, the screen asks for a new one.
    * 401 `token_expired` | `token_used` | `invalid_token`.
    */
-  verifyEmail(token: string): Promise<SessionInfoDto>;
-  /** POST /v1/auth/verify-email/resend (session of the sign-up): a new link; 429 `verification_resend_throttled` (`retryAfterSeconds`) more often than every 60 s or over 5 an hour */
+  verifyEmail(token: string): Promise<VerifyEmailResultDto>;
+  /**
+   * POST /v1/auth/verify-email/code {code} (session of the sign-up) → {session}: the 6-digit code from the same e-mail typed in the wizard – the address is confirmed
+   * and the password stays. 422 `verification_code_invalid` (`triesLeft`), 429 `verification_code_locked` after 5 wrong codes (the link still works).
+   */
+  verifyEmailCode(code: string): Promise<SessionInfoDto>;
+  /** POST /v1/auth/verify-email/resend (session of the sign-up): a new link and code; 429 `verification_resend_throttled` (`retryAfterSeconds`) more often than every 60 s or over 5 an hour */
   resendEmailVerification(): Promise<void>;
+  /**
+   * PUT /v1/me/password {currentPassword?, newPassword} → {session}: set or change the password (confirmed address). Without `currentPassword` only right after a sign-in
+   * with a link or code from the e-mail (15 min). Other sessions end; this device gets a new one. 403 `invalid_current_password` | `reauth_required`,
+   * 409 `email_not_verified`, 422 `validation_error` (10–200 characters), 429 after repeated wrong current passwords.
+   */
+  setPassword(req: PasswordChangeRequest): Promise<SessionInfoDto>;
   /**
    * Called once at app start: GET /v1/auth/csrf (sets the gh_csrf cookie, the token is kept for X-CSRF-Token) and removal of the Bearer token older versions kept in
    * sessionStorage. Never rejects (a failing CSRF fetch is retried lazily before the first mutation).
@@ -549,6 +563,8 @@ export interface MockControl {
   aapsDemo(subscriptionId: string, stage: AapsDemoStage): void;
   /** demo "mailbox": the customer clicked the link from the confirmation e-mail (no real mailbox in the mock) */
   confirmEmail(): void;
+  /** demo "mailbox": the code in the latest confirmation e-mail, null when none is waiting */
+  verificationCode(): string | null;
 }
 
 export type AapsDemoStage = 'empty' | 'overview' | 'queue' | 'building' | 'done' | 'error' | 'limit' | 'gate';

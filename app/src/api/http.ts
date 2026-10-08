@@ -47,6 +47,7 @@ import type {
   RenewResponseDto,
   SessionInfoDto,
   SessionTokenDto,
+  VerifyEmailResultDto,
   StatusDto,
   SubdomainCheckDto,
   RemoveInstanceResultDto,
@@ -360,10 +361,15 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       await post('/auth/magic-link', { email });
     },
     verifyMagicLink: async (t) => afterSignIn((await post<{ session: SessionTokenDto }>('/auth/magic-link/verify', { token: t })).session),
-    verifyEmail: async (t) => afterSignIn((await post<{ session: SessionTokenDto }>('/auth/verify-email', { token: t })).session),
+    verifyEmail: async (t): Promise<VerifyEmailResultDto> => {
+      const r = await post<{ session: SessionTokenDto; passwordReset?: boolean }>('/auth/verify-email', { token: t });
+      return { ...(await afterSignIn(r.session)), ...(r.passwordReset !== undefined ? { passwordReset: r.passwordReset } : {}) };
+    },
+    verifyEmailCode: async (code) => afterSignIn((await post<{ session: SessionTokenDto }>('/auth/verify-email/code', { code })).session),
     resendEmailVerification: async () => {
       await post('/auth/verify-email/resend', {});
     },
+    setPassword: async (req) => afterSignIn((await request<{ session: SessionTokenDto }>('PUT', '/me/password', { body: req })).session),
     logout: async () => {
       try {
         // customer AND admin (a 2FA-less admin session too): bumps accounts.token_version → every token of the account is revoked server-side;

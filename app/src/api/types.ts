@@ -79,6 +79,14 @@ export type ProblemCode =
   | 'email_not_verified'
   /** 429 POST /auth/verify-email/resend more often than every 60 s or over 5 an hour (`retryAfterSeconds`) */
   | 'verification_resend_throttled'
+  /** 422 POST /auth/verify-email/code: a wrong or expired code, or one from an older e-mail (`triesLeft`) */
+  | 'verification_code_invalid'
+  /** 429 POST /auth/verify-email/code after 5 wrong codes: only the link from the e-mail confirms the address now */
+  | 'verification_code_locked'
+  /** 403 PUT /me/password: the current password is wrong */
+  | 'invalid_current_password'
+  /** 403 PUT /me/password without the current password: the session is not a sign-in with an e-mail link from the last 15 minutes */
+  | 'reauth_required'
   | 'idempotency_key_required'
   | 'idempotency_key_reuse'
   | 'idempotency_in_progress'
@@ -466,6 +474,15 @@ export interface SessionTokenDto {
 /** what the HTTP adapter hands to the UI: the transitional Bearer token is dropped on purpose – the front never stores or forwards it */
 export type SessionInfoDto = Omit<SessionTokenDto, 'token'>;
 
+/** POST /v1/auth/verify-email: `passwordReset` = the link was opened outside the browser of the sign-up and the password set before it is gone (AUD-001). Older backends: missing */
+export type VerifyEmailResultDto = SessionInfoDto & { passwordReset?: boolean };
+
+/** PUT /v1/me/password: `currentPassword` may be left out right after a sign-in with a link from the e-mail (15 min) */
+export interface PasswordChangeRequest {
+  currentPassword?: string;
+  newPassword: string;
+}
+
 export interface SignupResultDto {
   accountId: string;
   /** always false: the address is confirmed by the link in the e-mail (POST /v1/auth/verify-email); until then no payment (409 `email_not_verified`). Older backends: missing */
@@ -661,6 +678,8 @@ export interface MeDto {
   email: string;
   /** the account's e-mail address is confirmed (link after sign-up or a sign-in link); false: no payment, no password sign-in, no e-mails with data. Older backends: missing (= confirmed) */
   emailVerified?: boolean;
+  /** the account has a password; false: it signs in with e-mail links (signed up without one, or the address was confirmed in another browser). Older backends: missing */
+  passwordSet?: boolean;
   role: Role;
   locale: string;
   timezone: string;

@@ -461,7 +461,7 @@ export async function listPayments(ctx: Ctx, accountId: string) {
 const emailNotVerified = () => new ProblemError(409, 'email_not_verified', 'Confirm your e-mail address first – open the link we sent');
 
 export async function getMe(ctx: Ctx, accountId: string) {
-  const a = (await ctx.db.query('SELECT id, email, locale, locale_format, locale_source, timezone, role, country, created_at, email_verified_at FROM accounts WHERE id=$1', [accountId])).rows[0];
+  const a = (await ctx.db.query('SELECT id, email, locale, locale_format, locale_source, timezone, role, country, created_at, email_verified_at, password_hash IS NOT NULL AS password_set FROM accounts WHERE id=$1', [accountId])).rows[0];
   const sub = await getSubscriptionView(ctx, accountId);
   const inst = await getInstanceView(ctx, accountId);
   const instances = await listInstances(ctx, accountId);
@@ -473,7 +473,7 @@ export async function getMe(ctx: Ctx, accountId: string) {
   const cap = await capacitySnapshot(ctx);
   const instancesLimit = Math.max(used, Math.min(ctx.config.maxInstancesPerAccount, used + cap.free));
   return {
-    id: a.id, email: a.email, emailVerified: a.email_verified_at !== null, role: a.role as 'customer' | 'admin', locale: a.locale, localePrefs: accountPrefsOf(a), timezone: a.timezone, country: (a.country as string | null) ?? null, createdAt: a.created_at, status: sub?.status ?? null,
+    id: a.id, email: a.email, emailVerified: a.email_verified_at !== null, passwordSet: a.password_set === true, role: a.role as 'customer' | 'admin', locale: a.locale, localePrefs: accountPrefsOf(a), timezone: a.timezone, country: (a.country as string | null) ?? null, createdAt: a.created_at, status: sub?.status ?? null,
     suspendedAt: suspended ? ((sub!.suspendedAt as Date | null) ?? null) : null, dataDeletionAt: suspended ? ((sub!.dataRetainedUntil as Date | null) ?? null) : null,
     subscription: sub, instance: inst,
     instancesUsed: used, instancesLimit,

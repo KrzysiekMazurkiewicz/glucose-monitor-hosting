@@ -24,12 +24,23 @@ type Builder = (p: Record<string, unknown>, loc: 'pl' | 'en', brand: string) => 
 const t = (loc: 'pl' | 'en', pl: string, en: string) => (loc === 'pl' ? pl : en);
 
 const TEMPLATES: Record<string, Builder> = {
-  // AUD-001: tylko link (bez danych osoby i glikemii); konto bez potwierdzenia nie płaci i nie dostaje alarmów
-  email_verification: (p, l, brand) => ({
-    subject: t(l, `Potwierdź adres e-mail w ${brand}`, `Confirm your e-mail address for ${brand}`),
-    lines: [t(l, `Kliknij, aby potwierdzić adres i dokończyć zamówienie. Link jest ważny ${str(p.expiresInHours) || '48'} h i działa jednorazowo.`, `Click to confirm your address and finish your order. The link is valid for ${str(p.expiresInHours) || '48'} hours and works once.`),
-      t(l, `Jeśli nie zakładasz konta w ${brand}, zignoruj tę wiadomość – bez potwierdzenia nic się nie stanie.`, `If you are not creating a ${brand} account, ignore this message – nothing happens without the confirmation.`)],
-    link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Potwierdź adres', 'Confirm address') } : undefined,
+  // AUD-001: tylko link i kod (bez danych osoby i glikemii); konto bez potwierdzenia nie płaci i nie dostaje alarmów
+  email_verification: (p, l, brand) => {
+    const code = /^\d{6}$/.test(str(p.code)) ? str(p.code) : '';
+    return {
+      subject: t(l, `Potwierdź adres e-mail w ${brand}`, `Confirm your e-mail address for ${brand}`),
+      lines: [t(l, `Kliknij, aby potwierdzić adres i dokończyć zamówienie. Link jest ważny ${str(p.expiresInHours) || '48'} h i działa jednorazowo.`, `Click to confirm your address and finish your order. The link is valid for ${str(p.expiresInHours) || '48'} hours and works once.`),
+        ...(code ? [t(l, `Zamówienie masz otwarte na innym urządzeniu? Wpisz tam kod ${code} (ważny ${str(p.codeExpiresInMinutes) || '15'} min).`, `Is your order open on another device? Enter the code ${code} there (valid for ${str(p.codeExpiresInMinutes) || '15'} minutes).`)] : []),
+        t(l, `Jeśli nie zakładasz konta w ${brand}, zignoruj tę wiadomość – bez potwierdzenia nic się nie stanie.`, `If you are not creating a ${brand} account, ignore this message – nothing happens without the confirmation.`)],
+      link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Potwierdź adres', 'Confirm address') } : undefined,
+    };
+  },
+  // AUD-001 / OWASP ASVS 5.0 6.3.7: powiadomienie o ustawieniu albo zmianie hasła (bez danych; link tylko do ekranu logowania)
+  password_changed: (p, l, brand) => ({
+    subject: t(l, `Hasło do konta ${brand} zostało zmienione`, `Your ${brand} password was changed`),
+    lines: [t(l, `Właśnie ustawiono nowe hasło do Twojego konta ${brand}. Inne zalogowane urządzenia zostały wylogowane.`, `A new password was just set for your ${brand} account. Other signed-in devices were signed out.`),
+      t(l, 'Jeśli to nie Ty, zaloguj się linkiem z maila (bez hasła) i od razu ustaw nowe hasło.', 'If this was not you, sign in with an e-mail link (no password needed) and set a new password right away.')],
+    link: safeUrl(p.loginUrl) ? { url: safeUrl(p.loginUrl), label: t(l, 'Zaloguj się', 'Sign in') } : undefined,
   }),
   magic_link: (p, l, brand) => ({
     subject: t(l, `Twój link do logowania w ${brand}`, `Your ${brand} sign-in link`),

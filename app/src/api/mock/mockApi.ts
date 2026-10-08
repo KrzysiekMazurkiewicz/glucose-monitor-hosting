@@ -62,6 +62,8 @@ import type {
   RestartResultDto,
   SessionDto,
   SessionInfoDto,
+  VerifyEmailResultDto,
+  PasswordChangeRequest,
   SignupRequest,
   SignupResultDto,
   StatusDto,
@@ -213,6 +215,11 @@ function invalid(errors: FieldProblem[]): never {
 }
 
 export const isAdminEmail = (email: string): boolean => email.startsWith('owner@') || email.startsWith('admin@') || email === ADMIN_EMAIL;
+
+/** the 6-digit code of a mock "confirm your address" e-mail */
+function mockCode(): string {
+  return String(Math.floor(Math.random() * 1_000_000)).padStart(6, '0');
+}
 
 /** 409 `email_not_verified`: no payment before the link from the confirmation e-mail is clicked (AUD-001) */
 function emailNotVerified(): never {
@@ -686,7 +693,11 @@ export class MockApi implements GlucoApi {
     this.db.counters.signups += 1;
     // like the backend: the address is not confirmed yet – a confirmation e-mail goes out (the demo mailbox is MockControl.confirmEmail)
     const now = Date.now();
-    this.db.account = { id: nextId(this.db, 'acc'), email, locale: req.locale, timezone: req.timezone, country: country ?? null, createdAt: new Date(now).toISOString(), emailVerified: false, verifyMailAt: now, verifyMails: [now] };
+    // a pending (unconfirmed) registration of the same address is taken over like on the backend: new password, new e-mail, same answer as a new account
+    this.db.account = {
+      id: nextId(this.db, 'acc'), email, locale: req.locale, timezone: req.timezone, country: country ?? null, createdAt: new Date(now).toISOString(),
+      emailVerified: false, verifyMailAt: now, verifyMails: [now], verifyCode: mockCode(), codeFailures: 0, passwordSet: req.password !== undefined,
+    };
     this.db.subscription = null;
     this.db.instance = null;
     this.db.invoices = [];
@@ -711,6 +722,7 @@ export class MockApi implements GlucoApi {
     if (!this.db.account || this.db.account.email !== email) seedCustomer(this.db, { email });
     // backend: the right password of an account whose address is not confirmed yet gives no session
     if (this.db.account?.emailVerified === false) fail('email_not_verified', 403, 'Confirm your e-mail address first – use the link we sent, or sign in with an e-mail link');
+    if (this.db.account) delete this.db.account.emailAuthAt;
     this.db.session = { email, role: 'customer' };
     this.persist(this.db);
     return this.token();
@@ -761,15 +773,22 @@ export class MockApi implements GlucoApi {
     if (token === 'used' || used.includes(fp)) fail('token_used', 401, 'Link was already used');
     used.push(fp);
     if (!this.db.account) seedCustomer(this.db);
-    // the link came to the account's address: it confirms the address too (backend: and removes a password set before)
-    if (this.db.account) this.db.account.emailVerified = true;
+    // the link came to the account's address: it confirms the address too (backend: and removes a password set before, like a link from another browser)
+    if (this.db.account) {
+      if (this.db.account.emailVerified === false) this.db.account.passwordSet = false;
+      this.db.account.emailVerified = true;
+      this.db.account.emailAuthAt = Date.now();
+    }
     this.db.session = { email: this.db.account?.email ?? DEMO_EMAIL, role: 'customer' };
     this.persist(this.db);
     return this.token();
   }
 
-  /** Mock rules for the token like the sign-in link (`expired`, `used`, `invalid`, one-time); it confirms the address of the current account. */
-  async verifyEmail(token: string): Promise<SessionInfoDto> {
+  /**
+   * Mock rules for the token like the sign-in link (`expired`, `used`, `invalid`, one-time); it confirms the address of the current account.
+   * "The browser of the sign-up" = the mock session is this account's: the password stays; without it the password is removed (`passwordReset`).
+   */
+  async verifyEmail(token: string): Promise<VerifyEmailResultDto> {
     await this.gate();
     const invalidToken = () => fail('invalid_token', 401, 'Link is invalid');
     if (token === '') invalid([{ field: 'token', code: 'too_small', message: 'Too small: expected string to have >=1 characters' }]);
@@ -779,8 +798,58 @@ export class MockApi implements GlucoApi {
     const used = this.db.usedLinks ?? (this.db.usedLinks = []);
     if (token === 'used' || used.includes(fp)) fail('token_used', 401, 'This link has already been used');
     used.push(fp);
-    this.db.account!.emailVerified = true;
-    this.db.session = { email: this.db.account!.email, role: 'customer' };
+    const a = this.db.account!;
+    const sameBrowser = this.db.session?.role === 'customer' && this.db.session.email === a.email;
+    const passwordReset = a.emailVerified === false && !sameBrowser && a.passwordSet !== false;
+    if (a.emailVerified === false && !sameBrowser) a.passwordSet = false;
+    a.emailVerified = true;
+    a.emailAuthAt = Date.now();
+    this.db.session = { email: a.email, role: 'customer' };
+    this.persist(this.db);
+    return { ...this.token(), passwordReset };
+  }
+
+  /** POST /v1/auth/verify-email/code: the code of the latest e-mail (MockControl.verificationCode) confirms the address, the password stays; 5 wrong codes lock it */
+  async verifyEmailCode(code: string): Promise<SessionInfoDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const a = this.db.account;
+    if (!a || a.emailVerified !== false) return this.token();
+    const failures = a.codeFailures ?? 0;
+    if (failures >= 5) fail('verification_code_locked', 429, 'Too many wrong codes – open the link from the e-mail instead');
+    const typed = code.replace(/[\s-]/g, '');
+    if (!/^\d{6}$/.test(typed) || typed !== a.verifyCode) {
+      if (/^\d{6}$/.test(typed) && a.verifyCode) a.codeFailures = failures + 1;
+      this.persist(this.db);
+      fail('verification_code_invalid', 422, 'This code is not valid – check the latest e-mail or send a new one', { triesLeft: 5 - (a.codeFailures ?? 0) });
+    }
+    a.emailVerified = true;
+    a.emailAuthAt = Date.now();
+    delete a.verifyCode;
+    this.persist(this.db);
+    return this.token();
+  }
+
+  /**
+   * PUT /v1/me/password. Mock rules: the current password `wrong` is refused (any other is "right"); without it only within 15 min of a link or code
+   * from the e-mail (`emailAuthAt`); 10–200 characters. Other devices are signed out on the backend; the mock has one session, it stays.
+   */
+  async setPassword(req: PasswordChangeRequest): Promise<SessionInfoDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const a = this.db.account;
+    if (!a) fail('invalid_token', 401, 'Session is no longer valid');
+    if (a.emailVerified === false) emailNotVerified();
+    if (typeof req.newPassword !== 'string' || req.newPassword.length < 10 || req.newPassword.length > 200) invalid([{ field: 'newPassword', code: 'too_small' }]);
+    if (req.currentPassword !== undefined) {
+      if (a.passwordSet === false || req.currentPassword === 'wrong') fail('invalid_current_password', 403, 'The current password is not correct');
+    } else if (!a.emailAuthAt || Date.now() - a.emailAuthAt > 15 * 60_000) {
+      fail('reauth_required', 403, 'Enter the current password, or sign in with an e-mail link and set the new one within 15 minutes');
+    }
+    a.passwordSet = true;
+    delete a.emailAuthAt;
     this.persist(this.db);
     return this.token();
   }
@@ -800,6 +869,7 @@ export class MockApi implements GlucoApi {
     }
     a.verifyMailAt = now;
     a.verifyMails = [...lastHour, now];
+    a.verifyCode = mockCode();
     this.persist(this.db);
   }
 
@@ -807,6 +877,12 @@ export class MockApi implements GlucoApi {
   confirmEmail(): void {
     if (this.db.account) this.db.account.emailVerified = true;
     this.persist(this.db);
+  }
+
+  /** demo mailbox (MockControl): the code in the latest confirmation e-mail */
+  verificationCode(): string | null {
+    const a = this.db.account;
+    return a?.emailVerified === false ? (a.verifyCode ?? null) : null;
   }
 
   /** POST /v1/auth/logout – customer AND admin (also a session without 2FA); bumps token_version, so the session is gone everywhere */
@@ -871,7 +947,7 @@ export class MockApi implements GlucoApi {
     const s = this.requireAnySession();
     if (s.role === 'admin') {
       // openapi Me: an admin (2FA session) has role=admin, subscription = instance = null
-      return { id: 'acc_admin', email: s.email, emailVerified: true, role: 'admin', locale: 'en', timezone: 'UTC', country: null, createdAt: addDaysIso(-400), status: null, subscription: null, instance: null, instances: [], suspendedAt: null, dataDeletionAt: null };
+      return { id: 'acc_admin', email: s.email, emailVerified: true, passwordSet: true, role: 'admin', locale: 'en', timezone: 'UTC', country: null, createdAt: addDaysIso(-400), status: null, subscription: null, instance: null, instances: [], suspendedAt: null, dataDeletionAt: null };
     }
     this.settleDue();
     const a = this.db.account;
@@ -885,6 +961,7 @@ export class MockApi implements GlucoApi {
       country: a?.country ?? null,
       createdAt: a?.createdAt ?? new Date().toISOString(),
       emailVerified: a?.emailVerified !== false,
+      passwordSet: a?.passwordSet !== false,
       status: sub?.status ?? null,
       // `access` like the backend: derived from the current grant / plan / status at read time, never stored
       subscription: sub ? withAccess(sub) : sub,

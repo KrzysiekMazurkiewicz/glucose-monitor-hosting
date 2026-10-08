@@ -192,6 +192,8 @@ describe('RFC 7807 errors', () => {
     const good = { email: 'dup@example.test', password: 'correct horse battery', consents: { terms: true, privacy: true, healthData: true } };
     expect((await h.api('POST', '/v1/signup', { body: { ...good, consents: { terms: true, privacy: true } } })).status).toBe(422);
     expect((await h.api('POST', '/v1/signup', { body: good })).status).toBe(201);
+    // 409 dla adresu POTWIERDZONEGO; niepotwierdzony przejmuje nowa rejestracja (AUD-001, email-verification-password.test.ts)
+    await h.confirmEmail('dup@example.test');
     const dup = await h.api('POST', '/v1/signup', { body: { ...good, email: 'DUP@example.test' } });
     expect(dup.status).toBe(409);
     expect(dup.json.code).toBe('email_in_use');

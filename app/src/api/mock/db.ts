@@ -111,6 +111,13 @@ export interface MockAccount {
   verifyMailAt?: number;
   /** confirmation e-mails sent within the last hour (ms) – the 5 per hour limit */
   verifyMails?: number[];
+  /** the 6-digit code in the latest confirmation e-mail (the demo "mailbox" shows it); wrong codes typed so far (5 = only the link works) */
+  verifyCode?: string;
+  codeFailures?: number;
+  /** false = no password (signed up with links only, or confirmed in another browser); undefined = has one (seeded customers, older saved databases) */
+  passwordSet?: boolean;
+  /** when the current session came from a link or code from the e-mail (ms): for 15 min the password can be changed without the current one */
+  emailAuthAt?: number;
 }
 
 export interface ProvisioningRec {
