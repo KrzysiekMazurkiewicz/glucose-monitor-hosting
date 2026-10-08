@@ -33,6 +33,8 @@ ZGODNOSC_MIGRACJI='
 055_sms_limit_notices.sql zgodna nowa tabela; w czasie cofnięcia brak powiadomienia o wyczerpanym limicie SMS
 056_alert_channel_verification.sql niezgodna stary kod wysyła alarmy na niepotwierdzone kanały e-mail i SMS (AUD-006)
 057_email_verification_code.sql zgodna kolumny NULL albo z domyślną
+058_provider_cancellations.sql niezgodna stary kod nie wykonuje kolejki provider_cancellations: otwarte zlecenia czekają (w czasie cofnięcia klient po RODO, purge albo nieudanym zakładaniu może zostać obciążony, a purge po RODO nie czeka na anulowanie), a subskrypcji wstrzymanej przez nowy kod nie wznawia po udanym ponowieniu zakładania
+068_share_pin_escalation.sql zgodna stary kod nie czyta nowych kolumn; linki z 6-cyfrowym PIN-em zapisane przez nowy kod są dla niego nieotwieralne (przyjmuje tylko 4 cyfry, więc każda próba to zły PIN, link jest zamknięty a nie otwarty), zablokowany link wraca do zwykłych 5 prób na 15 min, a oczekujący w kolejce mail share_pin_blocked wyjdzie jako wiadomość bez treści (sam temat z nazwą marki); właściciel odwołuje taki link i tworzy nowy
 '
 
 # Kroki ręczne przed cofnięciem: ten sam warunek w SELECT (zapisz id) i w UPDATE; po powrocie na nowy kod włączasz dokładnie zapisane id.
@@ -73,6 +75,16 @@ kroki() {
       say "    UPDATE alert_channels c SET enabled = false WHERE $W056;"
       say "  Po powrocie na nowy kod:"
       say "    UPDATE alert_channels SET enabled = true WHERE id IN (<zapisane id>);"
+      ;;
+    058_provider_cancellations.sql)
+      say "  Stary kod nie wykonuje kolejki provider_cancellations (anulowanie, wstrzymanie i wznowienie pobierania u Stripe, PR-14). Otwarte zlecenia"
+      say "  czekają, więc w czasie cofnięcia klient po RODO, purge albo nieudanym zakładaniu może zostać obciążony, a purge po RODO nie czeka na anulowanie."
+      say "  Pobierania wstrzymanego przez nowy kod stary kod nie wznawia. Zwykle otwartych zleceń jest zero (kolejka kończy je w ciągu minut)."
+      say "  Przed cofnięciem: każde wypisane zlecenie wykonaj w Dashboardzie Stripe (cancel = anuluj od razu, pause = Pause payment collection z Void"
+      say "  invoices, resume = Resume payment collection). UPDATE jest opcjonalny: bez niego nowy kod po powrocie wykona te zlecenia sam."
+      say "    SELECT id, subscription_id, provider_sub_id, action, reason, attempts, last_error FROM provider_cancellations WHERE status <> 'done' ORDER BY id;"
+      say "    UPDATE provider_cancellations SET status = 'done', done_at = now(), last_error = 'recznie w Stripe przed cofnieciem' WHERE status <> 'done';"
+      say "  Po powrocie na nowy kod: cztery INSERT-y i zapytanie kontrolne z README.md › Cofnięcie (058)."
       ;;
     *)
       if [ -z "$(klasa "$1")" ]; then

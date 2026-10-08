@@ -171,6 +171,17 @@ describe('09-rollback.sh: tabela zgodności migracji i dokumentacja', () => {
     for (const q of sql) expect(flat, q).toContain(q);
   });
 
+  it('058 (PR-14, kolejka anulowań): STOP z krokami przed cofnięciem; te same zapytania są w README', () => {
+    const r = runRollback({ db: migrationsUpTo('058'), api: migrationsUpTo('057') });
+    stopped(r);
+    expect(r.out).toContain('--- 058_provider_cancellations.sql');
+    const sql = r.out.split('\n').filter((l) => /^ {4}(SELECT|UPDATE) /.test(l)).map((l) => l.trim());
+    expect(sql).toHaveLength(2);
+    const flat = readme.replace(/\s+/g, ' ');
+    for (const q of sql) expect(flat, q).toContain(q);
+    rolledBack(runRollback({ db: migrationsUpTo('058'), api: migrationsUpTo('057'), env: { ROLLBACK_UNSAFE_ACK: '058' } }));
+  });
+
   it('DEPLOY.md (P15, cofnięcie obrazów) odsyła do STOP w 09 i nie powtarza starego warunku samego chat_id', () => {
     expect(deployMd).toContain('deploy/release/09-rollback.sh');
     expect(deployMd).toContain('ROLLBACK_UNSAFE_ACK=043');

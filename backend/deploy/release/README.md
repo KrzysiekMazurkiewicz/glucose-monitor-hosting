@@ -218,6 +218,49 @@ UPDATE alert_channels c SET enabled = false WHERE c.enabled AND c.kind IN ('sms'
 UPDATE alert_channels SET enabled = true WHERE id IN (<zapisane id>);
 ```
 
+058, przed cofnięciem: otwarte zlecenia kolejki anulowań (PR-14). Każde wypisane zlecenie wykonaj w Dashboardzie Stripe: `cancel` – anuluj subskrypcję od razu, `pause` – „Pause payment collection” z opcją „Void invoices”, `resume` – „Resume payment collection”. UPDATE jest opcjonalny: bez niego nowy kod po powrocie wykona te zlecenia sam, bo wywołania są idempotentne. Zwykle otwartych zleceń jest zero.
+
+```
+SELECT id, subscription_id, provider_sub_id, action, reason, attempts, last_error FROM provider_cancellations
+  WHERE status <> 'done' ORDER BY id;
+UPDATE provider_cancellations SET status = 'done', done_at = now(), last_error = 'recznie w Stripe przed
+  cofnieciem' WHERE status <> 'done';
+```
+
+058, po powrocie na nowy kod: zlecenia za to, co w czasie cofnięcia zrobił stary kod. Wykona je pętla maintenance w ciągu minuty, a ponowne uruchomienie niczego nie dubluje (zapytania sprawdza `test/integration/migration-058.test.ts` › „kroki ręczne cofnięcia za 058”). Kolejno: wznowienie pobierania subskrypcji wstrzymanej, którą stary kod przywrócił; wstrzymanie po nieudanym zakładaniu; anulowanie po purge i wygaśnięciu zamówienia; anulowanie zastąpionych subskrypcji.
+
+```
+INSERT INTO provider_cancellations (subscription_id, provider_sub_id, action, reason, next_attempt_at,
+  created_at) SELECT s.id, s.provider_sub_id, 'resume', 'after_rollback', now(), now() FROM subscriptions s
+  WHERE s.status IN ('active', 'past_due') AND s.provider_sub_id IS NOT NULL AND (SELECT c.action FROM
+  provider_cancellations c WHERE c.provider_sub_id = s.provider_sub_id ORDER BY (c.action = 'cancel') DESC,
+  c.id DESC LIMIT 1) = 'pause';
+INSERT INTO provider_cancellations (subscription_id, provider_sub_id, action, reason, next_attempt_at,
+  created_at) SELECT s.id, s.provider_sub_id, 'pause', 'after_rollback', now(), now() FROM subscriptions s
+  WHERE s.status = 'failed' AND s.provider_sub_id IS NOT NULL AND COALESCE((SELECT c.action FROM
+  provider_cancellations c WHERE c.provider_sub_id = s.provider_sub_id ORDER BY (c.action = 'cancel') DESC,
+  c.id DESC LIMIT 1), 'resume') = 'resume';
+INSERT INTO provider_cancellations (subscription_id, provider_sub_id, action, reason, next_attempt_at,
+  created_at) SELECT DISTINCT s.id, p.id, 'cancel', 'after_rollback', now(), now() FROM subscriptions s CROSS
+  JOIN LATERAL (VALUES (s.provider_sub_id), (s.pending_provider_sub_id), (s.previous_provider_sub_id)) AS
+  p(id) WHERE s.status = 'deleted' AND p.id IS NOT NULL ON CONFLICT (provider_sub_id) WHERE action = 'cancel'
+  DO NOTHING;
+INSERT INTO provider_cancellations (subscription_id, provider_sub_id, action, reason, next_attempt_at,
+  created_at) SELECT DISTINCT a.entity_id::uuid, a.meta->>'old', 'cancel', 'after_rollback', now(), now() FROM
+  audit_log a WHERE a.action = 'subscription.provider_replaced' AND a.entity_type = 'subscription' AND
+  a.meta->>'old' IS NOT NULL ON CONFLICT (provider_sub_id) WHERE action = 'cancel' DO NOTHING;
+```
+
+Kontrola zaraz po INSERT-ach (ma zwrócić 0 wierszy), a po kilku minutach `SELECT count(*) FROM provider_cancellations WHERE status <> 'done';` ma dać 0. Pozostałe wiersze `failed` sprawdzasz w Stripe.
+
+```
+SELECT s.id, s.status, s.provider_sub_id, l.action AS last_action FROM subscriptions s LEFT JOIN LATERAL
+  (SELECT c.action FROM provider_cancellations c WHERE c.provider_sub_id = s.provider_sub_id ORDER BY
+  (c.action = 'cancel') DESC, c.id DESC LIMIT 1) l ON true WHERE s.provider_sub_id IS NOT NULL AND ((s.status
+  IN ('active', 'past_due') AND l.action = 'pause') OR (s.status = 'failed' AND COALESCE(l.action, 'resume') =
+  'resume') OR (s.status = 'deleted' AND COALESCE(l.action, 'none') <> 'cancel'));
+```
+
 Front cofasz kopią z kroku 7 (zastąp `ZNACZNIK` znacznikiem z nazwy kopii):
 
 ```
@@ -267,6 +310,8 @@ Nową migrację dopisz tu i do `ZGODNOSC_MIGRACJI` w `09-rollback.sh` w tym samy
 - `055_sms_limit_notices.sql` – zgodna: nowa tabela; w czasie cofnięcia nie wychodzi powiadomienie o wyczerpanym limicie SMS.
 - `056_alert_channel_verification.sql` – niezgodna: kod sprzed 056 wysyła alarm (imię osoby, wartość cukru) na każdy włączony kanał e-mail i SMS, także niepotwierdzony, a nowy kod czeka na potwierdzenie adresu (AUD-006). Kanał dodany po wdrożeniu 056 z literówką w adresie dostałby dane rodziny. Kroki: wyżej.
 - `057_email_verification_code.sql` – zgodna: kolumny NULL albo z domyślną; kod sprzed 048 tej tabeli nie używa.
+- `058_provider_cancellations.sql` – niezgodna: kod sprzed PR-14 nie wykonuje kolejki `provider_cancellations`. Otwarte zlecenia (anulowanie przy RODO i purge, wstrzymanie pobierania po nieudanym zakładaniu, wznowienie) czekają, więc w czasie cofnięcia klient może zostać obciążony, a purge po RODO nie czeka na anulowanie. Pobierania wstrzymanego przez nowy kod stary kod nie wznawia, także po udanym ponowieniu zakładania. Zwykle otwartych zleceń jest zero. Kroki: wyżej.
+- `068_share_pin_escalation.sql` – zgodna: kod sprzed PR-24 nie czyta nowych kolumn `share_links` (`pin_len`, `pin_fail_since`, `pin_locks`, `pin_blocked_at`). Linki z 6-cyfrowym PIN-em są dla niego nieotwieralne (zamknięte, nie otwarte), zablokowany link wraca do zwykłych 5 prób na 15 min, a mail `share_pin_blocked` czekający w kolejce wyjdzie bez treści. Właściciel odwołuje taki link i tworzy nowy; po powrocie nic nie trzeba poprawiać.
 
 ## Wdrożenie 8.10.2026 (naprawione)
 
