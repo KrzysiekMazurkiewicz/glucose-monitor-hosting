@@ -75,6 +75,9 @@ function kindsFor(ctx: Ctx, r: { rule: string; telegram: boolean; email: boolean
 const MIN = 60_000;
 const DAY = 86_400_000;
 const FRESH_MS = 15 * MIN;
+/** odczyt z datą dalej w przyszłości (zły zegar telefonu, błąd strefy w nightscout-connect) nie liczy się do alarmów; dryf zegara do 5 min tak (AUD-002) */
+export const FUTURE_TOLERANCE_MS = 5 * MIN;
+const FUTURE_WARN_EVERY_MS = 60 * MIN;
 export const HIGH_FOR_MS = 30 * MIN;
 const LINK_TTL_MS = 60 * MIN;
 const TEST_GAP_MS = 60_000;
@@ -92,11 +95,17 @@ export interface EvalInput {
   lastReadingAt?: number | null;
 }
 
+/** odczyty, które liczą się do alarmów: bez dat dalej niż FUTURE_TOLERANCE_MS w przyszłości (migawka trzyma je bez zmian) */
+export const pastReadings = (readings: Reading[], now: number): Reading[] => readings.filter(([t]) => t <= now + FUTURE_TOLERANCE_MS);
+
 /**
  * Stan reguły teraz: `on` (warunek spełniony), `off` (minął – epizod się kończy) albo `hold` (strefa histerezy lub
  * brak świeżych danych – bez zmian). Dzięki histerezie wartość krążąca wokół progu nie wysyła serii alarmów.
+ * Odczyty z przyszłości są pomijane we wszystkich regułach: inaczej jeden taki odczyt byłby „ostatnim” i wyłączał niski, bardzo niski
+ * i „brak danych” (wiek ujemny), a wysoki i szybki spadek liczyłyby się na nim.
  */
-export function evaluateRule(rule: AlertRule, threshold: number, x: EvalInput, now: number): Verdict {
+export function evaluateRule(rule: AlertRule, threshold: number, input: EvalInput, now: number): Verdict {
+  const x: EvalInput = { ...input, readings: pastReadings(input.readings, now) };
   const last = x.readings.at(-1);
   const fresh = !!last && now - last[0] <= FRESH_MS;
   switch (rule) {
@@ -722,6 +731,15 @@ async function dutyFor(ctx: Ctx, accountId: string, route: Awaited<ReturnType<ty
   return (await targetsOf(ctx.db, accountId, route.recipientId, kindsFor(ctx, { ...rule, email: false }))).length ? route.recipientId : null;
 }
 
+/** kiedy ostatnio zalogowano odczyty z przyszłości danej instancji (log najwyżej raz na FUTURE_WARN_EVERY_MS) */
+const futureWarnedAt = new Map<string, number>();
+function warnFutureReadings(ctx: Ctx, instanceId: string, count: number, nowMs: number): void {
+  const last = futureWarnedAt.get(instanceId);
+  if (last !== undefined && Math.abs(nowMs - last) < FUTURE_WARN_EVERY_MS) return;
+  futureWarnedAt.set(instanceId, nowMs);
+  ctx.log.warn({ instance_id: instanceId, future_readings: count }, 'alerts: readings dated in the future ignored');
+}
+
 /**
  * Scheduler: reguły każdej działającej instancji → epizody → wiersze `queued` w alert_log. `errors` = instancje (i kroki), których ocena się
  * nie udała w tym ticku – pozostałe są ocenione mimo to (AUD-014).
@@ -759,9 +777,13 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number; errors
       const states = (await ctx.db.query('SELECT * FROM alert_state WHERE instance_id=$1', [r.instance_id])).rows as StateRow[];
       const lc = localClock(tzOf(r.settings, r.account_tz))(nowMs);
       const quietNow = inQuiet(quiet, lc.hour * 60 + lc.minute);
-      const readings = r.data?.readings ?? [];
-      // pusta migawka (np. doba bez odczytów): ostatni odczyt z archiwum, żeby „brak danych” trwał dalej (zapytanie tylko w tym przypadku, po kluczu głównym)
-      const lastReadingAt = readings.length ? null : (((await ctx.db.query('SELECT max(at) AS at FROM glucose_readings WHERE instance_id=$1', [r.instance_id])).rows[0]?.at as Date | null | undefined)?.getTime() ?? null);
+      const snapshot = r.data?.readings ?? [];
+      // odczyty z przyszłości nie liczą się do alarmów (zostają w migawce); ślad w logu bez wartości, najwyżej raz na godzinę na instancję
+      const readings = pastReadings(snapshot, nowMs);
+      if (readings.length < snapshot.length) warnFutureReadings(ctx, r.instance_id, snapshot.length - readings.length, nowMs);
+      // pusta migawka (np. doba bez odczytów): ostatni odczyt z archiwum, żeby „brak danych” trwał dalej (zapytanie tylko w tym przypadku, po kluczu głównym);
+      // z archiwum też bez odczytów z przyszłości (archiveReadings zapisuje je jak każdy inny)
+      const lastReadingAt = readings.length ? null : (((await ctx.db.query('SELECT max(at) AS at FROM glucose_readings WHERE instance_id=$1 AND at <= $2', [r.instance_id, new Date(nowMs + FUTURE_TOLERANCE_MS)])).rows[0]?.at as Date | null | undefined)?.getTime() ?? null);
       const input: EvalInput = { readings, loop: r.data?.loop ?? null, device: r.data?.device ?? null, sensorLifeDays: r.sensor_life ?? 10, lastReadingAt };
       for (const rule of rules) {
         at = rule.rule;

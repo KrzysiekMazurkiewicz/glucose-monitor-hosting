@@ -45,6 +45,30 @@ describe('evaluateRule', () => {
     expect(evaluateRule('phone_battery', 20, input({ device }), NOW)).toEqual({ state: 'on', value: 15 });
     expect(evaluateRule('phone_battery', 20, input({ device: { ...device, uploaderBattery: 22 } }), NOW)).toEqual({ state: 'hold' });
   });
+
+  it('odczyt z przyszłości (zły zegar telefonu, błąd strefy) nie wyłącza niskiego, bardzo niskiego ani „brak danych” (AUD-002)', () => {
+    const future = (v: number, inMin: number): Reading => [NOW + inMin * MIN, v, 'Flat'];
+    // niski 60 sprzed 3 min + odczyt 140 „za 2 h” → low on z prawdziwą wartością
+    expect(evaluateRule('low', 70, input({ readings: [...series([72, 66, 60], 3), future(140, 120)] }), NOW)).toEqual({ state: 'on', value: 60 });
+    // bardzo niski 50 + odczyt z przyszłości → urgent_low on
+    expect(evaluateRule('urgent_low', 54, input({ readings: [...series([60, 55, 50]), future(140, 120)] }), NOW)).toEqual({ state: 'on', value: 50 });
+    // ostatni prawdziwy odczyt 25 min temu + odczyt za 2 h → no_data on, wiek 25
+    expect(evaluateRule('no_data', 20, input({ readings: [...series([120], 25), future(140, 120)] }), NOW)).toEqual({ state: 'on', value: 25 });
+    // same odczyty z przyszłości w migawce: „brak danych” liczony z archiwum jak przy pustej migawce
+    expect(evaluateRule('no_data', 20, input({ readings: [future(140, 120)], lastReadingAt: NOW - 40 * MIN }), NOW)).toEqual({ state: 'on', value: 40 });
+    // wysoki i szybki spadek liczą się na tej samej liście (przyszły odczyt nie kończy epizodu i nie psuje okna)
+    expect(evaluateRule('high', 250, input({ readings: [...series([260, 270, 280, 290, 300, 310, 300]), future(120, 120)] }), NOW)).toEqual({ state: 'on', value: 300 });
+    expect(evaluateRule('fast_drop', 30, input({ readings: [...series([160, 140, 120, 100]), future(180, 120)] }), NOW)).toEqual({ state: 'on', value: -20 });
+  });
+
+  it('odczyt kilka minut „w przyszłości” (dryf zegara do 5 min) dalej liczy się jako świeży', () => {
+    const drift: Reading = [NOW + 4 * MIN, 50, 'Flat'];
+    expect(evaluateRule('urgent_low', 54, input({ readings: [...series([70, 60]), drift] }), NOW)).toEqual({ state: 'on', value: 50 });
+    expect(evaluateRule('no_data', 20, input({ readings: [...series([120], 30), drift] }), NOW)).toEqual({ state: 'off' });
+    // granica: dokładnie +5 min jeszcze tak, później już nie
+    expect(evaluateRule('low', 70, input({ readings: [...series([60]), [NOW + 5 * MIN, 140, 'Flat']] }), NOW)).toEqual({ state: 'off' });
+    expect(evaluateRule('low', 70, input({ readings: [...series([60]), [NOW + 5 * MIN + 1, 140, 'Flat']] }), NOW)).toEqual({ state: 'on', value: 60 });
+  });
 });
 
 describe('inQuiet', () => {
