@@ -71,7 +71,8 @@ export function MealsPage() {
   const data = useAsync<MealCardsDto | null>((signal) => (me.data ? api.listMealCards({ subscriptionId: sub, days }, { signal }) : Promise.resolve(null)), [api, sub, days, !!me.data]);
   const [chosen, setChosen] = useState<{ sub: string | undefined; keys: string[] } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
-  const d = data.data;
+  // cards kept from the previous person while the new one loads are not this person's cards (AUD-168); without a picked person the server chooses
+  const d = data.data && (!sub || data.data.subscriptionId === sub) ? data.data : null;
   const cards = d?.cards ?? [];
   // default comparison: the two meals eaten most often (with responses)
   const withData = cards.filter((c) => c.analysed > 0);

@@ -301,15 +301,23 @@ export function TherapyPage() {
   const person = usePerson(me.data);
   const subId = person.picked?.sub.id;
   const th = useAsync<TherapyDto | null>((signal) => (subId ? api.getTherapy({ subscriptionId: subId, days: DAYS }, { signal }) : Promise.resolve(null)), [api, subId]);
-  const [editing, setEditing] = useState(false);
-  const [confirm, setConfirm] = useState(false);
+  // The editor, the loop confirmation and the confirmation given belong to ONE person: switching the person closes them, and a draft or a
+  // "yes, there is a loop" of one child never goes to another child's Nightscout (AUD-022).
+  const [editingSub, setEditingSub] = useState<string | null>(null);
+  const [confirmSub, setConfirmSub] = useState<string | null>(null);
+  const [loopOkSub, setLoopOkSub] = useState<string | null>(null);
+  const editing = !!subId && editingSub === subId;
+  const confirm = !!subId && confirmSub === subId;
   const [ack, setAck] = useState(false);
   // with a loop the editor opens after a conscious confirmation
   const startEdit = () => {
-    if (t?.profileEditable) setEditing(true);
-    else {
+    if (!subId) return;
+    if (t?.profileEditable) {
+      setLoopOkSub(null);
+      setEditingSub(subId);
+    } else {
       setAck(false);
-      setConfirm(true);
+      setConfirmSub(subId);
     }
   };
   const nf = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 });
@@ -327,7 +335,8 @@ export function TherapyPage() {
   );
 
   let body: React.ReactNode;
-  const t = th.data;
+  // an answer for the previous person (kept while the new one loads) is no answer: never shown or edited under this person's name
+  const t = th.data && th.data.subscriptionId === subId ? th.data : null;
   if ((me.status === 'loading' && !me.data) || (th.status === 'loading' && !t)) {
     body = <div aria-busy="true" className="grid gap-3"><Skeleton className="h-48 w-full" /><Skeleton className="h-64 w-full" /></div>;
   } else if (me.status === 'error' && !me.data) {
@@ -383,13 +392,14 @@ export function TherapyPage() {
           </div>
           {editing ? (
             <ProfileEditor
+              key={subId}
               t={t}
               subscriptionId={subId}
-              confirmLoop={!t.profileEditable}
-              onCancel={() => setEditing(false)}
+              confirmLoop={loopOkSub === subId}
+              onCancel={() => setEditingSub(null)}
               onDone={(next) => {
                 th.setData(next);
-                setEditing(false);
+                setEditingSub(null);
               }}
             />
           ) : (
@@ -426,7 +436,7 @@ export function TherapyPage() {
           )}
         </section>
         {confirm ? (
-          <Dialog open onOpenChange={setConfirm}>
+          <Dialog open onOpenChange={(open) => setConfirmSub(open ? subId : null)}>
             <DialogContent title={S.confirmTitle} data-testid="profile-loop-confirm">
               <p className="m-0">{fill(S.confirmP1, { app: loopApp })}</p>
               <p className="m-0 text-muted">{S.confirmP2}</p>
@@ -440,8 +450,9 @@ export function TherapyPage() {
                   disabled={!ack}
                   data-testid="profile-loop-yes"
                   onClick={() => {
-                    setConfirm(false);
-                    setEditing(true);
+                    setConfirmSub(null);
+                    setLoopOkSub(subId);
+                    setEditingSub(subId);
                   }}
                 >
                   {S.confirmYes}

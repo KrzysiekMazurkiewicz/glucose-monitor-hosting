@@ -54,6 +54,8 @@ export function ReportsPage() {
   const subId = person.picked?.sub.id;
   const [days, setDays] = useState<Period>(14);
   const report = useAsync<ReportDto | null>((signal) => (subId ? api.getReport({ subscriptionId: subId, days }, { signal }) : Promise.resolve(null)), [api, subId, days]);
+  // a report kept from the previous person while the new one loads is no report: not shown, not printed under this person's name (AUD-168)
+  const rep = report.data && report.data.subscriptionId === subId ? report.data : null;
 
   const heading = (
     <div className="flex flex-wrap items-end justify-between gap-4">
@@ -69,16 +71,16 @@ export function ReportsPage() {
   );
 
   let body: React.ReactNode;
-  if ((me.status === 'loading' && !me.data) || (report.status === 'loading' && !report.data)) {
+  if ((me.status === 'loading' && !me.data) || (report.status === 'loading' && !rep)) {
     body = <div aria-busy="true" className="grid gap-3"><Skeleton className="h-24 w-full" /><Skeleton className="h-64 w-full" /></div>;
   } else if (me.status === 'error' && !me.data) {
     body = <ProblemAlert problem={me.error} onRetry={me.reload} />;
-  } else if (report.status === 'error' && !report.data) {
+  } else if (report.status === 'error' && !rep) {
     body = <ProblemAlert problem={report.error} onRetry={report.reload} />;
-  } else if (!report.data || report.data.stats.readings === 0) {
+  } else if (!rep || rep.stats.readings === 0) {
     body = <p className="m-0 rounded-xl border border-dashed border-border bg-surface p-6 text-muted" data-testid="reports-empty">{r.noData}</p>;
   } else {
-    body = <Report rep={report.data} lang={lang} T={T} name={person.name} onQuestions={(questions) => report.setData({ ...report.data!, questions })} />;
+    body = <Report rep={rep} lang={lang} T={T} name={person.name} onQuestions={(questions) => report.setData({ ...rep, questions })} />;
   }
 
   return (

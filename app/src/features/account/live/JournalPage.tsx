@@ -55,6 +55,9 @@ export function JournalPage() {
   const prefs = useAsync<InstancePrefsDto | null>((signal) => (subId ? api.getInstancePrefs(subId, { signal }).catch(() => null) : Promise.resolve(null)), [api, subId]);
   const N = nsText(lang).journal;
   const journal = useAsync<JournalDto | null>((signal) => (subId ? api.getJournal({ subscriptionId: subId, days }, { signal }) : Promise.resolve(null)), [api, subId, days]);
+  // answers kept from the previous person while the new one loads are no answers: never shown under this person's name (AUD-168)
+  const j = journal.data && journal.data.subscriptionId === subId ? journal.data : null;
+  const pr = prefs.data && prefs.data.subscriptionId === subId ? prefs.data : null;
 
   const heading = (
     <div className="flex flex-wrap items-end justify-between gap-4">
@@ -74,16 +77,15 @@ export function JournalPage() {
   );
 
   let body: React.ReactNode;
-  if ((me.status === 'loading' && !me.data) || (journal.status === 'loading' && !journal.data)) {
+  if ((me.status === 'loading' && !me.data) || (journal.status === 'loading' && !j)) {
     body = <div aria-busy="true" className="grid gap-3"><Skeleton className="h-10 w-2/3" /><Skeleton className="h-48 w-full" /></div>;
   } else if (me.status === 'error' && !me.data) {
     body = <ProblemAlert problem={me.error} onRetry={me.reload} />;
-  } else if (journal.status === 'error' && !journal.data) {
+  } else if (journal.status === 'error' && !j) {
     body = <ProblemAlert problem={journal.error} onRetry={journal.reload} />;
-  } else if (!journal.data) {
+  } else if (!j) {
     body = <EmptyCard T={T} />;
   } else {
-    const j = journal.data;
     const items = kind === 'all' ? j.items : j.items.filter((i) => i.kind === kind);
     body = (
       <>
@@ -108,8 +110,8 @@ export function JournalPage() {
         <p className="m-0 flex items-start gap-2 text-[0.8rem] text-g-high" data-testid="journal-ns-note">
           <Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>
-            {!prefs.data ? T.journal.readOnlyNote : !prefs.data.journalToNightscout ? N.noteOff : prefs.data.valuesActive ? N.noteValues : N.noteText}{' '}
-            {prefs.data ? <>{N.readOnly} <Link to={`/dashboard/people${subId ? `?i=${subId}` : ''}`} className="font-semibold">{N.settings}</Link></> : null}
+            {!pr ? T.journal.readOnlyNote : !pr.journalToNightscout ? N.noteOff : pr.valuesActive ? N.noteValues : N.noteText}{' '}
+            {pr ? <>{N.readOnly} <Link to={`/dashboard/people${subId ? `?i=${subId}` : ''}`} className="font-semibold">{N.settings}</Link></> : null}
           </span>
         </p>
         <div className="flex flex-wrap items-start gap-5">
@@ -134,8 +136,8 @@ export function JournalPage() {
           onOpenChange={(o) => { if (!o) setDialog(null); }}
           subscriptionId={subId}
           entry={dialog.entry}
-          suggestions={journal.data?.tags ?? []}
-          loopMeals={(journal.data?.items ?? []).filter((x) => x.source === 'nightscout' && x.kind === 'meal' && !x.annotationId).map((x) => ({ at: x.at, carbs: x.carbs }))}
+          suggestions={j?.tags ?? []}
+          loopMeals={(j?.items ?? []).filter((x) => x.source === 'nightscout' && x.kind === 'meal' && !x.annotationId).map((x) => ({ at: x.at, carbs: x.carbs }))}
           attachAt={dialog.attachAt}
           onSaved={() => {
             journal.reload();
