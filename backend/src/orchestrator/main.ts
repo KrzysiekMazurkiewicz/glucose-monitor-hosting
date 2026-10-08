@@ -5,6 +5,7 @@ import { createHandlers } from './handlers.js';
 import { createLoops, HEALTH_SERVER_LIMITS, loopSettingsFromEnv, startHealthServer } from './loops.js';
 import { latestQueueHealth } from './queue-health.js';
 import { heartbeatStartupWarning } from './heartbeat-ping.js';
+import { checkTelegramBot } from './telegram-check.js';
 import { runBackups, MongodumpDumper } from '../backup/service.js';
 import { ensureLocalServer } from '../services/server-registry.js';
 import { applyGlucoseChange } from '../services/glucose.js';
@@ -16,6 +17,8 @@ const heartbeatWarning = heartbeatStartupWarning(config);
 if (heartbeatWarning) ctx.log.warn({ check: 'alerts-heartbeat' }, heartbeatWarning);
 await migrate(ctx.db);
 await ensureLocalServer(ctx);
+// token bota przy starcie (AUD-008): cofnięty = log error; bez czekania na wynik – start pętli nie zależy od Telegrama
+void checkTelegramBot(ctx).catch(() => undefined);
 // GLUCOSE_SOURCE=changestream: zdarzenia z Mongo zamiast odpytywania co tick; bez replica set – ostrzeżenie i odpytywanie (nie błąd startu)
 const glucoseStream = createGlucoseStream(ctx, (c) => applyGlucoseChange(ctx, c));
 if (glucoseStream) {

@@ -139,7 +139,21 @@ export interface TelegramUpdate {
   callback?: { id: string; data: string; messageId?: number };
 }
 export type TelegramButton = { text: string; data?: string; url?: string };
-export type TelegramSendResult = { ok: true; messageId: number } | { ok: false; error: 'blocked' | 'failed' };
+/**
+ * Błąd Bot API widoczny dla operatora (AUD-008): `unauthorized` = token cofnięty albo zły (401, getUpdates także 403 / 404), `conflict` = drugi
+ * proces czyta getUpdates tym samym tokenem albo ustawiono webhook (409), `rate_limited` = 429 (`retryAfterSec` z `parameters.retry_after`),
+ * `transient` = sieć, timeout, 5xx.
+ */
+export type TelegramErrorCode = 'unauthorized' | 'conflict' | 'rate_limited' | 'transient';
+/** `blocked` = czat zablokował bota (403 przy wysyłce); `failed` = chwilowy błąd (ponowienie); `unauthorized` / `rate_limited` jak w TelegramErrorCode */
+export type TelegramSendResult = { ok: true; messageId: number } | { ok: false; error: 'blocked' | 'failed' | 'unauthorized' | 'rate_limited'; retryAfterSec?: number };
+/** getUpdates nie zwrócił listy: kod i opis Telegrama (bez tokenu) zamiast pustej listy, która wyglądała jak „brak wiadomości” */
+export class TelegramApiError extends Error {
+  constructor(readonly code: TelegramErrorCode, readonly method: string, description = '', readonly retryAfterSec?: number) {
+    super(`telegram ${method}: ${code}${description ? ` (${description})` : ''}`);
+    this.name = 'TelegramApiError';
+  }
+}
 /** `not_modified` = treść ta sama; `gone` = usunięta albo starsza niż 48 h. Wynik nie niesie tokenu ani opisu z API. */
 export type TelegramEditResult = { ok: true } | { ok: false; error: 'not_modified' | 'gone' | 'failed' };
 export interface TelegramBot {
@@ -152,10 +166,13 @@ export interface TelegramBot {
   edit(chatId: string, messageId: number, text: string, buttons?: TelegramButton[], opts?: { html?: boolean }): Promise<TelegramEditResult>;
   /**
    * long polling bez webhooka (QNAP nie ma publicznego adresu); `offset` = ostatnie updateId + 1. `timeoutSec` = ile
-   * Telegram trzyma zapytanie bez nowych wiadomości (0 = od razu); `signal` przerywa czekanie (zatrzymanie procesu).
+   * Telegram trzyma zapytanie bez nowych wiadomości (0 = od razu); `signal` przerywa czekanie (zatrzymanie procesu – wtedy pusta lista).
+   * Odmowa Bot API albo błąd sieci rzuca TelegramApiError (kod, opis bez tokenu), a nie zwraca pustej listy.
    */
   updates(offset: number, opts?: { timeoutSec?: number; signal?: AbortSignal }): Promise<TelegramUpdate[]>;
   answer(callbackId: string, text: string): Promise<void>;
+  /** getMe przy starcie orchestratora: czy token działa (cofnięty token = log `error`, bez tokenu) */
+  check(): Promise<{ ok: true; username: string } | { ok: false; error: TelegramErrorCode }>;
 }
 
 // ------------------------------------------------------------------ SMS (powiadomienia)

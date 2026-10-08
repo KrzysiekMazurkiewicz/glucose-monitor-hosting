@@ -1,9 +1,9 @@
-import type { TelegramBot, TelegramButton, TelegramEditResult, TelegramSendResult, TelegramUpdate } from '../ports.js';
+import { TelegramApiError, type TelegramBot, type TelegramButton, type TelegramEditResult, type TelegramErrorCode, type TelegramSendResult, type TelegramUpdate } from '../ports.js';
 
 /*
  * Bot API Telegrama (https://core.telegram.org/bots/api): sendMessage i editMessageText z przyciskami, getUpdates
- * (long polling – bez webhooka, bo węzeł nie musi mieć publicznego adresu) i answerCallbackQuery. Token nie trafia
- * do logów ani błędów (wyjątek z fetcha niesie URL z tokenem – łapiemy go tutaj i zwracamy tylko krótki kod).
+ * (long polling – bez webhooka, bo węzeł nie musi mieć publicznego adresu), answerCallbackQuery i getMe (sprawdzenie tokenu przy starcie).
+ * Token nie trafia do logów ani błędów (wyjątek z fetcha niesie URL z tokenem – łapiemy go tutaj i zwracamy tylko krótki kod).
  */
 type Fetch = typeof fetch;
 
@@ -22,8 +22,26 @@ function editError(description: string): 'not_modified' | 'gone' | 'failed' {
   return 'failed';
 }
 
+/** kod HTTP odpowiedzi Bot API → kod dla operatora (AUD-008); 403 przy wysyłce to zablokowany czat i obsługuje go `send` */
+function apiError(status: number): TelegramErrorCode {
+  if (status === 401 || status === 403 || status === 404) return 'unauthorized'; // 404 = zły format tokenu (/bot<token>/ nie istnieje)
+  if (status === 409) return 'conflict';
+  if (status === 429) return 'rate_limited';
+  return 'transient';
+}
+/** retry_after z 429 (sekundy) */
+function retryAfter(json: any): number | undefined {
+  const v = Number(json?.parameters?.retry_after);
+  return Number.isFinite(v) && v > 0 ? v : undefined;
+}
+
 export class HttpTelegramBot implements TelegramBot {
   constructor(private readonly token: string, private readonly f: Fetch = fetch, private readonly timeoutMs = 10_000) {}
+
+  /** opis Telegrama do komunikatu błędu: krótki, bez tokenu (gdyby Telegram go zacytował) */
+  private describe(json: any): string {
+    return String(json?.description ?? '').split(this.token).join('***').replace(/bot\d+:[A-Za-z0-9_-]+/g, 'bot***').slice(0, 200);
+  }
 
   private async call(method: string, body: unknown, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<{ status: number; json: any }> {
     const timeout = AbortSignal.timeout(opts.timeoutMs ?? this.timeoutMs);
@@ -45,8 +63,14 @@ export class HttpTelegramBot implements TelegramBot {
         ...(rows.length ? { reply_markup: { inline_keyboard: rows } } : {}),
       });
       if (r.json?.ok) return { ok: true, messageId: Number(r.json.result?.message_id) };
-      // 403: użytkownik zablokował bota albo usunął czat
-      return { ok: false, error: r.status === 403 ? 'blocked' : 'failed' };
+      // 403: użytkownik zablokował bota albo usunął czat; 401: token cofnięty (błąd całego bota, nie czatu); 429: limit z retry_after
+      if (r.status === 403) return { ok: false, error: 'blocked' };
+      if (r.status === 401 || r.status === 404) return { ok: false, error: 'unauthorized' };
+      if (r.status === 429) {
+        const after = retryAfter(r.json);
+        return { ok: false, error: 'rate_limited', ...(after ? { retryAfterSec: after } : {}) };
+      }
+      return { ok: false, error: 'failed' };
     } catch {
       return { ok: false, error: 'failed' };
     }
@@ -75,7 +99,11 @@ export class HttpTelegramBot implements TelegramBot {
         { offset, timeout: timeoutSec, allowed_updates: ['message', 'callback_query'] },
         { timeoutMs: timeoutSec * 1000 + this.timeoutMs, signal: opts.signal },
       );
-      if (!r.json?.ok || !Array.isArray(r.json.result)) return [];
+      if (!r.json?.ok || !Array.isArray(r.json.result)) {
+        // 401 (token cofnięty), 409 (drugi proces z tym samym tokenem albo webhook), 429, 5xx – dawniej pusta lista, nie do odróżnienia od ciszy (AUD-008)
+        const code = r.json?.ok && r.status < 300 ? 'transient' : apiError(r.status);
+        throw new TelegramApiError(code, 'getUpdates', this.describe(r.json), code === 'rate_limited' ? retryAfter(r.json) : undefined);
+      }
       return (r.json.result as any[]).map((u) => {
         const msg = u.message ?? u.callback_query?.message;
         const from = u.message?.from ?? u.callback_query?.from ?? {};
@@ -87,8 +115,22 @@ export class HttpTelegramBot implements TelegramBot {
           ...(u.callback_query ? { callback: { id: String(u.callback_query.id), data: String(u.callback_query.data ?? ''), ...(u.callback_query.message?.message_id != null ? { messageId: Number(u.callback_query.message.message_id) } : {}) } } : {}),
         };
       }).filter((u) => u.chatId);
+    } catch (e) {
+      if (e instanceof TelegramApiError) throw e;
+      // zatrzymanie procesu w trakcie czekania to nie błąd
+      if (opts.signal?.aborted) return [];
+      // sieć, DNS, własny limit czasu: wyjątek fetcha niesie URL z tokenem – na zewnątrz tylko kod
+      throw new TelegramApiError('transient', 'getUpdates', (e as Error)?.name === 'TimeoutError' ? 'timeout' : 'network error');
+    }
+  }
+
+  async check(): Promise<{ ok: true; username: string } | { ok: false; error: TelegramErrorCode }> {
+    try {
+      const r = await this.call('getMe', {});
+      if (r.json?.ok) return { ok: true, username: String(r.json.result?.username ?? '') };
+      return { ok: false, error: apiError(r.status) };
     } catch {
-      return [];
+      return { ok: false, error: 'transient' };
     }
   }
 
