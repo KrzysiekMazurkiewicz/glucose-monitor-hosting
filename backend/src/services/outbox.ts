@@ -32,7 +32,7 @@ export function outboxBackoffMs(attempts: number): number {
  *  3. wysyłka poza transakcją, potem `sent` albo ponowienie z backoffem (send_after) / `failed`.
  * Klucz idempotencji u dostawcy to zawsze `outbox-<id>`, więc ponowienie maila, który jednak wyszedł, nie dubluje go.
  */
-export async function flushOutbox(ctx: Ctx, limit = 50, opts: { dedupeKey?: string; dedupePrefix?: string } = {}): Promise<{ sent: number; failed: number }> {
+export async function flushOutbox(ctx: Ctx, limit = 50, opts: { dedupeKey?: string; dedupePrefix?: string; budgetMs?: number } = {}): Promise<{ sent: number; failed: number }> {
   const claimedAt = ctx.clock.now();
   await ctx.db.query(
     `UPDATE email_outbox SET status = CASE WHEN attempts >= $2 THEN 'failed' ELSE 'pending' END, claimed_at=NULL,
@@ -51,7 +51,16 @@ export async function flushOutbox(ctx: Ctx, limit = 50, opts: { dedupeKey?: stri
     )
   ).rows.sort((a, b) => a.id - b.id);
   let sent = 0, failed = 0;
-  for (const r of rows) {
+  const started = Date.now();
+  for (const [i, r] of rows.entries()) {
+    // budżet czasu (pętla opieki): wiersze jeszcze niewysłane wracają do kolejki od razu, bez czekania na OUTBOX_SENDING_TIMEOUT_MS
+    if (opts.budgetMs !== undefined && i > 0 && Date.now() - started >= opts.budgetMs) {
+      await ctx.db.query(
+        `UPDATE email_outbox SET status='pending', claimed_at=NULL, attempts=attempts-1 WHERE id = ANY($1::bigint[]) AND status='sending' AND claimed_at=$2`,
+        [rows.slice(i).map((x) => x.id), claimedAt],
+      );
+      break;
+    }
     try {
       // e-mail alarmu: treść dopiero teraz (w outboxie bez danych zdrowotnych); import dynamiczny – alerts.ts importuje outbox
       const payload = r.template === 'glucose_alert' ? await (await import('./alerts.js')).alertMailPayload(ctx, r.payload) : r.payload;

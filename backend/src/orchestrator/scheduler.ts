@@ -132,17 +132,21 @@ export async function runMaintenanceTick(ctx: Ctx): Promise<MaintenanceReport> {
   return rep;
 }
 
+/** e-maile alarmów wysyłane w ticku opieki: najwyżej tyle i tyle czasu; resztę (i wszystkie inne maile) wysyła pętla utrzymania */
+const CARE_ALERT_MAIL_LIMIT = 10;
+const CARE_ALERT_MAIL_BUDGET_MS = 15_000;
+
 /**
- * Opieka: skróty glukozy (sieć do instancji, budżet czasu), źródła, zapasy, potem powiadomienia ze świeżych odczytów
- * i dziennik. `telegram: true` – najpierw przyciski z bota bez czekania (gdy nie działa osobna pętla Telegrama).
+ * Opieka: skróty glukozy (sieć do instancji, budżet czasu), od razu potem powiadomienia ze świeżych odczytów (ocena i wysyłka,
+ * z e-mailami samych alarmów), a dopiero na końcu wolniejsze rzeczy: następstwa przycisków, zapasy, sondy chmur CGM (budżet czasu),
+ * raporty z nocy (limit kont i budżet) i dziennik – żeby awaria LibreView, Resend albo poranne raporty nie opóźniały alarmów (AUD-016, AUD-071, AUD-046).
+ * `telegram: true` – najpierw przyciski z bota bez czekania (gdy nie działa osobna pętla Telegrama).
  * Ocena reguł pod blokadą (jeden orchestrator); wysyłka kolejki bez – wiersze są zajmowane atomowo.
  */
 export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): Promise<CareReport> {
   const rep: CareReport = { emails: { sent: 0, failed: 0 }, errors: [] };
   const safe = safeRunner(ctx, rep.errors);
   await safe('glucose', async () => { rep.glucose = await pollGlucose(ctx); });
-  await safe('sources', async () => { rep.sources = await checkStaleSources(ctx); });
-  await safe('supplies', async () => { rep.supplies = await syncSupplies(ctx); });
   const tg = opts.telegram ? await runTelegramTick(ctx) : undefined;
   if (tg?.errors.length) rep.errors.push(...tg.errors);
   const ev = { queued: 0, standby: false };
@@ -158,14 +162,18 @@ export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): 
     const fl = await flushAlerts(ctx);
     for (const e of fl.errors ?? []) rep.errors.push(`alertsFlush: ${e}`);
     rep.alerts = { telegram: tg?.updates ?? 0, queued: ev.queued, sent: fl.sent, failed: fl.failed, retrying: fl.retrying, ...(ev.standby ? { standby: true as const } : {}) };
-    // e-mail alarmu od razu, także gdy Telegram czeka na ponowienie – wtedy e-mail jest jedynym kanałem, który doszedł
+    // e-mail alarmu od razu, także gdy Telegram czeka na ponowienie – wtedy e-mail jest jedynym kanałem, który doszedł. Tylko e-maile alarmów
+    // (dedupe `alert:*`), z limitem i budżetem: zwykłe maile i wiszący Resend nie mogą wstrzymać kolejnej oceny alarmów (AUD-071)
     if (fl.emails) {
-      const e = await flushOutbox(ctx);
+      const e = await flushOutbox(ctx, CARE_ALERT_MAIL_LIMIT, { dedupePrefix: 'alert', budgetMs: CARE_ALERT_MAIL_BUDGET_MS });
       rep.emails = { sent: rep.emails.sent + e.sent, failed: rep.emails.failed + e.failed };
     }
   });
   // następstwa akcji przyjętych przez API (SMS, push, link w e-mailu): edycje kopii w Telegramie i notki dla rodziny; osobny krok, żeby błąd nie dotknął wysyłki alarmów
   await safe('followups', async () => { await flushFollowups(ctx); });
+  await safe('supplies', async () => { rep.supplies = await syncSupplies(ctx); });
+  // sondy chmur CGM po alarmach: z budżetem czasu i po kilka naraz (logowanie u producenta potrafi wisieć 15–30 s)
+  await safe('sources', async () => { rep.sources = await checkStaleSources(ctx); });
   await safe('nightReports', async () => { rep.nightReports = (await sendNightReports(ctx)).reports; });
   await safe('journalSync', async () => { rep.journalSync = await syncJournal(ctx); });
   return rep;

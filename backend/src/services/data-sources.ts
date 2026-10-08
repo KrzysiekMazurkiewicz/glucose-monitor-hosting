@@ -246,24 +246,36 @@ export async function dataSourceEnv(ctx: Ctx, instanceId: string): Promise<Recor
   return { CONNECT_SOURCE: 'dexcomshare', CONNECT_SHARE_ACCOUNT_NAME: d.username, CONNECT_SHARE_PASSWORD: password, CONNECT_SHARE_REGION: d.region, CONNECT_START_JITTER_MS: jitter };
 }
 
+/** sondy chmur w jednym ticku opieki: łączny budżet czasu i ile naraz (każda sonda to logowanie u producenta, do 15 + 15 s) */
+const SOURCES_BUDGET_MS = 20_000;
+const SOURCES_CONCURRENCY = 4;
+
 /**
  * Scheduler: pobieranie z chmury, które ucichło (brak odczytu > 20 min), sprawdzamy u producenta co najwyżej co 30 min.
  * Nowy błąd (np. regulamin) → mail do właściciela konta (raz na kod i dzień). Logowanie OK, a danych dalej brak → restart instancji.
+ * Tylko instancje tego hosta (inny węzeł sprawdza swoje), po kilka naraz i z budżetem czasu: po jego upływie nowe sondy nie startują,
+ * reszta czeka do kolejnego ticku (AUD-016 – awaria LibreView nie może trzymać pętli opieki minutami).
  */
-export async function checkStaleSources(ctx: Ctx): Promise<{ checked: number; errors: number }> {
+export async function checkStaleSources(ctx: Ctx, opts: { budgetMs?: number; concurrency?: number } = {}): Promise<{ checked: number; errors: number }> {
   if (!ctx.cgmCloud) return { checked: 0, errors: 0 };
+  const cloud = ctx.cgmCloud;
   const now = ctx.clock.now();
   const rows = (await ctx.db.query(
     `${SELECT}
-      WHERE d.kind IN ('linkup','dexcomshare') AND d.password_enc IS NOT NULL AND i.status = 'running'
+      WHERE d.kind IN ('linkup','dexcomshare') AND d.password_enc IS NOT NULL AND i.status = 'running' AND i.host_id = $4
         AND d.changed_at < $1 AND (d.checked_at IS NULL OR d.checked_at < $2)
         AND NOT EXISTS (SELECT 1 FROM glucose_readings r WHERE r.instance_id = i.id AND r.at > $3)
       ORDER BY d.checked_at NULLS FIRST LIMIT 20`,
-    [new Date(now.getTime() - 15 * 60_000), new Date(now.getTime() - AUTO_CHECK_GAP_MS), new Date(now.getTime() - STALE_MS)],
+    [new Date(now.getTime() - 15 * 60_000), new Date(now.getTime() - AUTO_CHECK_GAP_MS), new Date(now.getTime() - STALE_MS), ctx.config.hostId],
   )).rows as Row[];
+  const budget = opts.budgetMs ?? SOURCES_BUDGET_MS;
+  const started = Date.now();
+  let next = 0;
+  let checked = 0;
   let errors = 0;
-  for (const r of rows) {
-    const p = await ctx.cgmCloud.probe(r.kind as 'linkup' | 'dexcomshare', { region: r.region!, username: r.username!, password: ctx.secretBox.decrypt(r.password_enc!, pwdCtx(r.instance_id)) });
+  const check = async (r: Row) => {
+    const p = await cloud.probe(r.kind as 'linkup' | 'dexcomshare', { region: r.region!, username: r.username!, password: ctx.secretBox.decrypt(r.password_enc!, pwdCtx(r.instance_id)) });
+    checked++;
     await recordProbe(ctx, r.instance_id, p, now);
     if (p.ok) {
       await ctx.queue.enqueue('instance.restart', { instanceId: r.instance_id }, { jobId: `restart-${r.instance_id}-${Math.floor(now.getTime() / 10_000)}` });
@@ -279,6 +291,10 @@ export async function checkStaleSources(ctx: Ctx): Promise<{ checked: number; er
         });
       }
     }
-  }
-  return { checked: rows.length, errors };
+  };
+  const worker = async () => {
+    while (next < rows.length && Date.now() - started < budget) await check(rows[next++]!);
+  };
+  await Promise.all(Array.from({ length: Math.min(opts.concurrency ?? SOURCES_CONCURRENCY, rows.length) }, worker));
+  return { checked, errors };
 }
