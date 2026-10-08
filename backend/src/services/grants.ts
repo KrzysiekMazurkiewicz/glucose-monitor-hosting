@@ -2,9 +2,12 @@
  * Dostęp przyznany przez admina (admin_grants, migracja 013) widziany z cyklu życia subskrypcji.
  * Aktywny grant = `until IS NULL` (bezterminowo) albo `until > now`. Póki trwa:
  * - koniec okresu (próby / ręcznego odnowienia) NIE przestawia subskrypcji w past_due (scheduler.markOverdue),
+ * - koniec karencji nie zawiesza, a retencja nie ostrzega i nie usuwa danych (suspendAfterGrace, warnBeforeDeletion, purgeDue);
+ *   usunięcie na żądanie klienta (RODO) idzie mimo grantu,
  * - klient nie dostaje przypomnień o płatności (scheduler.sendRenewalReminders),
  * - GET /v1/me i /v1/me/subscription pokazują `grant` zamiast licznika próby (`renewalRequired=false`).
  * Po końcu grantu z datą karencja liczy się od końca grantu, nie od dawno minionego końca okresu.
+ * Nadanie i przedłużenie z panelu przywraca usługę subskrypcji zaległej albo zawieszonej (admin-console.ts, restoreForGrant).
  */
 
 /** warunek SQL „subskrypcja `alias` ma aktywny grant w chwili `$param`” */

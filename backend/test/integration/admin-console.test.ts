@@ -232,6 +232,17 @@ describe('admin console routes', () => {
     expect(foreign.status).toBe(422);
     expect(foreign.json.errors[0].field).toBe('instanceIds');
 
+    // grant nie wstrzymuje płatności u dostawcy (AUD-024): subskrypcja z kartą → 409, bez zapisu i bez maila (sprawdzone niżej: jeden mail)
+    const card = await h.api('POST', '/v1/admin/grants', {
+      token: a.token,
+      body: { subscriptionId: other.subscriptionId, plan: 'plus', instanceIds: null, months: 3, reason: 'tester', notify: true },
+    });
+    expect(card.status).toBe(409);
+    expect(card.headers['content-type']).toContain('application/problem+json');
+    expect(card.json.code).toBe('grant_recurring_not_supported');
+    // `o` płaci ręcznie (manual_renewal, np. BLIK): takiemu klientowi grant naprawdę zastępuje płatność
+    await h.ctx.db.query(`UPDATE subscriptions SET billing_mode='manual_renewal', provider_sub_id=NULL WHERE id=$1`, [o.subscriptionId]);
+
     const created = await h.api('POST', '/v1/admin/grants', {
       token: a.token,
       body: { subscriptionId: o.subscriptionId, plan: 'plus', instanceIds: null, months: 3, reason: 'tester', note: 'secret-note-xyz', notify: true },

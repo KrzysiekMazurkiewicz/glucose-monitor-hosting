@@ -3509,7 +3509,23 @@ export class MockApi implements GlucoApi {
   async listAdminGrants(o?: CallOptions): Promise<AdminGrantDto[]> {
     await this.gate(o);
     this.requireAdmin();
-    return structuredClone(this.console().grants);
+    // like the backend: a grant that has ended is not listed (it stays stored: grace counts from its end)
+    const now = Date.now();
+    return structuredClone(this.console().grants.filter((g) => g.until === null || Date.parse(g.until) > now));
+  }
+
+  /** backend `lockForGrant`: no grant for an unpaid order or for a card subscription at the payment provider (409, nothing saved) */
+  private assertGrantable(c: AdminCustomerDto): void {
+    if (c.accountStatus === 'pending') fail('grant_not_allowed', 409, 'Access cannot be granted from pending_payment');
+    if (c.billingMode === 'recurring') fail('grant_recurring_not_supported', 409, 'A grant does not pause automatic payments at the payment provider');
+  }
+
+  /** backend `restoreForGrant`: an unpaid or suspended client is active again (PAYMENT_SUCCEEDED, or ADMIN_RESUME when an admin suspended it) */
+  private restoreForGrant(c: AdminCustomerDto): void {
+    if (c.accountStatus !== 'past_due' && c.accountStatus !== 'suspended') return;
+    c.accountStatus = 'active';
+    c.suspendedByAdmin = false;
+    c.instanceState = 'online';
   }
 
   async createAdminGrant(body: AdminGrantRequest): Promise<AdminGrantDto> {
@@ -3521,6 +3537,8 @@ export class MockApi implements GlucoApi {
     if (body.plan !== 'hosting' && body.plan !== 'plus') errors.push({ field: 'plan', code: 'invalid', message: 'hosting | plus' });
     if (body.instanceIds !== null && !body.instanceIds.length) errors.push({ field: 'instanceIds', code: 'required', message: 'Pick at least one person' });
     if (errors.length) invalid(errors);
+    this.assertGrantable(c);
+    this.restoreForGrant(c);
     const c2 = this.console();
     c2.grants = c2.grants.filter((g) => g.subscriptionId !== c.id);
     const g = grantFrom(body, c, Date.now(), 'Krzysztof M.');
@@ -3536,7 +3554,11 @@ export class MockApi implements GlucoApi {
     this.csrfCheck();
     const g = this.console().grants.find((x) => x.id === id);
     if (!g) fail('grant_not_found', 404, 'No such grant');
-    if (g.until) g.until = new Date(Date.parse(g.until) + months * 30 * 86_400_000).toISOString();
+    // like granting: the same 409s and the same restore; a grant that has ended counts from now
+    const c = this.adminRow(g.subscriptionId);
+    this.assertGrantable(c);
+    this.restoreForGrant(c);
+    if (g.until) g.until = new Date(Math.max(Date.parse(g.until), Date.now()) + months * 30 * 86_400_000).toISOString();
     this.adminLog(`Przedłużono dostęp o ${months} mies.`, g.email);
     this.persist(this.db);
     return structuredClone(g);

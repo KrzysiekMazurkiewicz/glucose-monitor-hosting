@@ -108,7 +108,9 @@ export function GrantDialog({ initial, onClose }: { initial?: string; onClose: (
   const api = useApi();
   const { toast } = useLive();
   const rows = customers.data ?? [];
-  const [sub, setSub] = useState(initial ?? rows[0]?.id ?? '');
+  const [chosen, setSub] = useState(initial ?? '');
+  // until the admin picks a client: the first one who can get a grant (not a card subscription), also when the list arrives after the dialog opened
+  const sub = chosen || (rows.find((r) => r.billingMode !== 'recurring') ?? rows[0])?.id || '';
   const [plan, setPlan] = useState<AdminGrantPlan>('plus');
   const [scope, setScope] = useState<'all' | 'people'>('all');
   const [picked, setPicked] = useState<string[]>([]);
@@ -121,17 +123,19 @@ export function GrantDialog({ initial, onClose }: { initial?: string; onClose: (
   const [now] = useState(() => Date.now());
   const client = useAsync<AdminClientDto | null>((signal) => (sub ? api.getAdminClient(sub, { signal }).catch(() => null) : Promise.resolve(null)), [api, sub]);
   const c = rows.find((r) => r.id === sub);
+  // a grant does not pause automatic card payments at the payment provider: the server refuses it (409 grant_recurring_not_supported, AUD-024)
+  const card = c?.billingMode === 'recurring';
   const people = client.data?.people ?? (c ? [{ instanceId: `ins_${c.subdomain}`, name: c.subdomain, subdomain: c.subdomain, node: null, state: '', metrics: null }] : []);
   const nP = scope === 'all' ? people.length : picked.length;
   const end = dur === 'forever' ? null : new Date(now + Number(dur) * 30 * 86_400_000);
   const scopeTxt = scope === 'all' ? `${T.wholeAccount} (${plural(T.people, nP, lang)})` : plural(T.people, nP, lang);
-  const summary = !nP ? T.gPickPeople : fill(T.gSummary, { name: c?.email ?? '', plan: T.plans[plan], scope: scopeTxt, until: end ? fill(T.gUntil, { date: formatDate(end.toISOString(), lang) }) : T.gForever, value: money(PRICE[plan] * nP, 'PLN', lang) }) + (end ? T.gSummaryRemind : '');
+  const summary = card ? T.gRecurring : !nP ? T.gPickPeople : fill(T.gSummary, { name: c?.email ?? '', plan: T.plans[plan], scope: scopeTxt, until: end ? fill(T.gUntil, { date: formatDate(end.toISOString(), lang) }) : T.gForever, value: money(PRICE[plan] * nP, 'PLN', lang) }) + (end ? T.gSummaryRemind : '');
   const seg = 'flex flex-wrap gap-0.5 self-start rounded-[10px] bg-surface2 p-[3px]';
   const segBtn = (on: boolean) => cn('rounded-lg px-3 py-[7px] text-[0.8rem] font-semibold', on ? 'bg-surface text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]' : 'text-muted');
   const chip = (on: boolean) => cn('h-8 rounded-full border px-3 text-[0.8rem] font-semibold', on ? 'border-foreground bg-foreground text-surface' : 'border-border bg-surface text-muted');
 
   async function submit() {
-    if (!sub || !nP) return;
+    if (!sub || !nP || card) return;
     setBusy(true);
     setProblem(null);
     const body: AdminGrantRequest = { subscriptionId: sub, plan, instanceIds: scope === 'all' ? null : picked, months: dur === 'forever' ? null : (Number(dur) as 1 | 3 | 12), reason, note: note.trim() || undefined, notify };
@@ -192,7 +196,7 @@ export function GrantDialog({ initial, onClose }: { initial?: string; onClose: (
         {problem ? <Problem problem={problem} T={T} /> : null}
         <div className="flex flex-wrap justify-end gap-2.5">
           <DialogClose asChild><Button variant="secondary" disabled={busy}>{T.cancel}</Button></DialogClose>
-          <Button disabled={!nP || busy || !sub} onClick={() => void submit()} data-testid="admin-grant-submit">{T.grant}</Button>
+          <Button disabled={!nP || busy || !sub || card} onClick={() => void submit()} data-testid="admin-grant-submit">{T.grant}</Button>
         </div>
       </DialogContent>
     </Dialog>

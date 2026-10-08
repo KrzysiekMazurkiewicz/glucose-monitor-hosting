@@ -1,11 +1,12 @@
 import { hostLabelOf } from './host-label.js';
 import type { Ctx } from '../ctx.js';
-import { withTx } from '../db.js';
+import { withTx, type AfterCommit, type Tx } from '../db.js';
 import { SEATS_TECHNICAL_MAX, memoryBudgetInstances } from '../domain/capacity.js';
 import { BETA_SEATS_KEY, capacitySnapshot, readSeatsSetting, seatsFrozen } from '../orchestrator/capacity.js';
 import { audit } from './audit.js';
 import { revokeGrantFeatures, syncGrantFeatures, trialDaysOf } from './plans.js';
 import { ProblemError } from './errors.js';
+import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
 import { enqueueEmail } from './outbox.js';
 import { readHostMetrics } from './host-metrics.js';
 import { loadQueueModel, medianBuildMs } from './aaps/queue-model.js';
@@ -108,7 +109,11 @@ async function grantDto(ctx: Ctx, g: GrantRow, plans: PlanRow[]) {
 
 export async function adminListGrants(ctx: Ctx) {
   const plans = await plansOf(ctx);
-  const rows = (await ctx.db.query(`${grantSelect} WHERE s.status <> 'deleted' ORDER BY g.granted_at DESC, g.id`)).rows as GrantRow[];
+  // wygasły grant zostaje w bazie (podstawa karencji po jego końcu, endedGrantUntil), ale nie jest już aktywnym dostępem (AUD-182)
+  const rows = (await ctx.db.query(
+    `${grantSelect} WHERE s.status <> 'deleted' AND (g.until IS NULL OR g.until > $1) ORDER BY g.granted_at DESC, g.id`,
+    [ctx.clock.now()],
+  )).rows as GrantRow[];
   const out = [];
   for (const g of rows) out.push(await grantDto(ctx, g, plans));
   return out;
@@ -128,6 +133,33 @@ async function assertInstances(ctx: Ctx, subscriptionId: string, instanceIds: st
   }
 }
 
+/**
+ * Subskrypcja pod FOR UPDATE (kolejność blokad jak w schedulerze: subskrypcja, potem grant), której można nadać albo przedłużyć grant.
+ * Zamówienie bez wpłaty i nieudane zakładanie: nie ma czego chronić ani przywracać. Karta (subskrypcja cykliczna u dostawcy): grant nie
+ * wstrzymuje pobierania, więc klient płaciłby mimo „dostępu bez płatności” (AUD-024; wstrzymanie u dostawcy to osobne zadanie po PR-14).
+ */
+async function lockForGrant(tx: Tx, subscriptionId: string): Promise<SubRow> {
+  const sub = await lockSub(tx, subscriptionId);
+  if (!sub || sub.status === 'deleted') throw new ProblemError(404, 'subscription_not_found', 'No such subscription');
+  if (sub.status === 'pending_payment' || sub.status === 'failed') throw new ProblemError(409, 'grant_not_allowed', `Access cannot be granted from ${sub.status}`);
+  if (sub.billing_mode === 'recurring' && sub.provider_sub_id) {
+    throw new ProblemError(409, 'grant_recurring_not_supported', 'A grant does not pause automatic payments at the payment provider');
+  }
+  return sub;
+}
+
+/**
+ * Grant przywraca usługę klientowi zaległemu albo zawieszonemu z retencją (także po ostrzeżeniu o usunięciu) w tej samej transakcji (AUD-017):
+ * zdarzenie maszyny stanów czyści karencję i terminy retencji (clear_dunning) i wznawia kontener (reconcile_instance), więc po końcu grantu
+ * klient przechodzi zwykły cykl od początku. Zawieszenie przez admina zdejmuje ADMIN_RESUME (PAYMENT_SUCCEEDED je trzyma). Usuwania na
+ * żądanie klienta (RODO) maszyna stanów nie cofa: 409 i nic się nie zapisuje.
+ */
+async function restoreForGrant(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubRow, adminId: string): Promise<void> {
+  if (sub.status !== 'past_due' && sub.status !== 'suspended' && sub.status !== 'scheduled_deletion') return;
+  const r = await applyEvent(ctx, tx, after, sub, sub.suspended_by_admin ? 'ADMIN_RESUME' : 'PAYMENT_SUCCEEDED', { actor: { type: 'admin', id: adminId }, reason: 'grant' });
+  if (!r.applied) throw new ProblemError(409, 'grant_not_allowed', `Access cannot be granted from ${sub.status}`);
+}
+
 export async function adminCreateGrant(ctx: Ctx, adminId: string, body: {
   subscriptionId: string; plan: GrantPlan; instanceIds: string[] | null; months: 1 | 3 | 12 | null; reason: GrantReason; note?: string; notify: boolean;
 }) {
@@ -139,7 +171,8 @@ export async function adminCreateGrant(ctx: Ctx, adminId: string, body: {
   const until = body.months == null ? null : new Date(now.getTime() + body.months * MONTH);
   const note = body.note?.trim() ? body.note.trim() : null;
   const plans = await plansOf(ctx);
-  const row = await withTx(ctx.db, async (tx) => {
+  const row = await withTx(ctx.db, async (tx, after) => {
+    await restoreForGrant(ctx, tx, after, await lockForGrant(tx, sub.id), adminId);
     await tx.query(`DELETE FROM admin_grants WHERE subscription_id=$1`, [sub.id]);
     await revokeGrantFeatures(tx, sub.id);
     await syncGrantFeatures(tx, sub.id, body.plan, now);
@@ -171,9 +204,14 @@ export async function adminExtendGrant(ctx: Ctx, adminId: string, id: string, mo
   }
   const now = ctx.clock.now();
   const plans = await plansOf(ctx);
-  const gid = await withTx(ctx.db, async (tx) => {
+  const gid = await withTx(ctx.db, async (tx, after) => {
+    const ref: { subscription_id: string } | undefined = (await tx.query(`SELECT subscription_id FROM admin_grants WHERE id=$1`, [id])).rows[0];
+    if (!ref) throw new ProblemError(404, 'grant_not_found', 'No such grant');
+    // przedłużenie jak nadanie: te same odmowy i to samo przywrócenie usługi (AUD-017)
+    const sub = await lockForGrant(tx, ref.subscription_id);
     const g = (await tx.query(`SELECT * FROM admin_grants WHERE id=$1 FOR UPDATE`, [id])).rows[0] as { id: string; subscription_id: string; until: Date | null } | undefined;
     if (!g) throw new ProblemError(404, 'grant_not_found', 'No such grant');
+    await restoreForGrant(ctx, tx, after, sub, adminId);
     if (g.until) {
       const base = new Date(g.until).getTime() > now.getTime() ? new Date(g.until) : now;
       const until = new Date(base.getTime() + months * MONTH);

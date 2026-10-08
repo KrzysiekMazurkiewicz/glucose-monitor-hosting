@@ -6,6 +6,7 @@ import { settingsOf } from '@/api/mock/adminConsole';
 import { seedAdmin } from '@/api/mock/seed';
 import i18n from '@/i18n';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
+import { consoleText } from './consoleText';
 
 /* the admin console (Panel admina): sidebar navigation, screens, client drawer, grant dialog, "not in the backend" notices */
 
@@ -138,16 +139,58 @@ describe('admin console – client drawer and grants', () => {
     await waitFor(() => expect(screen.getAllByTestId('admin-grant-row')).toHaveLength(2));
     await user.click(screen.getByTestId('admin-grant-open'));
     const dlg = await screen.findByTestId('admin-grant-dialog');
-    const anna = within(dlg).getAllByRole('option').find((o) => o.textContent?.startsWith('anna.k@'))! as HTMLOptionElement;
-    await user.selectOptions(within(dlg).getByTestId('admin-grant-client'), anna.value);
+    // a client who pays by hand (a card subscription cannot get a grant: AUD-024)
+    const target = api.getDb().adminCustomers.find((c) => c.billingMode === 'manual_renewal' && c.accountStatus === 'active')!;
+    await user.selectOptions(within(dlg).getByTestId('admin-grant-client'), target.id);
     await user.click(within(dlg).getByRole('radio', { name: '12 months' }));
     await user.click(within(dlg).getByRole('radio', { name: 'Foundation' }));
-    expect(within(dlg).getByTestId('admin-grant-summary')).toHaveTextContent(/anna\.k@example\.de .*Plus/);
+    const summary = within(dlg).getByTestId('admin-grant-summary');
+    expect(summary).toHaveTextContent(`${target.email} gets the Plus plan`);
+    expect(summary).toHaveTextContent('an unpaid or suspended account starts working again');
+    expect(summary).not.toHaveTextContent(/paused/i);
     await user.click(within(dlg).getByTestId('admin-grant-submit'));
     await waitFor(() => expect(screen.queryByTestId('admin-grant-dialog')).not.toBeInTheDocument());
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ subscriptionId: anna.value, plan: 'plus', months: 12, reason: 'foundation', instanceIds: null, notify: true }));
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ subscriptionId: target.id, plan: 'plus', months: 12, reason: 'foundation', instanceIds: null, notify: true }));
     await waitFor(() => expect(screen.getAllByTestId('admin-grant-row')).toHaveLength(3));
-    expect(screen.getByTestId('live-region')).toHaveTextContent('Access granted: anna.k@example.de');
+    expect(screen.getByTestId('live-region')).toHaveTextContent(`Access granted: ${target.email}`);
+  });
+
+  it('a client who pays by card cannot get a grant: the dialog says why and the button stays off (AUD-024)', async () => {
+    const user = userEvent.setup();
+    const api = adminApi();
+    const create = vi.spyOn(api, 'createAdminGrant');
+    renderApp('/admin/grants', api);
+    await user.click(await screen.findByTestId('admin-grant-open'));
+    const dlg = await screen.findByTestId('admin-grant-dialog');
+    const select = within(dlg).getByTestId<HTMLSelectElement>('admin-grant-client');
+    await waitFor(() => expect(select.value).not.toBe(''));
+    const card = api.getDb().adminCustomers.find((c) => c.billingMode === 'recurring')!;
+    await user.selectOptions(select, card.id);
+    expect(within(dlg).getByTestId('admin-grant-summary')).toHaveTextContent('This client pays by card with a subscription that renews automatically');
+    expect(within(dlg).getByTestId('admin-grant-submit')).toBeDisabled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('the dialog opens on a client who can get a grant (not a card subscription)', async () => {
+    const user = userEvent.setup();
+    const api = adminApi();
+    renderApp('/admin/grants', api);
+    await user.click(await screen.findByTestId('admin-grant-open'));
+    const dlg = await screen.findByTestId('admin-grant-dialog');
+    const select = within(dlg).getByTestId<HTMLSelectElement>('admin-grant-client');
+    await waitFor(() => expect(select.value).not.toBe(''));
+    expect(api.getDb().adminCustomers.find((c) => c.id === select.value)?.billingMode).toBe('manual_renewal');
+    expect(within(dlg).getByTestId('admin-grant-submit')).toBeEnabled();
+  });
+
+  it('the grant summary promises no paused payments, in every language (AUD-024)', () => {
+    for (const lang of ['pl', 'en', 'de']) {
+      const T = consoleText(lang);
+      expect(T.gSummary, lang).not.toMatch(/wstrzyman|paused|pausiert|ausgesetzt/i);
+      expect(T.gRecurring, lang).toBeTruthy();
+    }
+    expect(consoleText('de').gSummary).not.toBe(consoleText('en').gSummary);
+    expect(consoleText('de').gRecurring).not.toBe(consoleText('en').gRecurring);
   });
 
   it('"Selected people" with nobody picked cannot be submitted', async () => {

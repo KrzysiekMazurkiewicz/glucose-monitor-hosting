@@ -148,6 +148,10 @@ export type ProblemCode =
   | 'price_not_purchasable'
   | 'invalid_instance_settings'
   | 'grant_not_found'
+  /** 409 POST /v1/admin/grants and …/extend: an unpaid order, failed provisioning or a deletion the customer asked for (GDPR); nothing is saved */
+  | 'grant_not_allowed'
+  /** 409 POST /v1/admin/grants and …/extend: the client pays by card with a subscription at the payment provider, which a grant does not pause; nothing is saved */
+  | 'grant_recurring_not_supported'
   | 'data_source_rejected'
   | 'check_throttled'
   | 'test_throttled'

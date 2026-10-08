@@ -1022,6 +1022,8 @@
   "problem_feature_not_in_region": "Ta funkcja nie jest dostępna w regionie, w którym przechowujemy dane tej osoby.",
   "problem_forbidden": "Nie masz dostępu do tej strony.",
   "problem_free_plan": "Plan darmowy nie wymaga płatności.",
+  "problem_grant_not_allowed": "Temu klientowi nie można teraz przyznać dostępu: zamówienie nie jest opłacone, zakładanie instancji się nie udało albo konto jest usuwane na prośbę klienta.",
+  "problem_grant_recurring_not_supported": "Ten klient płaci kartą w subskrypcji odnawianej automatycznie u operatora płatności. Dostęp specjalny nie wstrzymuje tych płatności, więc nie można go przyznać ani przedłużyć.",
   "problem_idempotency_in_progress": "To samo żądanie jest nadal przetwarzane. Chwilę poczekaj.",
   "problem_idempotency_key_invalid": "Nie udało się bezpiecznie wysłać żądania. Odśwież stronę i spróbuj ponownie.",
   "problem_idempotency_key_required": "Nie udało się bezpiecznie wysłać żądania. Odśwież stronę i spróbuj ponownie.",
