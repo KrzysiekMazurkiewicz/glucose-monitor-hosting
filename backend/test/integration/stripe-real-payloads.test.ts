@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHarness, placeOrder, subRow, type Harness, type OrderResult } from '../helpers/harness.js';
+import { runProviderCancellations } from '../../src/services/provider-cancellations.js';
 import {
   REAL, blikCheckoutCompleted, blikChargeRefunded, blikPiFailed, blikPiSucceeded, blikRefund, cardChargeRefunded, cardCheckoutCompleted, disputeCreated,
   invoice, sepaCheckoutCompleted, subscription, subscriptionPiSucceeded,
@@ -139,12 +140,14 @@ describe('Standard → Plus (przepływy 12 i 12b)', () => {
     expect(h.payments.cancelled).toEqual([]);
   });
 
-  it('nieudane anulowanie starej subskrypcji zostawia ślad w audycie', async () => {
+  it('nieudane anulowanie starej subskrypcji jest ponawiane i po 5 próbach zostawia ślad w audycie', async () => {
     const o = await plusUpgradeStarted();
     h.payments.cancelSubscription = async () => { throw new Error('stripe down'); };
     await deliver(plusInvoice(o.subscriptionId));
     expect((await subRow(h, o.subscriptionId)).plan_id).toBe('plus');
-    expect(await audits('subscription.provider_cancel_failed')).toEqual([{ entity_id: o.subscriptionId, meta: { providerSubId: REAL.cardSub } }]);
+    expect(await audits('subscription.provider_cancel_failed')).toEqual([]); // trwała kolejka (PR-14): kolejne próby z backoffem 1, 2, 4, 8 min
+    for (const min of [1, 2, 4, 8]) { h.clock.advance(min * 60_000); await runProviderCancellations(h.ctx); }
+    expect(await audits('subscription.provider_cancel_failed')).toEqual([{ entity_id: o.subscriptionId, meta: { providerSubId: REAL.cardSub, action: 'cancel', reason: 'plus_switch', attempts: 5 } }]);
   });
 });
 

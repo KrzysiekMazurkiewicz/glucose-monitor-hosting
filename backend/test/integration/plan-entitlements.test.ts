@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { seedPlans } from '../../src/seed.js';
 import { MIGRATIONS_DIR } from '../../src/db.js';
+import { runProviderCancellations } from '../../src/services/provider-cancellations.js';
 import { StripeFixtures, createHarness, payRecurring, placeOrder, stripeEvent, subRow, type Harness } from '../helpers/harness.js';
 import { IN_WINDOW, createKey, makeAdmin, runToEnd } from '../helpers/aaps.js';
 
@@ -506,12 +507,15 @@ describe('Standard kartą → Plus płatnością jednorazową (BLIK/P24): stara 
     expect(after.current_period_end).toEqual(before.current_period_end);
   });
 
-  it('błąd anulowania u dostawcy: audyt provider_cancel_failed, Plus zostaje opłacony i aktywny', async () => {
+  it('błąd anulowania u dostawcy: ponawiane z kolejki, po 5 próbach audyt provider_cancel_failed, Plus zostaje opłacony i aktywny', async () => {
     h.payments.cancelSubscription = async () => { throw new Error('stripe down'); };
     const o = await switchToPlusOnce();
     expect(await subRow(h, o.subscriptionId)).toMatchObject({ status: 'active', plan_id: 'plus', provider_sub_id: null });
-    const failed = (await h.ctx.db.query(`SELECT meta FROM audit_log WHERE action='subscription.provider_cancel_failed' AND entity_id=$1`, [o.subscriptionId])).rows;
-    expect(failed.map((r) => r.meta)).toEqual([{ providerSubId: 'sub_std_card' }]);
+    const failed = async () => (await h.ctx.db.query(`SELECT meta FROM audit_log WHERE action='subscription.provider_cancel_failed' AND entity_id=$1`, [o.subscriptionId])).rows.map((r) => r.meta);
+    expect(await failed()).toEqual([]); // trwała kolejka (PR-14): kolejne próby z backoffem 1, 2, 4, 8 min
+    for (const min of [1, 2, 4, 8]) { h.clock.advance(min * 60_000); await runProviderCancellations(h.ctx); }
+    expect(await failed()).toEqual([{ providerSubId: 'sub_std_card', action: 'cancel', reason: 'plus_switch_manual', attempts: 5 }]);
+    expect(await subRow(h, o.subscriptionId)).toMatchObject({ status: 'active', plan_id: 'plus' });
   });
 
   it('anulowane odnowienie Standardu, potem Plus kartą albo BLIK: Plus nie jest oznaczony jako anulowany (cancel_at_period_end=false)', async () => {
