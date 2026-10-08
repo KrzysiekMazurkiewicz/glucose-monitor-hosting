@@ -1,5 +1,5 @@
 import type { Ctx } from '../ctx.js';
-import type { AfterCommit, Tx } from '../db.js';
+import type { AfterCommit, Queryable, Tx } from '../db.js';
 import { addDays } from '../domain/time.js';
 import { transition, type SubEvent, type SubStatus, type Effect } from '../domain/state-machine.js';
 import { audit } from './audit.js';
@@ -182,5 +182,24 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
     await enqueueProviderAction(ctx, tx, after, { subscriptionId: sub.id, providerSubId: next.provider_sub_id, action: 'resume', reason: 'provision_ok' });
   }
   return { applied: true, sub: next, from: sub.status, to: res.to };
+}
+
+/**
+ * Subskrypcja cykliczna, której przypięta subskrypcja u dostawcy już się skończyła (AUD-013): `suspended` albo `scheduled_deletion` po retencji,
+ * a od zawieszenia (`suspended_at`) w audycie jest SUBSCRIPTION_ENDED. Oba źródła tego zdarzenia znaczą koniec u dostawcy: `customer.subscription.deleted`
+ * przypiętej subskrypcji (np. Stripe po nieudanych próbach) i koniec okresu po anulowaniu odnowienia (scheduler; Stripe kończy ją w tej samej chwili).
+ * Portal dostawcy jej nie wznowi, więc płatność to nowa sesja Checkout (`renew`), a jej faktura przepina `provider_sub_id` (`renewal_after_end`).
+ * Zawieszenie po karencji bez tego zdarzenia zostaje przy portalu: subskrypcja u dostawcy może dalej ponawiać płatność.
+ */
+export async function providerSubEnded(
+  q: Queryable, sub: Pick<SubRow, 'id' | 'status' | 'billing_mode' | 'provider_sub_id' | 'deletion_reason' | 'suspended_at'>,
+): Promise<boolean> {
+  if (sub.billing_mode !== 'recurring' || !sub.provider_sub_id || !sub.suspended_at) return false;
+  if (sub.status !== 'suspended' && !(sub.status === 'scheduled_deletion' && sub.deletion_reason === 'retention')) return false;
+  const r = await q.query(
+    `SELECT 1 FROM audit_log WHERE entity_type='subscription' AND entity_id=$1 AND action='subscription.SUBSCRIPTION_ENDED' AND at >= $2 LIMIT 1`,
+    [sub.id, sub.suspended_at],
+  );
+  return (r.rowCount ?? 0) > 0;
 }
 

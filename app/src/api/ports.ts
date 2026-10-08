@@ -240,7 +240,10 @@ export interface GlucoApi {
   getSubscription(o?: CallOptions & { subscriptionId?: string }): Promise<SubscriptionDto>;
   /** POST /v1/checkout – Idempotency-Key required; paid plan → payment.checkoutUrl (one redirect to Stripe Checkout) */
   checkout(req: CheckoutRequest, key: string): Promise<CheckoutResponseDto>;
-  /** POST /v1/me/renew – Idempotency-Key required; only billingMode=manual_renewal; 409 suspended_by_admin for admin suspensions */
+  /**
+   * POST /v1/me/renew – Idempotency-Key required; billingMode=manual_renewal, or a recurring subscription whose provider subscription ended
+   * (`providerSubscriptionEnded`: a new checkout of the same subscription, only a method that renews automatically); 409 suspended_by_admin for admin suspensions
+   */
   renew(req: RenewRequest, key: string, subscriptionId?: string): Promise<RenewResponseDto>;
   /** POST /v1/me/cancel – end one subscription at period end (`cancel_at_period_end`). The person stays listed until then. Trial (`trial-14d`) is allowed. */
   cancelSubscription(subscriptionId?: string): Promise<SubscriptionDto>;

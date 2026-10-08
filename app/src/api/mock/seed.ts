@@ -194,6 +194,8 @@ export interface CustomerSeed {
   deletionInDays?: number;
   /** `scheduled_deletion`: the deletion is scheduled (GDPR request or retention over) → `deletionScheduled` */
   deletionScheduled?: boolean;
+  /** suspended automatic renewal whose provider subscription ended (an expired card the provider gave up on): "Pay and resume" = a new checkout */
+  providerEnded?: boolean;
   /** access granted by GlucareHub (admin): `until` in days from now, null = no end date */
   grant?: { plan: 'hosting' | 'plus'; untilDays: number | null; reason?: 'tester' | 'foundation' | 'family' | 'compensation' | 'other'; instanceIds?: string[] | null };
   /**
@@ -235,6 +237,7 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
     nextBillingAt: pastDue || suspended || o.canceled || trial || manual ? null : addDaysIso(23, now),
     cancelAtPeriodEnd: !!o.canceled,
     renewalRequired: manual && reason !== 'admin' && status !== 'pending',
+    providerSubscriptionEnded: suspended && billingMode === 'recurring' && !!o.providerEnded,
     graceUntil: pastDue ? addDaysIso(5, now) : null,
     suspendedAt: suspended ? addDaysIso(-suspendedAgo, now) : null,
     suspensionReason: reason,
@@ -261,6 +264,7 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
   db.account = { id: 'acc_demo', email, locale: 'en', timezone: 'Europe/Warsaw', country: 'PL', createdAt: addDaysIso(-70, now) };
   db.subscription = subscription;
   db.instance = instance;
+  db.trialUsed = trial;
   db.invoices = makeInvoices(plan, method, pastDue);
   db.backups = makeBackups();
   if (o.confirming) {

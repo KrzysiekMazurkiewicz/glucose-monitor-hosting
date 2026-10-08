@@ -264,7 +264,9 @@ describe('Idempotency-Key on payment operations and provisioning', () => {
     expect(again.json.subscriptionId).toBe(o.subscriptionId);
     expect(await n('SELECT count(*)::int AS n FROM instances')).toBe(1);
     expect((await instRow(h, o.instanceId)).subdomain).toBe('second-try');
-    await payRecurring(h, o, { amount: 1499, currency: 'pln' }); await h.queue.drain();
+    // zamówienie BLIK jednorazowo płaci payment_intent.succeeded (faktura cykliczna na subskrypcji płaconej ręcznie to manual_review, AUD-057)
+    await h.postWebhook(stripeEvent('payment_intent.succeeded', StripeFixtures.paymentIntentSucceeded({ piId: 'pi_second_try', subscriptionId: o.subscriptionId, amount: 1499, currency: 'pln' }), { created: h.clock.now() }));
+    await h.queue.drain();
     const third = await h.api('POST', '/v1/checkout', { token: o.token, headers: { 'idempotency-key': randomUUID() }, body: body('third-try') });
     expect(third.status).toBe(201);
     expect(third.json.subscriptionId).not.toBe(o.subscriptionId);

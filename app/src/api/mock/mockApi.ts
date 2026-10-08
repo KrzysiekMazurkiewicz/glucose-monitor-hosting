@@ -485,6 +485,7 @@ export class MockApi implements GlucoApi {
       sub.graceUntil = null;
       sub.deletionScheduled = false;
       sub.cancelAtPeriodEnd = false;
+      sub.providerSubscriptionEnded = false;
       sub.currentPeriodEnd = end;
       sub.nextBillingAt = cs.billingMode === 'recurring' ? end : null;
       sub.renewalRequired = cs.billingMode === 'manual_renewal';
@@ -1078,11 +1079,15 @@ export class MockApi implements GlucoApi {
       const country = db.account?.country ?? orderCountry ?? null;
       this.assertCountryOpen(country);
       if (db.adminCustomers.some((c) => c.subdomain === sd)) fail('subdomain_taken', 409, 'Subdomain is already taken');
+      // backend: one free trial per account (AUD-058), refused after the instance limit and the capacity; here before the focus swap below, so a refused order changes nothing
+      const trialTaken = plan.priceMinor === 0 && db.trialUsed === true;
+      const refuseTrial = () => fail('trial_already_used', 409, 'This account has already used its free trial – choose a paid plan');
       if (!live) {
         if (all.some((x) => x.status === 'past_due' || x.status === 'suspended' || x.deletionScheduled)) {
           fail('outstanding_payment', 409, 'Settle the unpaid instance first');
         }
         if (all.length >= MAX_INSTANCES) fail('instance_limit_reached', 409, 'Instance limit reached', { limit: MAX_INSTANCES });
+        if (trialTaken) refuseTrial();
         if (db.subscription) {
           // the new instance takes the focus; the current one joins the others
           db.others = [...(db.others ?? []), { subscription: db.subscription, instance: db.instance, backups: db.backups, provisioning: db.provisioning }];
@@ -1093,6 +1098,7 @@ export class MockApi implements GlucoApi {
         }
       }
       if (!live && db.capacity.taken >= db.capacity.total) fail('capacity_full', 409, 'No free slots – join the waitlist');
+      if (live && trialTaken) refuseTrial();
       // the order goes through: an account that had no country keeps the one it ordered with (a refused order saves nothing, as the backend rolls the transaction back)
       if (db.account && !db.account.country && country) db.account.country = country;
       const method: PaymentMethodType = req.method ?? 'card';
@@ -1115,6 +1121,7 @@ export class MockApi implements GlucoApi {
         nextBillingAt: null,
         cancelAtPeriodEnd: false,
         renewalRequired: false,
+        providerSubscriptionEnded: false,
         graceUntil: null,
         suspendedAt: null,
         suspensionReason: null,
@@ -1140,6 +1147,7 @@ export class MockApi implements GlucoApi {
       let payment: PaymentInfoDto;
       if (free) {
         // price 0 → no provider (202): the trial period is activated at once and the instance is built
+        db.trialUsed = true;
         payment = { method: 'none', provider: null, billingMode, blikMode: null, amountMinor: 0, currency: plan.currency, checkoutUrl: null };
         const end = addDaysIso(plan.intervalCount);
         db.subscription.currentPeriodEnd = end;
@@ -1159,14 +1167,19 @@ export class MockApi implements GlucoApi {
       const sub = this.sub(subscriptionId);
       if (req.method) this.assertMethodAvailable(req.method);
       if (sub.suspensionReason === 'admin') suspendedByAdmin();
-      if (sub.billingMode !== 'manual_renewal') fail('not_manual_renewal', 409, 'This subscription renews automatically');
+      // backend (AUD-013): a recurring subscription whose provider subscription ended gets a new checkout of the same subscription, renewing automatically
+      const restart = sub.billingMode === 'recurring' && sub.providerSubscriptionEnded === true;
+      if (sub.billingMode !== 'manual_renewal' && !restart) fail('not_manual_renewal', 409, 'This subscription renews automatically');
       if (sub.status !== 'active' && sub.status !== 'past_due' && sub.status !== 'suspended') fail('renewal_not_allowed', 409, 'Renewal is not possible in the current state');
       const plan = this.lookup(sub.plan.id, sub.plan.interval, sub.plan.currency);
       if (!plan || plan.priceMinor === 0) fail('free_plan', 409, 'Free plan cannot be renewed with a payment');
       const method: PaymentMethodType = req.method ?? 'blik';
       this.assertCurrencySupported(method, plan);
+      if (restart && methodMode(method, this.db.flags, plan.currency) !== 'recurring') {
+        fail('method_not_available', 422, `Payment method ${method} does not renew automatically – choose one that does`, { method });
+      }
       this.db.counters.renewals += 1;
-      return { subscriptionId: sub.id, payment: this.startCheckout('renewal', method, plan, 'manual_renewal', req.promoCode) };
+      return { subscriptionId: sub.id, payment: this.startCheckout('renewal', method, plan, restart ? 'recurring' : 'manual_renewal', req.promoCode) };
     });
   }
 

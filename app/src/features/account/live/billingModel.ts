@@ -50,6 +50,12 @@ export function shownTier(sub: SubscriptionDto): PlanTier {
   return a.source === 'grant' ? a.tier : tierOf(sub.plan);
 }
 
+/**
+ * an automatic renewal that ended at the payment provider (an expired card after the provider gave up, a cancelled renewal): "Pay and resume"
+ * opens a new checkout of the same subscription (POST /v1/me/renew), because the provider's payment portal cannot restart it
+ */
+export const renewalEnded = (sub: SubscriptionDto) => sub.billingMode === 'recurring' && sub.providerSubscriptionEnded === true;
+
 /** what the customer can do about the payment of one instance; `renew` = pay ahead (manual renewal), opens the same dialog as `pay` */
 export type RowAction = 'upgrade' | 'pay' | 'resume' | 'renew' | null;
 

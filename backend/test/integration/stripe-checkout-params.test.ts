@@ -88,3 +88,17 @@ describe('Checkout: sesja zamówienia kończy się przed TTL zamówienia (AUD-03
     expect(sent.map((x) => x.path)).toEqual(['/v1/checkout/sessions/cs_test_local/expire']);
   });
 });
+
+describe('Checkout: wznowienie po końcu subskrypcji cyklicznej (AUD-013)', () => {
+  it('tryb subskrypcji, ta sama cena (price_data) i gh_kind=renewal w metadanych sesji i subskrypcji: z subskrypcji biorą je faktury, po nich webhook przepina provider_sub_id', async () => {
+    const f = await checkout({ billingMode: 'recurring', method: 'card', kind: 'renewal' });
+    expect(f.get('mode')).toBe('subscription');
+    expect(f.get('line_items[0][price_data][unit_amount]')).toBe('349');
+    expect(f.get('line_items[0][price_data][recurring][interval]')).toBe('month');
+    for (const k of ['metadata', 'subscription_data[metadata]']) {
+      expect(f.get(`${k}[gh_kind]`), k).toBe('renewal');
+      expect(f.get(`${k}[gh_billing_mode]`), k).toBe('recurring');
+      expect(f.get(`${k}[gh_subscription_id]`), k).toBe(base.subscriptionId);
+    }
+  });
+});
