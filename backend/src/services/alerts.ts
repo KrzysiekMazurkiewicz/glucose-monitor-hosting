@@ -14,7 +14,7 @@ import { applyModeToRules, closeStaleActivations, DEFAULT_SNOOZE_MIN, loadActive
 import { TelegramApiError, type TelegramButton, type TelegramUpdate } from '../ports.js';
 import {
   actBody, actionToken, CHANNEL_KINDS, channelBody, channelPatch, confirmDelivery, dropPushDevice, loadRecipients, monthStart, nextCreatedAt, normalizeAddress, parseActionToken, pushCanSend,
-  recipientBody, recordDelivery, SMS_OUTSIDE_LIMIT, smsAvailable, smsSenderFor, smsUsage, targetsOf, updateDeliveryByProvider,
+  recipientBody, recordDelivery, SMS_OUTSIDE_LIMIT, smsAvailable, smsSenderFor, smsSenderTakesReplies, smsUsage, targetsOf, updateDeliveryByProvider,
   type ChannelKind, type ChannelRow, type RecipientRow, type Target, type Units,
 } from './alert-channels.js';
 import { countPushDevices } from './push.js';
@@ -1029,19 +1029,20 @@ async function shiftNote(ctx: Ctx, accountId: string, instanceId: string, rule: 
 
 /**
  * SMS: krótko, bez wartości glikemii (treść nieszyfrowana, u operatora i na ekranie blokady) – osoba, rodzaj alarmu, jak odpowiedzieć.
- * `1` = Zajmuję się, `2` = Drzemka (odpowiedź trafia webhookiem Twilio do handleSmsInbound).
+ * `1` = Zajmuję się, `2` = Drzemka (odpowiedź trafia webhookiem Twilio do handleSmsInbound). `replies: false` – nadawca alfanumeryczny, który
+ * odpowiedzi nie odbiera (smsSenderTakesReplies): bez instrukcji odpowiedzi, link do panelu zostaje.
  */
-export function smsText(rule: AlertRule | 'test' | 'resolved', o: { person: string; value: number | null; locale: string; brand: string; ofRule?: AlertRule | null; onCall?: boolean; escalated?: boolean; link?: string | null; fetchFailed?: boolean }): string {
+export function smsText(rule: AlertRule | 'test' | 'resolved', o: { person: string; value: number | null; locale: string; brand: string; ofRule?: AlertRule | null; onCall?: boolean; escalated?: boolean; link?: string | null; fetchFailed?: boolean; replies?: boolean }): string {
   const loc: 'pl' | 'en' = o.locale?.startsWith('pl') ? 'pl' : 'en';
-  const reply = T(loc, 'Odpowiedz 1 = zajmuję się, 2 = drzemka.', 'Reply 1 = on it, 2 = snooze.');
-  const link = o.link ? ` ${o.link}` : '';
-  if (rule === 'test') return T(loc, `${o.brand} TEST: ${o.person} – niski cukier (przykład). ${reply}`, `${o.brand} TEST: ${o.person} – low glucose (example). ${reply}`);
+  const reply = o.replies === false ? '' : T(loc, 'Odpowiedz 1 = zajmuję się, 2 = drzemka.', 'Reply 1 = on it, 2 = snooze.');
+  const tail = [reply, o.link].filter(Boolean).join(' ');
+  if (rule === 'test') return T(loc, `${o.brand} TEST: ${o.person} – niski cukier (przykład).`, `${o.brand} TEST: ${o.person} – low glucose (example).`) + (reply ? ` ${reply}` : '');
   if (rule === 'resolved') return T(loc, `${o.brand}: ${o.person} – koniec alarmu: ${ruleLabel(o.ofRule ?? 'low', loc)}.`, `${o.brand}: ${o.person} – alarm over: ${ruleLabel(o.ofRule ?? 'low', loc)}.`);
   const what = rule !== 'no_data' ? ruleLabel(rule, loc)
     : o.fetchFailed ? T(loc, `brak odczytów od ${o.value ?? 0} min – nie możemy pobrać danych z Nightscouta`, `no readings for ${o.value ?? 0} min – we can't fetch data from Nightscout`)
       : T(loc, `brak odczytów od ${o.value ?? 0} min`, `no readings for ${o.value ?? 0} min`);
   const note = o.escalated ? T(loc, ' Bez reakcji dyżuru – alarm do wszystkich.', ' No answer from on-call – alarm to everyone.') : o.onCall ? T(loc, ' Masz dyżur.', ' You are on call.') : '';
-  return `${o.brand}: ${o.person} – ${what}.${note} ${reply}${link}`;
+  return `${o.brand}: ${o.person} – ${what}.${note}${tail ? ` ${tail}` : ''}`;
 }
 
 /** payload Web Push (JSON): tytuł i treść jak w e-mailu (w jednostce i języku odbiorcy), przyciski akcji, token do /v1/alerts/act */
@@ -1373,7 +1374,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
             fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'sms', name: t.recipient.name, status: 'skipped', error: from ? 'sms_limit' : 'no_sender' });
             break;
           }
-          const text = smsText(r.rule, { person: personOf(x.subdomain), value: r.value, locale: xr.locale, brand: ctx.config.brand, ofRule: r.of_rule, onCall: !!r.only_recipient && isAlarm, escalated: r.escalated, link: isAlarm && panel ? `${panel}/dashboard/today` : null, fetchFailed: x.fetch_failed });
+          const text = smsText(r.rule, { person: personOf(x.subdomain), value: r.value, locale: xr.locale, brand: ctx.config.brand, ofRule: r.of_rule, onCall: !!r.only_recipient && isAlarm, escalated: r.escalated, link: isAlarm && panel ? `${panel}/dashboard/today` : null, fetchFailed: x.fetch_failed, replies: smsSenderTakesReplies(from) });
           const res = await ctx.sms!.send(t.channel.address, text, { from, statusCallbackUrl: `${ctx.config.publicApiUrl}/v1/webhooks/twilio/status` });
           if (res.ok) {
             done(t, 'sms', 'ok');

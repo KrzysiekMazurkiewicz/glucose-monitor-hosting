@@ -66,6 +66,12 @@ export function smsSenderFor(config: Pick<AppConfig, 'sms'>, to: string): string
   return config.sms.senders[regionOfPhone(to)] ?? config.sms.senders.default ?? null;
 }
 
+/**
+ * Odpowiedź „1” / „2” dochodzi tylko do nadawcy-numeru (E.164). Nazwa alfanumeryczna (na produkcji „GlucareHub”, decyzja właściciela 8.10.2026)
+ * nie odbiera SMS-ów, więc alarm z takiego nadawcy nie obiecuje odpowiedzi (smsText `replies`).
+ */
+export const smsSenderTakesReplies = (from: string) => /^\+[1-9]\d{6,14}$/.test(from);
+
 export const smsAvailable = (config: Pick<AppConfig, 'sms'>) => !!config.sms.accountSid && !!config.sms.authToken && Object.keys(config.sms.senders).length > 0;
 /** alarm może wyjść push-em: komplet VAPID (klucz publiczny, prywatny i nadawca; loadConfig wyłącza kanał przy zestawie częściowym albo błędnym, `config.channelIssues.push`) */
 export const pushCanSend = (config: Pick<AppConfig, 'push'>) => !!config.push.publicKey && !!config.push.privateKey && !!config.push.subject;

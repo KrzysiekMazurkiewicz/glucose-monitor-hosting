@@ -66,6 +66,13 @@ SMS again. Telegram, push and e-mail keep repeating every hour; the first alarm 
 **An SMS never carries the glucose value** (unencrypted transport, visible on the lock screen): only the person, the kind of alarm and how
 to reply.
 
+**Alphanumeric sender: no reply instruction** (owner's decision, 8 Oct 2026, PR-12). In production the sender is the name "GlucareHub"
+(`TWILIO_FROM=GlucareHub`, sending to Poland only), which cannot receive SMS, so "1" / "2" would never arrive. When the sender of a
+message is not an E.164 number (`smsSenderTakesReplies`), the alarm and test SMS leave out "Reply 1 = on it, 2 = snooze"; the panel link
+stays. With a number in `TWILIO_FROM` / `TWILIO_SENDERS` replies work as before. "On it" for an SMS-only person then needs another
+channel (the on-call escalation still fires after `escalateMin`); a tokenised "On it" link in the SMS is a separate topic (longer SMS,
+higher cost).
+
 ## Push: one store of devices
 
 The devices live **only** in `push_subscriptions` (migration 042: `PUT` / `DELETE /v1/me/push-subscriptions`, the same call the *Install the
@@ -220,7 +227,7 @@ Ustalenia przeglądu QA (qa-p15) świadomie niepoprawiane przed scaleniem. Czę�
 ### SMS: treść i koszt (Q12)
 - Wszystkie szablony SMS idą w UCS-2 (półpauza „–” i polskie znaki), więc 112–131 znaków to 2 segmenty = dwukrotny koszt; tekst z samego ASCII mieści się w jednym segmencie.
 - Notki „X zajmuje się” wysyłane SMS-em nie mają `statusCallbackUrl`: ich koszt i status nigdy nie dopiszą się do `alert_deliveries`.
-- „Odpowiedz 1 = zajmuję się, 2 = drzemka” jest w treści także przy nadawcy alfanumerycznym, który nie odbiera odpowiedzi; odpowiedzi działają z numerem w `TWILIO_FROM` / `TWILIO_SENDERS`.
+- ~~„Odpowiedz 1 = zajmuję się, 2 = drzemka” jest w treści także przy nadawcy alfanumerycznym~~ – od PR-12 SMS z nadawcy alfanumerycznego jej nie ma (odpowiedzi działają tylko z numerem w `TWILIO_FROM` / `TWILIO_SENDERS`). Podpowiedź w panelu przy polu numeru („Odpowiedź „1” na SMS = „Zajmuję się”…”) nadal ją obiecuje – do poprawki we froncie (API nie mówi dziś, jakiego typu jest nadawca).
 
 ### Push: urządzenia i klucze
 - **Limit 10 urządzeń (F3):** przy zapisie 11. wypada najdawniej ZAPISANE urządzenie. Front woła `PUT /v1/me/push-subscriptions` tylko przy ręcznym włączeniu, więc `last_seen_at` to czas zapisu,
@@ -244,7 +251,7 @@ Dziś numer odbiorcy nie jest weryfikowany (żaden opt-in), przyjmuje się dowol
 to wektor kosztu (SMS pumping) i spamu (np. nękanie przyciskiem „Test”). Przed włączeniem Twilio na produkcji:
 1. weryfikacja numeru (kod weryfikacyjny albo SMS powitalny z opt-out), zanim numer dostanie alarmy;
 2. `SMS_MONTHLY_LIMITS` świadomie: trial 10–20 (np. `trial=15,standard=30,plus=100`), bo SMS-y kont próbnych idą na koszt firmy (DECYZJA właściciela: limit zostaje po stronie właściciela, kod bez zmian). PR-12: limity planów bez zmian, ale „brak danych” zużywa ich mniej (pierwsza doba: SMS co 3 h zamiast co godzinę, czyli do 8 na odbiorcę; potem raz na dobę), a bardzo niski cukier idzie poza limitem – limit nie ogranicza już kosztu SMS konta, więc budżet dzienny w Twilio (p. 3) jest jedynym górnym ogranicznikiem;
-3. Twilio Geo Permissions ograniczone do krajów obsługiwanych (PL / EU / US) i budżet dzienny (Usage Triggers);
+3. Twilio Geo Permissions ograniczone do krajów obsługiwanych (na start tylko Polska, nadawca alfanumeryczny „GlucareHub” – decyzja właściciela 8.10.2026) i budżet dzienny (Usage Triggers);
 4. umowa powierzenia przetwarzania (DPA) z Twilio, jak z Resend;
 5. pamiętać, że test z panelu liczy się do limitu i może go wyczerpać;
 6. ~~odbiorca tylko-SMS po wyczerpaniu limitu dostaje `skipped` / `sms_limit` bez powiadomienia właściciela~~ – zrobione w PR-12: bardzo niski cukier idzie SMS-em zawsze (poza limitem), a właściciel dostaje raz na miesiąc limitu powiadomienie bezpłatnym kanałem (Telegram / push, inaczej e-mail). „Brak danych” zostaje w limicie (decyzja do potwierdzenia, czy pierwsza doba też ma iść poza limitem); pozostałe reguły po wyczerpaniu dalej `skipped` / `sms_limit`.

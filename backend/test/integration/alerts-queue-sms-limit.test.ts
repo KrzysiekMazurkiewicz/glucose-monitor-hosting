@@ -246,3 +246,21 @@ describe('Zapis wyniku po każdym kanale (AUD-064)', () => {
     expect(await row(h, id)).toMatchObject({ status: 'sent', attempts: 2 });
   });
 });
+
+describe('Treść SMS-a a nadawca (decyzja właściciela 8.10.2026: na produkcji nadawca alfanumeryczny „GlucareHub”)', () => {
+  for (const [sender, replies] of [['+48500100200', true], ['GlucareHub', false]] as const) {
+    it(`nadawca ${sender}: instrukcja „Odpowiedz 1 / 2” ${replies ? 'jest' : 'nie ma jej'}, link do panelu zostaje`, async () => {
+      h = await createHarness({ env: { ...CHANNELS_ENV, TWILIO_FROM: sender, APP_URL: 'https://app.example.test' } });
+      const a = await family(h);
+      await babcia(h, a.token);
+      await queue(h, a.instanceId, 'urgent_low', { sms: true });
+      await flushAlerts(h.ctx);
+      const [sms] = smsTo(h, BABCIA_SMS);
+      expect(sms!.from).toBe(sender);
+      expect(sms!.text).toContain('bardzo niski cukier');
+      expect(sms!.text).toContain('https://app.example.test/dashboard/today');
+      if (replies) expect(sms!.text).toContain('Odpowiedz 1 = zajmuję się, 2 = drzemka.');
+      else expect(sms!.text).not.toMatch(/Odpowiedz|Reply|1 = /);
+    });
+  }
+});
