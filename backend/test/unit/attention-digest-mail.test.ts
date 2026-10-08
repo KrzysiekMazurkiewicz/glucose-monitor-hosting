@@ -51,11 +51,11 @@ describe('szablon ops_attention_digest', () => {
       template: 'ops_attention_digest',
       payload: payload('pl', {
         total: 9,
-        items: [...items, { key: 'reconcileFailed', count: 2 }, { key: '<script>alert(1)</script>', count: 3 }, { key: 'x', count: -1 }, { key: 'y', count: 'NaN' }, 'nie obiekt', null],
+        items: [...items, { key: 'futureSource', count: 2 }, { key: '<script>alert(1)</script>', count: 3 }, { key: 'x', count: -1 }, { key: 'y', count: 'NaN' }, 'nie obiekt', null],
         panelUrl: 'javascript:alert(1)',
       }),
     });
-    expect(m.text).toMatch(/Inne sprawy \(reconcileFailed\): 2/);
+    expect(m.text).toMatch(/Inne sprawy \(futureSource\): 2/);
     expect(m.text).toMatch(/Inne sprawy: 3/); // klucz spoza [A-Za-z0-9] nie trafia do maila
     expect(m.text).not.toMatch(/Inne sprawy[^\n]*(\(x\)|\(y\))/);
     expect(`${m.text}${m.html}`).not.toContain('<script>');

@@ -38,6 +38,7 @@ const DIGEST_LINES: Record<string, [pl: string, en: string]> = {
   failedWebhooks: ['Zdarzenia płatności zakończone błędem (do ponowienia): {n}', 'Payment events that ended with an error (to retry): {n}'],
   failedProvisioning: ['Klienci, którym nie udało się utworzyć usługi (po wpłacie albo na okres próbny): {n}', 'Customers whose service could not be created (after a payment or for a trial): {n}'],
   failedCancellations: ['Anulowania u operatora płatności, które się nie udały (klient może być dalej obciążany): {n}', 'Cancellations at the payment provider that failed (the customer may still be charged): {n}'],
+  reconcileFailed: ['Osoby bez działającego Nightscouta mimo kilku prób odtworzenia kontenera (ich alarmy mogą nie działać): {n}', 'People without a working Nightscout despite several attempts to restore the container (their alarms may not work): {n}'],
 };
 
 const TEMPLATES: Record<string, Builder> = {

@@ -3635,7 +3635,7 @@ export class MockApi implements GlucoApi {
     this.persist(this.db);
   }
 
-  /** GET /admin/attention: the same four sources as the server (events to review, failed events, failed set-ups, failed provider orders) */
+  /** GET /admin/attention: the same sources as the server (events to review, failed events, failed set-ups, failed provider orders, containers that could not be restored) */
   async getAdminAttention(o?: CallOptions): Promise<AdminAttentionDto> {
     await this.gate(o);
     this.requireAdmin();
@@ -3645,6 +3645,8 @@ export class MockApi implements GlucoApi {
       { key: 'failedWebhooks', count: events.filter((w) => w.status === 'failed').length },
       { key: 'failedProvisioning', count: this.db.adminCustomers.filter((c) => c.provisioningFailed).length },
       { key: 'failedCancellations', count: this.console().failedCancellations ?? 0 },
+      // the demo has no person whose container failed to come back (PR-17)
+      { key: 'reconcileFailed', count: 0 },
     ];
     return { total: sources.reduce((a, s) => a + s.count, 0), sources };
   }

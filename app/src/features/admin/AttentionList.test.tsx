@@ -105,11 +105,11 @@ describe('needs attention – events that wait for a human (AUD-020)', () => {
 
   it('a key the console does not know yet is still a row (a new source of the server is never hidden)', async () => {
     const api = withConsole(undefined);
-    vi.spyOn(api, 'getAdminAttention').mockResolvedValue({ total: 3, sources: [{ key: 'reconcileFailed', count: 3 }] });
+    vi.spyOn(api, 'getAdminAttention').mockResolvedValue({ total: 3, sources: [{ key: 'futureSource', count: 3 }] });
     renderApp('/admin', api);
-    await waitFor(() => expect(keys()).toContain('s:reconcileFailed'));
-    expect(row('s:reconcileFailed')).toHaveTextContent('Cases to check: 3');
-    expect(row('s:reconcileFailed')).toHaveTextContent('reconcileFailed');
+    await waitFor(() => expect(keys()).toContain('s:futureSource'));
+    expect(row('s:futureSource')).toHaveTextContent('Cases to check: 3');
+    expect(row('s:futureSource')).toHaveTextContent('futureSource');
   });
 
   it('when the cases cannot be read the list says so (and can read again) instead of passing for a complete one', async () => {

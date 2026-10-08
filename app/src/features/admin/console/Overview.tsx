@@ -18,7 +18,7 @@ export interface AttentionItem { key: string; dot: string; t: string; d: string;
 export const attentionCount = (items: AttentionItem[]): number => items.reduce((a, i) => a + (i.n ?? 1), 0);
 
 /** where a summary row of a source of the server leads (the source's own screen; anything this console does not know yet goes to Payments) */
-const SOURCE_SCREEN: Record<string, Screen> = { manualReview: 'payments', failedWebhooks: 'payments', failedProvisioning: 'clients', failedCancellations: 'logs' };
+const SOURCE_SCREEN: Record<string, Screen> = { manualReview: 'payments', failedWebhooks: 'payments', failedProvisioning: 'clients', failedCancellations: 'logs', reconcileFailed: 'resources' };
 
 /** the first rows of the list are shown; "Show the other" opens the rest (an incident can bring dozens of cases) */
 const ATTENTION_ROWS = 8;

@@ -44,7 +44,7 @@ const digests = async (hh: Harness) =>
   (await hh.ctx.db.query(`SELECT to_email, template, payload, dedupe_key FROM email_outbox WHERE template='ops_attention_digest' ORDER BY id`)).rows as { to_email: string; template: string; payload: DigestPayload; dedupe_key: string }[];
 const state = async (hh: Harness) => (await hh.ctx.db.query(`SELECT value FROM admin_settings WHERE key='attention_digest'`)).rows[0]?.value as { lastCheckedAt?: string; lastSentAt?: string | null } | undefined;
 const ALL: Cases = { review: 2, failed: 1, provisioning: 1, cancellations: 1 };
-const COUNTS = [{ key: 'manualReview', count: 2 }, { key: 'failedWebhooks', count: 1 }, { key: 'failedProvisioning', count: 1 }, { key: 'failedCancellations', count: 1 }];
+const COUNTS = [{ key: 'manualReview', count: 2 }, { key: 'failedWebhooks', count: 1 }, { key: 'failedProvisioning', count: 1 }, { key: 'failedCancellations', count: 1 }, { key: 'reconcileFailed', count: 0 }];
 
 describe('dzienny mail o sprawach płatniczych czekających na człowieka', () => {
   it('raz na dobę: pierwszy tick wysyła, kolejne w ciągu doby nie, po dobie idzie drugi; mail leci przez outbox w tym samym ticku', async () => {
@@ -85,7 +85,7 @@ describe('dzienny mail o sprawach płatniczych czekających na człowieka', () =
     await openCases(h, { review: 1 });
     h.clock.advance(HOUR);
     expect((await tick(h)).attentionDigest).toMatchObject({ sent: 1, reason: 'sent', total: 1 });
-    expect((await digests(h))[0]!.payload.items).toEqual([{ key: 'manualReview', count: 1 }, { key: 'failedWebhooks', count: 0 }, { key: 'failedProvisioning', count: 0 }, { key: 'failedCancellations', count: 0 }]);
+    expect((await digests(h))[0]!.payload.items).toEqual([{ key: 'manualReview', count: 1 }, { key: 'failedWebhooks', count: 0 }, { key: 'failedProvisioning', count: 0 }, { key: 'failedCancellations', count: 0 }, { key: 'reconcileFailed', count: 0 }]);
 
     // sprawa rozwiązana przed końcem doby: po dobie nic nie idzie
     await h.ctx.db.query(`UPDATE webhook_events SET status='processed' WHERE status='manual_review'`);

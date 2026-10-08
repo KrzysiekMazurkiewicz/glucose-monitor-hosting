@@ -240,7 +240,7 @@ describe('GET /v1/admin/attention: liczniki z jednej listy źródeł (PR-19)', (
     const a = await makeAdmin();
     expect((await h.api('GET', '/v1/admin/attention', { token: a.token })).json).toEqual({
       total: 0,
-      sources: [{ key: 'manualReview', count: 0 }, { key: 'failedWebhooks', count: 0 }, { key: 'failedProvisioning', count: 0 }, { key: 'failedCancellations', count: 0 }],
+      sources: [{ key: 'manualReview', count: 0 }, { key: 'failedWebhooks', count: 0 }, { key: 'failedProvisioning', count: 0 }, { key: 'failedCancellations', count: 0 }, { key: 'reconcileFailed', count: 0 }],
     });
     const ins = (id: string, status: string) => h.ctx.db.query(`INSERT INTO webhook_events(provider, event_id, type, payload, received_at, status) VALUES ('stripe', $1, 'invoice.paid', '{}', now(), $2)`, [id, status]);
     await ins('evt_m1', 'manual_review');
@@ -254,22 +254,35 @@ describe('GET /v1/admin/attention: liczniki z jednej listy źródeł (PR-19)', (
       `INSERT INTO provider_cancellations(subscription_id, provider_sub_id, action, reason, status, attempts, next_attempt_at, created_at) VALUES ($1, 'sub_x1', 'cancel', 'purge_gdpr', 'failed', 5, now(), now()), ($1, 'sub_x2', 'pause', 'provision_failed', 'pending', 1, now(), now())`,
       [o2.subscriptionId],
     );
+    // integracja z PR-17: kontener, którego nie udało się odtworzyć 3 razy z rzędu, to sprawa; 2 porażki jeszcze nie, instancja usunięta też nie
+    const o3 = await placeOrder(h);
+    const o4 = await placeOrder(h);
+    const o5 = await placeOrder(h);
+    await h.ctx.db.query(`UPDATE instances SET reconcile_failures=3, reconcile_failed_at=now() WHERE id=$1`, [o3.instanceId]);
+    await h.ctx.db.query(`UPDATE instances SET reconcile_failures=2, reconcile_failed_at=now() WHERE id=$1`, [o4.instanceId]);
+    await h.ctx.db.query(`UPDATE instances SET reconcile_failures=5, status='deleted' WHERE id=$1`, [o5.instanceId]);
     const r = await h.api('GET', '/v1/admin/attention', { token: a.token });
     expect(r.status).toBe(200);
     expect(r.json).toEqual({
-      total: 5,
-      sources: [{ key: 'manualReview', count: 2 }, { key: 'failedWebhooks', count: 1 }, { key: 'failedProvisioning', count: 1 }, { key: 'failedCancellations', count: 1 }],
+      total: 6,
+      sources: [{ key: 'manualReview', count: 2 }, { key: 'failedWebhooks', count: 1 }, { key: 'failedProvisioning', count: 1 }, { key: 'failedCancellations', count: 1 }, { key: 'reconcileFailed', count: 1 }],
     });
+    // udany reconcile zeruje licznik (orchestrator/reconcile.ts), więc sprawa znika sama
+    await h.ctx.db.query(`UPDATE instances SET reconcile_failures=0, reconcile_failed_at=NULL WHERE id=$1`, [o3.instanceId]);
+    expect((await h.api('GET', '/v1/admin/attention', { token: a.token })).json.sources.at(-1)).toEqual({ key: 'reconcileFailed', count: 0 });
     expect((await h.api('GET', '/v1/admin/attention')).status).toBe(401);
     expect((await h.api('GET', '/v1/admin/attention', { token: (await h.signup()).token })).status).toBe(403);
   });
 
-  it('nowe źródło to jeden wpis na liście (np. awaria odtwarzania kontenera z PR-17)', async () => {
-    const { ATTENTION_SOURCES, attentionCounts } = await import('../../src/services/admin-attention.js'); // moduł powstaje w tym PR-ze: reszta pliku ładuje się też na starym kodzie
-    expect(ATTENTION_SOURCES.map((s) => s.key)).toEqual(['manualReview', 'failedWebhooks', 'failedProvisioning', 'failedCancellations']);
-    const extra = { key: 'reconcileFailed', count: async () => 2 };
+  it('nowe źródło to jeden wpis na liście (tak doszła awaria odtwarzania kontenera z PR-17)', async () => {
+    const { ATTENTION_SOURCES, RECONCILE_ATTENTION_AFTER, attentionCounts } = await import('../../src/services/admin-attention.js'); // moduł powstaje w tym PR-ze: reszta pliku ładuje się też na starym kodzie
+    expect(ATTENTION_SOURCES.map((s) => s.key)).toEqual(['manualReview', 'failedWebhooks', 'failedProvisioning', 'failedCancellations', 'reconcileFailed']);
+    // próg sprawy = próg wpisu audytu instance.reconcile_failed w orchestratorze (PR-17)
+    const { RECONCILE_FAILED_AFTER } = await import('../../src/orchestrator/reconcile.js');
+    expect(RECONCILE_ATTENTION_AFTER).toBe(RECONCILE_FAILED_AFTER);
+    const extra = { key: 'futureSource', count: async () => 2 };
     const r = await attentionCounts(h.ctx.db, [...ATTENTION_SOURCES, extra]);
-    expect(r.sources.at(-1)).toEqual({ key: 'reconcileFailed', count: 2 });
+    expect(r.sources.at(-1)).toEqual({ key: 'futureSource', count: 2 });
     expect(r.total).toBe(2);
   });
 

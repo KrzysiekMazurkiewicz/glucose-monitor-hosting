@@ -16,7 +16,13 @@ export interface AttentionSource {
   count(q: Queryable): Promise<number>;
 }
 
-const scalar = async (q: Queryable, sql: string): Promise<number> => Number((await q.query(sql)).rows[0].n);
+const scalar = async (q: Queryable, sql: string, params: unknown[] = []): Promise<number> => Number((await q.query(sql, params)).rows[0].n);
+
+/**
+ * Tyle nieudanych uzgodnień kontenera z rzędu (PR-17) czyni sprawę dla człowieka: to RECONCILE_FAILED_AFTER z orchestrator/reconcile.ts,
+ * powtórzone tutaj, żeby API nie ładowało modułów orchestratora (test admin-attention pilnuje zgodności obu stałych).
+ */
+export const RECONCILE_ATTENTION_AFTER = 3;
 
 export const ATTENTION_SOURCES: readonly AttentionSource[] = [
   // wpłata z niezgodną kwotą albo na subskrypcję, której nie wolno wznowić po cichu: czeka na zatwierdzenie albo odrzucenie (webhooks.ts, reguły bez zmian)
@@ -27,6 +33,9 @@ export const ATTENTION_SOURCES: readonly AttentionSource[] = [
   { key: 'failedProvisioning', count: (q) => scalar(q, `SELECT count(*)::int AS n FROM subscriptions WHERE status='failed'`) },
   // zlecenie do dostawcy płatności (PR-14), które nie udało się po kilku próbach: subskrypcja u Stripe może dalej obciążać klienta
   { key: 'failedCancellations', count: async (q) => (await providerCancellationCounts(q)).failed },
+  // osoba, której kontenera Nightscout nie udało się odtworzyć kilka razy z rzędu (PR-17, AUD-010, audyt instance.reconcile_failed): alarmy
+  // tej osoby mogą nie działać; udany reconcile, restart albo recreate zeruje licznik, więc sprawa znika sama po naprawie
+  { key: 'reconcileFailed', count: (q) => scalar(q, `SELECT count(*)::int AS n FROM instances WHERE reconcile_failures >= $1 AND status <> 'deleted'`, [RECONCILE_ATTENTION_AFTER]) },
 ];
 
 export interface AttentionCounts {
