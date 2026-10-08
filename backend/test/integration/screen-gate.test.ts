@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { pollGlucose } from '../../src/services/glucose.js';
-import { createHarness, type Harness } from '../helpers/harness.js';
+import { checkoutPerson, createHarness, type Harness } from '../helpers/harness.js';
 
 /*
  * AUD-025 / AUD-027 (PR-22): funkcję ekranu planu (`screen_<klucz>`) sprawdza serwer, nie tylko menu. Każda trasa /v1/me* ma w SCREEN_ROUTES
@@ -17,15 +17,15 @@ type Res = Awaited<ReturnType<Harness['api']>>;
 const denied = (r: Res) => r.status === 403 && r.json?.code === 'screen_not_entitled';
 const at = (r: Res) => `${r.status} ${r.json?.code ?? ''}`;
 
-/** osoba (trial z instancją): nowe konto albo kolejna osoba konta `token` */
+/**
+ * osoba z instancją: nowe konto (trial) albo kolejna osoba konta `token`. Okres próbny jest jeden na konto (AUD-058, PR-16), więc kolejna
+ * osoba idzie płatnym Standardem opłaconym od razu (checkoutPerson, 201); ekrany i tak ustawiają dropScreens/giveScreen.
+ */
 async function person(hh: Harness, owner?: { token: string; accountId: string }) {
   const u = owner ?? await hh.signup();
   const subdomain = `sg${Math.random().toString(36).slice(2, 8)}`;
-  const r = await hh.api('POST', '/v1/checkout', {
-    token: u.token, headers: { 'idempotency-key': randomUUID() },
-    body: { planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card', settings: { units: 'mg/dl' } },
-  });
-  expect(r.status, JSON.stringify(r.json)).toBe(202);
+  const r = await checkoutPerson(hh, u.token, { planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card', settings: { units: 'mg/dl' } });
+  expect([201, 202], JSON.stringify(r.json)).toContain(r.status);
   await hh.queue.drain();
   // `json` z h.api to ciało odpowiedzi (any); `as` nazywa typ z kontraktu trasy
   return { token: u.token, accountId: u.accountId, subscriptionId: r.json.subscriptionId as string, instanceId: r.json.instanceId as string };
