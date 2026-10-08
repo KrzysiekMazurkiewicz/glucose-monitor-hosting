@@ -20,6 +20,8 @@ export class FakePaymentProvider implements PaymentProvider {
   checkouts: Array<CheckoutRequest & CheckoutSession> = [];
   cancelled: Array<{ providerSubId: string; atPeriodEnd: boolean }> = [];
   resumed: string[] = [];
+  /** sesje Checkout zamknięte przez expireCheckout (wygaśnięcie zamówienia) */
+  expiredSessions: string[] = [];
   private seq = 0;
   private byIdem = new Map<string, CheckoutSession>();
 
@@ -42,6 +44,9 @@ export class FakePaymentProvider implements PaymentProvider {
   }
   async resumeSubscription(i: { providerSubId: string }) {
     this.resumed.push(i.providerSubId);
+  }
+  async expireCheckout(i: { sessionId: string }) {
+    this.expiredSessions.push(i.sessionId);
   }
   /** Sesje portalu płatności (Stripe: billingPortal.sessions.create): test sprawdza klienta i adres powrotu. */
   portals: Array<{ customerId: string; returnUrl: string; url: string }> = [];

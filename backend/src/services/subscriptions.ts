@@ -31,6 +31,13 @@ export interface SubRow {
   last_event_at: Date | null;
   suspended_by_admin: boolean;
   version: number;
+  created_at: Date;
+  /** ostatnia sesja Checkout zamówienia i kiedy powstała: od niej liczy się TTL pending_payment (migracja 047, AUD-037) */
+  checkout_session_id: string | null;
+  checkout_session_at: Date | null;
+  /** wpłata w drodze (sesja zakończona przed obciążeniem, np. SEPA) i subskrypcja u dostawcy, którą ta sesja utworzyła (migracja 047, AUD-004) */
+  payment_pending_at: Date | null;
+  pending_provider_sub_id: string | null;
 }
 
 export async function lockSub(tx: Tx, id: string): Promise<SubRow | null> {

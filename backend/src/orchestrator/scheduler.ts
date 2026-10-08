@@ -3,7 +3,8 @@ import { syncJournal } from '../services/ns-sync.js';
 import type { Ctx } from '../ctx.js';
 import { withAdvisoryLock, withTx } from '../db.js';
 import { DAY_MS } from '../domain/time.js';
-import { applyEvent, lockSub } from '../services/subscriptions.js';
+import { applyEvent, lockSub, type SubRow } from '../services/subscriptions.js';
+import { audit } from '../services/audit.js';
 import { checkStaleSources } from '../services/data-sources.js';
 import { syncSupplies } from '../services/supplies.js';
 import { evaluateAlerts, flushAlerts, flushFollowups, pollTelegram } from '../services/alerts.js';
@@ -306,15 +307,50 @@ export async function sendGrantEndingReminders(ctx: Ctx): Promise<number> {
   return n;
 }
 
-/** pending_payment starsze niż TTL: brak zasobów do sprzątania – zwalniamy subdomenę (wiersz instancji) i zamykamy subskrypcję. */
+/**
+ * pending_payment bez wpłaty: po CHECKOUT_TTL_HOURS od ostatniej sesji Checkout, a gdy wpłata jest w drodze (sesja zakończona przed obciążeniem, SEPA) –
+ * po PENDING_PAYMENT_MAX_DAYS od jej zakończenia (AUD-004, AUD-037). Brak zasobów do sprzątania – zwalniamy subdomenę (wiersz instancji) i zamykamy
+ * subskrypcję; po commicie zamykamy sesję u dostawcy i anulujemy subskrypcję u dostawcy (przypiętą albo oczekującą), żeby nic jej już nie opłaciło
+ * ani nie obciążało klienta. Błąd dostawcy zostawia ślad w audycie (support kończy ręcznie w Stripe).
+ */
 export async function expireAbandonedCheckouts(ctx: Ctx): Promise<number> {
-  const cutoff = new Date(ctx.clock.now().getTime() - ctx.config.checkoutTtlHours * 3_600_000);
-  const ids = (await ctx.db.query(`SELECT id FROM subscriptions WHERE status='pending_payment' AND created_at < $1 ORDER BY id`, [cutoff])).rows.map((r) => r.id);
-  return forEachLocked(ctx, ids, async (tx, after, sub) => {
+  const now = ctx.clock.now();
+  const cutoff = new Date(now.getTime() - ctx.config.checkoutTtlHours * 3_600_000);
+  const pendingCutoff = new Date(now.getTime() - ctx.config.pendingPaymentMaxDays * DAY_MS);
+  const due = (s: SubRow) => s.status === 'pending_payment' && (s.checkout_session_at ?? s.created_at).getTime() < cutoff.getTime()
+    && (!s.payment_pending_at || s.payment_pending_at.getTime() < pendingCutoff.getTime());
+  const ids = (await ctx.db.query(
+    `SELECT id FROM subscriptions WHERE status='pending_payment' AND COALESCE(checkout_session_at, created_at) < $1
+        AND (payment_pending_at IS NULL OR payment_pending_at < $2) ORDER BY id`,
+    [cutoff, pendingCutoff],
+  )).rows.map((r) => r.id);
+  return forEachLocked(ctx, ids, async (tx, after, sub: SubRow) => {
+    // warunek jeszcze raz pod blokadą: w międzyczasie mogła powstać nowa sesja albo dojść informacja o wpłacie w drodze
+    if (!due(sub)) return false;
     const r = await applyEvent(ctx, tx, after, sub, 'CHECKOUT_EXPIRED', { actor: { type: 'system' }, reason: 'checkout_ttl' });
-    if (r.applied) await tx.query(`DELETE FROM instances WHERE subscription_id=$1 AND status IN ('requested','waitlisted') AND container_id IS NULL AND mongo_db IS NULL`, [sub.id]);
-    return r.applied;
+    if (!r.applied) return false;
+    await tx.query(`DELETE FROM instances WHERE subscription_id=$1 AND status IN ('requested','waitlisted') AND container_id IS NULL AND mongo_db IS NULL`, [sub.id]);
+    const providerSub = sub.provider_sub_id ?? sub.pending_provider_sub_id;
+    await audit(tx, now, { actorType: 'system', action: 'checkout.expired', entityType: 'subscription', entityId: sub.id, meta: { sessionId: sub.checkout_session_id, providerSubId: providerSub, paymentPending: !!sub.payment_pending_at } });
+    after(() => closeExpiredAtProvider(ctx, sub.id, sub.checkout_session_id, providerSub));
+    return true;
   });
+}
+
+/** Po wygaśnięciu zamówienia: sesja Checkout zamknięta, subskrypcja u dostawcy anulowana. Każdy krok osobno; błąd = audyt, bez wyjątku. */
+async function closeExpiredAtProvider(ctx: Ctx, subscriptionId: string, sessionId: string | null, providerSubId: string | null): Promise<void> {
+  if (sessionId) {
+    try { await ctx.payments.expireCheckout({ sessionId }); } catch (e) {
+      ctx.log.error({ err: (e as Error).message, subscriptionId }, 'expired order: checkout session expire failed');
+      await audit(ctx.db, ctx.clock.now(), { actorType: 'system', action: 'checkout.expire_failed', entityType: 'subscription', entityId: subscriptionId, meta: { sessionId } }).catch(() => {});
+    }
+  }
+  if (providerSubId) {
+    try { await ctx.payments.cancelSubscription({ providerSubId, atPeriodEnd: false }); } catch (e) {
+      ctx.log.error({ err: (e as Error).message, subscriptionId, providerSubId }, 'expired order: provider subscription cancel failed');
+      await audit(ctx.db, ctx.clock.now(), { actorType: 'system', action: 'subscription.provider_cancel_failed', entityType: 'subscription', entityId: subscriptionId, meta: { providerSubId } }).catch(() => {});
+    }
+  }
 }
 
 /** Zwolniło się miejsce => zapłacone, czekające instancje dostają ponowną próbę (kolejność FIFO). */

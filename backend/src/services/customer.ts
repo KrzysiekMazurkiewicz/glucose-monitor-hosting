@@ -285,15 +285,26 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
       successUrl: checkoutReturnUrl(ctx.config.checkoutSuccessUrlTemplate, 'order'), cancelUrl: checkoutReturnUrl(ctx.config.checkoutCancelUrlTemplate, 'order'),
       idempotencyKey: `co:${sub.id}:${input.method}:${input.idempotencyKey ?? randomUUID()}`,
       ...(quote ? { discount: { code: quote.code, amountOffMinor: quote.discountMinor } } : {}),
+      expiresAt: checkoutSessionExpiry(ctx, now),
     });
   });
   const charged = quote ? quote.amountMinor : plan.priceMinor;
-  await ctx.db.query('UPDATE subscriptions SET checkout_session_id=$2, locked_price_minor=$3, expected_amount_minor=$4 WHERE id=$1', [sub.id, session.sessionId, plan.priceMinor, charged]);
+  // TTL zamówienia (expireAbandonedCheckouts) liczy się od tej, ostatniej sesji – ponowione zamówienie nie wygasa w trakcie płacenia (AUD-037)
+  await ctx.db.query('UPDATE subscriptions SET checkout_session_id=$2, locked_price_minor=$3, expected_amount_minor=$4, checkout_session_at=$5 WHERE id=$1', [sub.id, session.sessionId, plan.priceMinor, charged, now]);
   const payment: PaymentInfo = {
     method: input.method, provider: ctx.payments.name, billingMode: mode, blikMode: base.blikMode,
     amountMinor: charged, currency: plan.currency, checkoutUrl: session.url, promo: promoInfo(quote),
   };
   return { status: 201, body: { subscriptionId: sub.id, instanceId, status: 'pending', payment, instanceUrl: instanceUrl(ctx.config, sd.name) } };
+}
+
+/**
+ * Koniec sesji Checkout zamówienia: godzinę przed TTL zamówienia (CHECKOUT_TTL_HOURS od tej sesji), więc sesji nie da się opłacić po wygaśnięciu
+ * zamówienia. Stripe przyjmuje 30 min – 24 h od utworzenia sesji.
+ */
+function checkoutSessionExpiry(ctx: Ctx, now: Date): Date {
+  const ms = Math.min(Math.max(ctx.config.checkoutTtlHours * 3_600_000 - 3_600_000, 31 * 60_000), 23 * 3_600_000);
+  return new Date(now.getTime() + ms);
 }
 
 /** Ręczne odnowienie (manual_renewal, np. BLIK) – tworzy jednorazową płatność; okres przedłuży webhook payment_intent.succeeded. */

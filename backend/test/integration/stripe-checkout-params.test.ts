@@ -70,3 +70,21 @@ describe('Checkout: dane do faktury zbiera Stripe (subskrypcja kartą)', () => {
     expect([...f.keys()].filter((k) => k.startsWith('tax_id_collection') || k.startsWith('customer_update'))).toEqual([]);
   });
 });
+
+describe('Checkout: sesja zamówienia kończy się przed TTL zamówienia (AUD-037)', () => {
+  it('expiresAt → expires_at (sekundy) w sesji subskrypcji i jednorazowej; bez expiresAt pole nie jest wysyłane', async () => {
+    const at = new Date('2026-10-07T10:00:00.000Z');
+    const sub = await checkout({ billingMode: 'recurring', method: 'card', kind: 'initial', expiresAt: at });
+    expect(sub.get('expires_at')).toBe(String(at.getTime() / 1000));
+    sent = [];
+    const once = await checkout({ billingMode: 'manual_renewal', method: 'blik', kind: 'initial', plan: { ...base.plan, currency: 'PLN', priceMinor: 1499 }, expiresAt: at });
+    expect(once.get('expires_at')).toBe(String(at.getTime() / 1000));
+    sent = [];
+    expect((await checkout({ billingMode: 'recurring', method: 'card', kind: 'renewal' })).has('expires_at')).toBe(false);
+  });
+
+  it('expireCheckout: POST /v1/checkout/sessions/{id}/expire', async () => {
+    await provider().expireCheckout({ sessionId: 'cs_test_local' });
+    expect(sent.map((x) => x.path)).toEqual(['/v1/checkout/sessions/cs_test_local/expire']);
+  });
+});
