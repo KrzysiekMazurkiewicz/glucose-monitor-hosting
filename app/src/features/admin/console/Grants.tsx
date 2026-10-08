@@ -7,6 +7,7 @@ import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
 import { Input, Select } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/lib/async';
 import { formatDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -104,11 +105,14 @@ export function Grants() {
 }
 
 export function GrantDialog({ initial, onClose }: { initial?: string; onClose: () => void }) {
-  const { T, lang, customers, reloadAll } = useConsole();
+  const { T, lang, reloadAll } = useConsole();
   const api = useApi();
   const { toast } = useLive();
-  const rows = customers.data ?? [];
-  const [sub, setSub] = useState(initial ?? rows[0]?.id ?? '');
+  // the clients to pick from: every page of the server's answer (the list of the Clients screen is one page and follows the top search)
+  const all = useAsync((signal) => api.listAdminCustomers({ status: 'all' }, { signal }), [api]);
+  const rows = all.data ?? [];
+  const [chosen, setSub] = useState<string | null>(initial ?? null);
+  const sub = chosen ?? rows[0]?.id ?? '';
   const [plan, setPlan] = useState<AdminGrantPlan>('plus');
   const [scope, setScope] = useState<'all' | 'people'>('all');
   const [picked, setPicked] = useState<string[]>([]);
@@ -120,6 +124,16 @@ export function GrantDialog({ initial, onClose }: { initial?: string; onClose: (
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const [now] = useState(() => Date.now());
   const client = useAsync<AdminClientDto | null>((signal) => (sub ? api.getAdminClient(sub, { signal }).catch(() => null) : Promise.resolve(null)), [api, sub]);
+  // the list of clients is still coming (or failed): the form needs it to pick from
+  if (!all.data) {
+    return (
+      <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
+        <DialogContent title={T.gH} data-testid="admin-grant-loading">
+          {all.status === 'error' ? <Problem problem={all.error} onRetry={all.reload} T={T} /> : <Skeleton className="h-40 w-full" />}
+        </DialogContent>
+      </Dialog>
+    );
+  }
   const c = rows.find((r) => r.id === sub);
   const people = client.data?.people ?? (c ? [{ instanceId: `ins_${c.subdomain}`, name: c.subdomain, subdomain: c.subdomain, node: null, state: '', metrics: null }] : []);
   const nP = scope === 'all' ? people.length : picked.length;

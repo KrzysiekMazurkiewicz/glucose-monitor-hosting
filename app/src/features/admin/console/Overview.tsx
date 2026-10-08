@@ -16,9 +16,9 @@ export interface AttentionItem { key: string; dot: string; t: string; d: string;
  * (critical ones first of all, warnings last; a server without the backup panel, or one older than `alerts[]`, adds none)
  */
 export function useAttention(servers: AdminServersDto | null | undefined, webhooks: AdminWebhookDto[] | null | undefined): AttentionItem[] {
-  const { T, lang, customers, refunds, instances, grants, backups, openClient, go } = useConsole();
+  const { T, lang, pastDue, refunds, instances, grants, backups, openClient, go } = useConsole();
   const out: AttentionItem[] = [];
-  for (const c of customers.data ?? []) {
+  for (const c of pastDue.data ?? []) {
     const st = statusOf(c, grants.data);
     if (st === 'failed') out.push({ key: `f${c.id}`, dot: '#B42A2A', t: T.att.failed, d: fill(T.att.failedD, { email: c.email }), act: T.open, go: () => openClient(c.id) });
     if (st === 'unpaid') out.push({ key: `u${c.id}`, dot: '#C77A12', t: T.att.unpaid, d: fill(T.att.unpaidD, { email: c.email }), act: T.open, go: () => openClient(c.id) });
@@ -43,32 +43,32 @@ export function useAttention(servers: AdminServersDto | null | undefined, webhoo
 }
 
 export function Overview() {
-  const { T, lang, customers, instances, grants, activity, openClient, go } = useConsole();
+  const { T, lang, stats, instances, grants, activity, openClient, go } = useConsole();
   const api = useApi();
   const servers = useAsync<AdminServersDto>((signal) => api.getAdminServers({ signal }), [api]);
   const regions = useAsync<AdminRegionsDto>((signal) => api.getAdminRegions({ signal }), [api]);
   const revenue = useAsync<AdminRevenueDto>((signal) => api.getAdminRevenue({ signal }), [api]);
   const webhooks = useAsync<AdminWebhookDto[]>((signal) => api.listAdminWebhooks({ signal }), [api]);
   const att = useAttention(servers.data, webhooks.data);
-  const rows = customers.data ?? [];
+  const counts = stats.data?.counts;
   const items = instances.data?.items ?? [];
   const cap = instances.data?.capacity;
   const nf = new Intl.NumberFormat(lang);
-  // a client GlucareHub granted access to is not on trial any more (statusOf: granted wins over the free plan)
-  const trial = rows.filter((c) => statusOf(c, grants.data) === 'trial').length;
+  // the tiles show the sums the server counted over all clients (accounts), not the length of a page of rows;
+  // a client GlucareHub granted access to is not on trial any more (the server counts "granted" before "trial", like statusOf)
+  const trial = counts?.trial ?? 0;
   const grantValue = (grants.data ?? []).reduce((a, g) => a + g.valueMinor, 0);
-  const atRisk = revenue.data ? rows.filter((c) => statusOf(c, grants.data) === 'failed' || statusOf(c, grants.data) === 'unpaid').length : 0;
+  const atRisk = revenue.data && counts ? counts.past_due : 0;
   const nodes = new Set(items.map((i) => i.hostId).filter(Boolean)).size || servers.data?.nodes.length || 1;
   const top = [...items].filter((i) => i.metrics).sort((a, b) => (b.metrics!.cpuPct - a.metrics!.cpuPct)).slice(0, 5);
   const maxTop = Math.max(1, ...top.map((i) => i.metrics!.cpuPct));
-  const emailOf = (subId: string | null) => rows.find((c) => c.id === subId)?.email ?? '';
 
   return (
     <>
       <PageTitle title={T.overviewH} sub={T.overviewP} />
       <div className="grid grid-cols-[repeat(auto-fit,minmax(170px,1fr))] gap-3" data-testid="admin-kpis">
-        <Kpi label={T.kpi.clients} value={customers.data ? String(rows.length) : '…'} sub={fill(T.kpi.clientsSub, { n: trial })} subClass="text-[#0B7A52]" onClick={() => go('clients')} />
-        <Kpi label={T.kpi.people} value={instances.data ? String(items.length) : '…'} sub={fill(T.kpi.peopleSub, { n: nodes })} onClick={() => go('resources')} />
+        <Kpi label={T.kpi.clients} value={counts ? String(counts.all) : '…'} sub={fill(T.kpi.clientsSub, { n: trial })} subClass="text-[#0B7A52]" onClick={() => go('clients')} />
+        <Kpi label={T.kpi.people} value={instances.data ? String(instances.data.total) : '…'} sub={fill(T.kpi.peopleSub, { n: nodes })} onClick={() => go('resources')} />
         <Kpi label={T.kpi.mrr} value={revenue.data ? money(revenue.data.mrrMinor, revenue.data.currency, lang) : '—'} sub={revenue.data ? fill(T.kpi.mrrSub, { v: nf.format(atRisk) }) : T.kpi.mrrNone} subClass={revenue.data && atRisk ? 'text-[#B42A2A]' : undefined} onClick={() => go('payments')} />
         <Kpi label={T.kpi.trial} value={String(trial)} sub={T.kpi.trialSub} subClass="text-[#2A5DA8]" onClick={() => go('clients')} />
         <Kpi label={T.kpi.grants} value={grants.data ? String(grants.data.length) : '—'} sub={grants.data ? fill(T.kpi.grantsSub, { v: money(grantValue, 'PLN', lang) }) : T.kpi.mrrNone} subClass="text-[#5B4A8A]" onClick={() => go('grants')} />
@@ -79,7 +79,7 @@ export function Overview() {
         <section className={cn(card, 'flex-[2_1_520px] gap-[18px] p-[22px]')} aria-labelledby="adm-srv-h">
           <div className="flex flex-wrap items-baseline justify-between gap-3">
             <h2 id="adm-srv-h" className="m-0 text-[1rem] font-extrabold">{T.serversNow}</h2>
-            <button type="button" onClick={() => go('resources')} className="text-[0.8rem] font-semibold text-primary hover:underline">{fill(T.serversLink, { nodes, n: items.length })}</button>
+            <button type="button" onClick={() => go('resources')} className="text-[0.8rem] font-semibold text-primary hover:underline">{fill(T.serversLink, { nodes, n: instances.data?.total ?? items.length })}</button>
           </div>
           <Section a={servers} T={T} h="h-40">
             {(s) => {
@@ -207,7 +207,7 @@ export function Overview() {
             <button key={i.id} type="button" onClick={() => i.subscriptionId && openClient(i.subscriptionId)} className="flex flex-col gap-[5px] text-left hover:opacity-80">
               <span className="flex w-full justify-between gap-2.5 text-[0.8rem]"><span className={cn('truncate text-[0.75rem]', mono)}>{i.subdomain}</span><span className="shrink-0 font-bold tabular-nums">{pct(i.metrics!.cpuPct, lang)}</span></span>
               <span aria-hidden="true" className="block h-1.5 w-full overflow-hidden rounded-[3px] bg-surface2"><span className="block h-full rounded-[3px] bg-primary" style={{ width: `${(i.metrics!.cpuPct / maxTop) * 100}%` }} /></span>
-              <span className="text-[0.69rem] text-muted">{emailOf(i.subscriptionId)}</span>
+              <span className="text-[0.69rem] text-muted">{i.email ?? ''}</span>
             </button>
           )) : <p className="m-0 text-[0.8rem] text-muted">{T.noMetrics}</p>}
         </section>

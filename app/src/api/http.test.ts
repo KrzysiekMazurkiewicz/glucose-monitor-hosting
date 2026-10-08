@@ -688,7 +688,7 @@ describe('HTTP adapter – capabilities, admin login, refunds (openapi.yaml)', (
     await expect(createHttpApi('', { fetchImpl }).logout()).rejects.toMatchObject({ problem: { status: 500 } });
   });
 
-  it('GET /v1/admin/accounts: unrefundedPayments + paidWhileAdminSuspended (boolean) are mapped; filter "refund" keeps only those', async () => {
+  it('GET /v1/admin/accounts: unrefundedPayments + paidWhileAdminSuspended (boolean) are mapped; the status filter is the server\'s, the adapter only sends it', async () => {
     const pay = { id: 'p1', amountMinor: 349, currency: 'EUR', receivedAt: '2026-09-20T10:00:00Z' };
     const account = (id: string, refunds: unknown[]) => ({
       id: `acc_${id}`,
@@ -701,8 +701,9 @@ describe('HTTP adapter – capabilities, admin login, refunds (openapi.yaml)', (
     const all = await api.listAdminCustomers({ status: 'all' });
     expect(all.map((r) => [r.subdomain, r.paidWhileAdminSuspended, r.unrefundedPayments.length])).toEqual([['lena', true, 1], ['marek', false, 0]]);
     expect(all[0]?.unrefundedPayments[0]).toEqual(pay);
-    expect((await api.listAdminCustomers({ status: 'refund' })).map((r) => r.subdomain)).toEqual(['lena']);
-    expect(calls[0]?.url).toBe('/v1/admin/accounts?limit=200');
+    await api.listAdminCustomers({ status: 'refund' });
+    // PR-20: the filter ("refund" included) runs on the server, over all the clients, not in the browser over the first 200 rows
+    expect(calls.map((c) => c.url)).toEqual(['/v1/admin/accounts?status=all&limit=200&offset=0', '/v1/admin/accounts?status=refund&limit=200&offset=0']);
   });
 
   it('POST /v1/admin/payments/{id}/mark-refunded – no body, returns {id, refundHandledAt, alreadyMarked}', async () => {

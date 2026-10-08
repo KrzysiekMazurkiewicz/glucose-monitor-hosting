@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useApi, useMockControl } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { AdminCustomerDto, HostBackupPanelDto } from '@/api/types';
+import type { HostBackupPanelDto } from '@/api/types';
 import { config } from '@/config';
 import { Banner } from '@/components/Banner';
 import { useLive } from '@/components/Live';
@@ -83,6 +83,8 @@ function AdminConsole() {
   const [debounced, setDebounced] = useState('');
   const [grantFor, setGrantFor] = useState<{ sub?: string } | null>(null);
   const [menu, setMenu] = useState(false);
+  // goes up with reloadAll(): the screens that read their own data (the list of clients, the client drawer) read it again
+  const [epoch, setEpoch] = useState(0);
   const screen = (SCREENS as string[]).includes(param ?? 'overview') ? ((param ?? 'overview') as Screen) : null;
 
   useEffect(() => {
@@ -90,8 +92,11 @@ function AdminConsole() {
     return () => window.clearTimeout(id);
   }, [q]);
 
-  const customers = useAsync((s) => api.listAdminCustomers({ q: debounced, status: 'all' }, { signal: s }), [api, debounced]);
-  // payments received while the account was suspended by an admin and not yet refunded (GET /v1/admin/accounts → unrefundedPayments)
+  // the sums of the clients, counted by the server over all pages (not narrowed by the top search): the Overview tiles and the badge of the sidebar
+  const stats = useAsync((s) => api.listAdminCustomerPage({ status: 'all', limit: 1 }, { signal: s }), [api]);
+  // clients with a payment to chase, and payments received while the account was suspended by an admin and not yet refunded (GET /v1/admin/accounts → unrefundedPayments):
+  // every page of the server's answer, not the first 200 rows
+  const pastDue = useAsync((s) => api.listAdminCustomers({ status: 'past_due' }, { signal: s }), [api]);
   const refunds = useAsync((s) => api.listAdminCustomers({ status: 'refund' }, { signal: s }), [api]);
   const instances = useAsync((s) => api.listAdminInstances({ signal: s }), [api]);
   // grants and activity are "brak w backendzie" for now: null = the screens hide what depends on them
@@ -109,22 +114,24 @@ function AdminConsole() {
   const data: ConsoleData = {
     T,
     lang,
-    customers,
+    stats,
+    pastDue,
     refunds,
     instances,
     grants,
     activity,
     backups,
     q: debounced,
+    epoch,
     openClient: (sub) => setParams((p) => { const n = new URLSearchParams(p); n.set('client', sub); return n; }),
     openGrant: (sub) => setGrantFor({ sub }),
     go: (s) => { setMenu(false); nav(s === 'overview' ? '/admin' : `/admin/${s}`); },
-    reloadAll: () => { customers.reload(); refunds.reload(); instances.reload(); grants.reload(); activity.reload(); backups.reload(); },
+    reloadAll: () => { stats.reload(); pastDue.reload(); refunds.reload(); instances.reload(); grants.reload(); activity.reload(); backups.reload(); setEpoch((e) => e + 1); },
   };
 
   if (!screen) return <Navigate to="/admin" replace />;
   // the session has no 2FA claim (admin-no-2fa): every /v1/admin/* answers 403 admin_2fa_required → sign in again through /admin/login
-  if ([customers.error, refunds.error, instances.error].some((e) => e?.code === 'admin_2fa_required')) {
+  if ([stats.error, refunds.error, instances.error].some((e) => e?.code === 'admin_2fa_required')) {
     return (
       <Page narrow>
         <PageHeading title={t('a_2fa_h')} />
@@ -156,14 +163,14 @@ function AdminConsole() {
 
 function Sidebar({ screen, open, onClose }: { screen: Screen; open: boolean; onClose: () => void }) {
   const { t } = useTranslation();
-  const { T, customers, refunds, grants } = useConsole();
+  const { T, stats, refunds, grants } = useConsole();
   const { session, signOut } = useAuth();
   const { toast } = useLive();
   const nav = useNavigate();
   const mock = !!useMockControl();
   const [signingOut, setSigningOut] = useState(false);
   const badge: Partial<Record<Screen, number>> = {
-    clients: customers.data?.filter((c: AdminCustomerDto) => c.accountStatus === 'past_due').length,
+    clients: stats.data?.counts.past_due,
     grants: grants.data?.length,
     payments: refunds.data?.reduce((a, c) => a + c.unrefundedPayments.length, 0),
   };

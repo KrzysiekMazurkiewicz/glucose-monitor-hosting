@@ -3,6 +3,8 @@ import type {
   AdminBuildsDto,
   AdminClientDto,
   AdminCustomerDto,
+  AdminCustomersPageDto,
+  AdminCustomersQuery,
   AdminGrantDto,
   AdminGrantPlan,
   AdminGrantRequest,
@@ -17,6 +19,7 @@ import type {
   AdminRevenueDto,
   AdminServersDto,
   AdminSettingsDto,
+  AdminStatusFilter,
   AdminWebhookDto,
 } from '../types';
 import { limitsState } from './adminLimits';
@@ -76,7 +79,7 @@ function metricsOf(sd: string, running: boolean): NonNullable<AdminInstanceDto['
   };
 }
 
-export function instancesOf(rows: AdminCustomerDto[], capacity: { total: number; taken: number; waitlist: number }): { capacity: typeof capacity; items: AdminInstanceDto[] } {
+export function instancesOf(rows: AdminCustomerDto[], capacity: { total: number; taken: number; waitlist: number }): { capacity: typeof capacity; total: number; items: AdminInstanceDto[] } {
   const items: AdminInstanceDto[] = [];
   for (const c of rows) {
     for (const p of peopleOf(c)) {
@@ -85,6 +88,7 @@ export function instancesOf(rows: AdminCustomerDto[], capacity: { total: number;
         id: p.instanceId,
         accountId: `acc_${c.subdomain}`,
         subscriptionId: c.id,
+        email: c.email,
         subdomain: p.subdomain,
         status: c.accountStatus === 'suspended' ? 'stopped' : c.instanceState === 'online' ? 'running' : c.instanceState ?? 'running',
         hostId: p.node,
@@ -98,8 +102,10 @@ export function instancesOf(rows: AdminCustomerDto[], capacity: { total: number;
       });
     }
   }
-  return { capacity, items };
+  return { capacity, total: items.length, items };
 }
+
+const SEAT_STATES = ['provisioning', 'running', 'stopped'];
 
 /** the regions of the demo registry, as migration 037 seeds them (the default one first) */
 const DEMO_REGIONS: Pick<AdminRegionDto, 'key' | 'name' | 'status' | 'isDefault'>[] = [
@@ -115,12 +121,14 @@ export function regionsOf(rows: AdminCustomerDto[], items: AdminInstanceDto[]): 
     items: known.map((r): AdminRegionDto => {
       const own = items.filter((i) => i.region === r.key && i.status !== 'deleted');
       const n = (status: string) => own.filter((i) => i.status === status).length;
+      // a client of the region has a person that holds a seat (backend SLOT_STATUSES): an abandoned checkout or a failed set-up is not a client yet
+      const seated = own.filter((i) => SEAT_STATES.includes(i.status));
       const nodes = r.key === 'eu-central' ? NODES.length : 0;
       return {
         ...r,
         servers: { active: nodes, total: nodes },
         people: { total: own.length, requested: n('requested') + n('pending'), waitlisted: n('waitlisted'), provisioning: n('provisioning'), running: n('running'), stopped: n('stopped'), failed: n('failed') },
-        clients: new Set(own.map((i) => i.accountId)).size,
+        clients: new Set(seated.map((i) => i.accountId)).size,
         seats: { taken: n('provisioning') + n('running') + n('stopped'), total: r.key === 'eu-central' ? null : 0 },
       };
     }),
@@ -160,6 +168,58 @@ export function serversOf(items: AdminInstanceDto[], high: boolean): AdminServer
   const cpu24h = nodes[0]!.cpu24h.map((v, i) => Math.round((v + nodes[1]!.cpu24h[i]!) / 2));
   const registry: AdminRegistryServerDto[] = nodes.map((n) => ({ id: n.id!, region: n.region!, status: 'active', label: n.name, location: n.location, maxInstances: null, instances: n.instances }));
   return { nodes, registry, cpu24h, storage: [{ key: 'mongo', gb: 142 }, { key: 'backups', gb: 96 }, { key: 'apk', gb: 18 }, { key: 'system', gb: 80 }, { key: 'free', gb: 144 }] };
+}
+
+/** The one status of a person as the console shows it (the backend's `display`, the same rules as `statusOf` in console/shared.tsx). */
+type Display = 'suspended' | 'unpaid' | 'payment_failed' | 'pending' | 'granted' | 'trial' | 'active';
+
+function displayOf(c: AdminCustomerDto, granted: ReadonlySet<string>): Display {
+  if (c.accountStatus === 'suspended') return 'suspended';
+  if (c.accountStatus === 'past_due') return c.billingMode === 'manual_renewal' ? 'unpaid' : 'payment_failed';
+  if (c.accountStatus !== 'active') return 'pending';
+  if (granted.has(c.id)) return 'granted';
+  return c.plan === 'trial' ? 'trial' : 'active';
+}
+
+const STATUS_KEYS: AdminStatusFilter[] = ['all', 'active', 'trial', 'granted', 'past_due', 'payment_failed', 'unpaid', 'suspended', 'refund', 'failed'];
+
+function matchesStatus(key: AdminStatusFilter, c: AdminCustomerDto, granted: ReadonlySet<string>): boolean {
+  const d = displayOf(c, granted);
+  switch (key) {
+    case 'all': return true;
+    case 'past_due': return d === 'payment_failed' || d === 'unpaid';
+    case 'refund': return c.paidWhileAdminSuspended;
+    case 'failed': return false; // the demo has no person whose set-up failed after a payment
+    default: return d === key;
+  }
+}
+
+/**
+ * GET /v1/admin/accounts of the mock: what the backend does in SQL, over the demo customers. `q` is a piece of the e-mail or the subdomain, `status` and `region` filter the
+ * rows, `limit` and `offset` count ACCOUNTS (an account is an e-mail; its people are rows next to each other), and the sums (`total`, `counts`, `regions`) count accounts
+ * over every page: `counts` ignores the status filter, `regions` ignores the region filter.
+ */
+export function customerPage(rows: AdminCustomerDto[], q: AdminCustomersQuery, granted: ReadonlySet<string>): AdminCustomersPageDto {
+  const accountOf = (c: AdminCustomerDto) => c.email.toLowerCase();
+  const needle = (q.q ?? '').trim().toLowerCase();
+  const people = new Map<string, number>();
+  for (const c of rows) people.set(accountOf(c), (people.get(accountOf(c)) ?? 0) + 1);
+  const searched = rows.filter((c) => (!needle || accountOf(c).includes(needle) || c.subdomain.includes(needle)) && (!q.subscriptionId || c.id === q.subscriptionId));
+  const statusOk = (c: AdminCustomerDto) => q.status === undefined || matchesStatus(q.status, c, granted);
+  const regionOk = (c: AdminCustomerDto) => !q.region || c.region === q.region;
+  const accounts = (list: AdminCustomerDto[]) => new Set(list.map(accountOf)).size;
+  const matching = searched.filter((c) => statusOk(c) && regionOk(c));
+  const order = [...new Set(matching.map(accountOf))];
+  const from = q.offset ?? 0;
+  const onPage = new Set(order.slice(from, from + (q.limit ?? 50)));
+  const regionKeys = [...new Set(searched.map((c) => c.region).filter((r): r is string => !!r))].sort();
+  return {
+    items: matching.filter((c) => onPage.has(accountOf(c))).map((c) => ({ ...structuredClone(c), peopleInAccount: people.get(accountOf(c)) ?? 1 })),
+    total: order.length,
+    // fromEntries loses the key type; the keys are exactly STATUS_KEYS
+    counts: Object.fromEntries(STATUS_KEYS.map((k) => [k, accounts(searched.filter((c) => regionOk(c) && matchesStatus(k, c, granted)))])) as Record<AdminStatusFilter, number>,
+    regions: { total: accounts(searched.filter(statusOk)), items: regionKeys.map((key) => ({ key, count: accounts(searched.filter((c) => c.region === key && statusOk(c))) })) },
+  };
 }
 
 export function activityOf(rows: AdminCustomerDto[], now: number): AdminActivityDto {

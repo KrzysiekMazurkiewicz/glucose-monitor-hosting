@@ -1299,16 +1299,42 @@ export interface AdminCustomerDto {
   country: string | null;
   /** the data region of the person of this subscription (AdminAccount `region`, e.g. `eu-central`; null = no person yet). Not the region of the country: a country never moves a person that exists */
   region: string | null;
+  /** every person (live subscription) of the account, whatever the list is narrowed to (AdminAccount `peopleInAccount`): this many people "Delete account" removes */
+  peopleInAccount: number;
   /** MOCK-ONLY columns (not in AdminAccount) */
   mrrMinorEur: number | null;
   instanceState: InstanceState | 'suspended' | null;
 }
 
-export type AdminStatusFilter = 'all' | 'active' | 'past_due' | 'suspended' | 'trial' | 'refund';
+/**
+ * The `status` of GET /v1/admin/accounts, counted by the server (AdminAccountsPage.counts has one sum per key). Each person has ONE of active / trial / granted / unpaid /
+ * payment_failed / suspended / failed (or is still being set up); `past_due` = unpaid + payment_failed; `refund` overlaps the rest; `all` = every client with a subscription.
+ */
+export type AdminStatusFilter = 'all' | 'active' | 'trial' | 'granted' | 'past_due' | 'payment_failed' | 'unpaid' | 'suspended' | 'refund' | 'failed';
 
 export interface AdminCustomersQuery {
+  /** a piece of the account e-mail or of the subdomain of a person (the server searches; % _ \ mean themselves) */
   q?: string;
   status?: AdminStatusFilter;
+  /** the data region of the person (`eu-central`); null/absent = every region */
+  region?: string | null;
+  /** only the row of this person (the client drawer) */
+  subscriptionId?: string;
+  /** listAdminCustomerPage only: `limit` ACCOUNTS from `offset` (max 200). listAdminCustomers reads every page */
+  offset?: number;
+  limit?: number;
+}
+
+/** GET /v1/admin/accounts (AdminAccountsPage): one page of accounts, the sums are counted by the server over all pages (count DISTINCT account_id) */
+export interface AdminCustomersPageDto {
+  /** every row (person) of the accounts on this page, newest account first */
+  items: AdminCustomerDto[];
+  /** accounts that match q, status and region: "shown X of N" */
+  total: number;
+  /** accounts per status, narrowed by q and region, not by status (the numbers on the status chips and the Overview tiles) */
+  counts: Record<AdminStatusFilter, number>;
+  /** accounts per region of the person, narrowed by q and status, not by region; `total` = in any region */
+  regions: { total: number; items: { key: string; count: number }[] };
 }
 
 export interface AdminEventDto {
@@ -1474,6 +1500,8 @@ export interface AdminInstanceDto {
   /** owning account / subscription (to open the client) */
   accountId: string;
   subscriptionId: string | null;
+  /** the e-mail of the owner of the account (null on a backend without the field) */
+  email: string | null;
   subdomain: string;
   status: string;
   /** the label of the server (HOST_LABEL), else its id */
@@ -1491,6 +1519,8 @@ export interface AdminInstanceDto {
 
 export interface AdminInstancesDto {
   capacity: { total: number; taken: number; waitlist: number };
+  /** every live instance (not deleted), counted by the server: `items` has all of them too, read page after page */
+  total: number;
   items: AdminInstanceDto[];
 }
 

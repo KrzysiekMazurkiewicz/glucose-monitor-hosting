@@ -3,12 +3,13 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { AdminClientDto, ProblemDetails } from '@/api/types';
+import type { AdminClientDto, AdminCustomerDto, ProblemDetails } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/lib/async';
 import { countryName } from '@/lib/countries';
 import { formatDate } from '@/lib/format';
@@ -16,16 +17,18 @@ import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
 import { initialsOf } from './Clients';
 import { STATE_DOT } from './Resources';
-import { agoText, btnGhost, mb, money, mono, Pill, plural, Section, STATUS_TONE, statusOf, useConsole } from './shared';
+import { agoText, btnGhost, mb, money, mono, Pill, plural, Problem, Section, STATUS_TONE, statusOf, useConsole } from './shared';
 
 /* the client drawer: facts, people and instances, logins 14 days, payments, the admin note and the account actions */
 
 export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: string; onClose: () => void }) {
   const { t } = useTranslation();
-  const { T, lang, customers, grants, activity, openGrant, reloadAll } = useConsole();
+  const { T, lang, grants, activity, epoch, openGrant, reloadAll } = useConsole();
   const api = useApi();
   const { toast } = useLive();
-  const c = customers.data?.find((x) => x.id === subscriptionId);
+  // the row of this person, asked for by id: the list of the Clients screen is one page of a search, and the drawer opens from anywhere (?client= in the address)
+  const row = useAsync<AdminCustomerDto | null>((signal) => api.listAdminCustomerPage({ subscriptionId, status: 'all', limit: 1 }, { signal }).then((p) => p.items[0] ?? null), [api, subscriptionId, epoch]);
+  const c = row.data ?? undefined;
   const detail = useAsync<AdminClientDto>((signal) => api.getAdminClient(subscriptionId, { signal }), [api, subscriptionId]);
   const [note, setNote] = useState<{ sub: string; v: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -78,7 +81,7 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
         data-testid="admin-client"
         className="bottom-0 left-auto right-0 top-0 h-dvh max-h-dvh w-full max-w-[560px] translate-x-0 translate-y-0 content-start gap-5 rounded-none sm:rounded-l-xl"
       >
-        {!c ? <Section a={customers} T={T}>{() => <p className="m-0 text-muted">{T.noClients}</p>}</Section> : (() => {
+        {!c ? (row.status === 'error' ? <Problem problem={row.error} onRetry={row.reload} T={T} /> : row.status === 'loading' ? <Skeleton className="h-32 w-full" /> : <p className="m-0 text-muted">{T.noClients}</p>) : (() => {
           const st = statusOf(c, grants.data);
           const susp = c.accountStatus === 'suspended';
           const refundSum = c.unrefundedPayments.reduce((s, p) => s + p.amountMinor, 0);
@@ -144,7 +147,7 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
               {(() => {
                 const typed = del?.sub === c.id ? del.typed : '';
                 const matches = typed.trim().toLowerCase() === c.email.toLowerCase();
-                const people = customers.data?.filter((x) => x.email === c.email).length ?? 1;
+                const people = c.peopleInAccount; // from the server: all the people of the account, not the rows of a list narrowed by a search
                 return (
                   <Dialog open={del?.sub === c.id} onOpenChange={(o) => { if (!o && !delBusy) setDel(null); }}>
                     <DialogContent title={fill(T.del.h, { email: c.email })} data-testid="adm-delete-dialog">

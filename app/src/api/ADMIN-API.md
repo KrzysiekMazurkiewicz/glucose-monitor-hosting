@@ -24,15 +24,15 @@ The console endpoints below are implemented. `not_in_backend` remains only for c
 
 | Method | Path | Used by |
 |---|---|---|
-| GET | `/v1/admin/accounts?limit=200[&q=&status=]` | Clients (the Region column and filter use `items[].region`, the data region of the person; null = no person), Overview, client drawer, refunds (`status=refund`) |
+| GET | `/v1/admin/accounts?[q=&status=&region=&subscriptionId=&limit=&offset=]` → `{ items, total, counts, regions }`; `limit` / `offset` count ACCOUNTS, `total` and the sums are counted by the server over all pages (see "The client list" below) | Clients (the Region column and filter use `items[].region`, the data region of the person; null = no person), Overview tiles and sidebar badge (`counts`), client drawer (`subscriptionId`), refunds (`status=refund`), "needs attention" (`status=past_due`), CSV, grant picker |
 | POST | `/v1/admin/subscriptions/{id}/suspend` · `/resume` · `/unsuspend` | client drawer "Suspend / Resume" |
 | POST | `/v1/admin/payments/{id}/mark-refunded` | Payments › Payments to refund |
-| GET | `/v1/admin/instances?limit=200` → `{ capacity, items }` (`items[].region` and `serverId`; `hostId` stays the label) | Overview (seats, instances), Server resources (Region column), Clients (people) |
+| GET | `/v1/admin/instances?limit=200[&offset=]` → `{ capacity, total, items }` (live instances only, no `deleted`; `total` counted by the server; `items[].email` is the owner; `items[].region` and `serverId`; `hostId` stays the label). The console reads every page | Overview (seats, instances), Server resources (Region and Client columns), Clients (people) |
 | GET | `/v1/admin/webhooks?limit=50` → `{ items }` | Payments › billing events, Overview › needs attention |
 | POST | `/v1/admin/webhooks/{id}/resolve` `{ resolution: 'approve' \| 'reject', reason }` | Payments › "Approve / Reject" on `manual_review` |
 | GET / PUT | `/v1/admin/aaps/build-window` | APK builds › build window card |
 
-`/v1/admin/instances` items include `subscriptionId` (opens the client) and `metrics` (always `null` until a per-instance sampler exists; the table shows "—").
+`/v1/admin/instances` items include `subscriptionId` (opens the client), `email` (the owner of the account) and `metrics` (always `null` until a per-instance sampler exists; the table shows "—").
 `capacity` is `{ total, taken, used, free, waitlist }`. `taken` is the slots in use on this host; `waitlist` is rows in `waitlist` with `invited_at IS NULL`.
 The beta seat cap (`PUT /v1/admin/settings/seats`) sets `total`. Checkout and provisioning use that cap.
 A total above the memory budget (`computeMaxInstances`) or below the seats already taken is **422** `validation_failed` with `errors: [{ field: 'total', code: 'min' | 'max', message: 'Must be at least N' | 'Must be at most N' }]`.
@@ -113,14 +113,26 @@ Every grant, revoke, seat change and webhook resolution should also write a log 
 
 ## Regions in the console (RL4, read-only)
 
-- **Clients.** The *Region* column shows `AdminCustomerDto.region` (the data region of the person of the subscription; a dash = no person). Under the status chips a second row of chips filters by region (`All regions` + one chip per region the clients are in); the choice lives in the address as `?region=<key>` (`/admin/clients?region=eu-central`), so the Overview can link to it, and it stays when the drawer opens. Counts are faceted: a status chip counts inside the chosen region, a region chip inside the chosen status. The filter works on the loaded list (the first 200 clients), like the status chips. *Export CSV* has a `region` column, last, and writes only what the filters show.
+- **Clients.** The *Region* column shows `AdminCustomerDto.region` (the data region of the person of the subscription; a dash = no person). Under the status chips a second row of chips filters by region (`All regions` + one chip per region the clients are in); the choice lives in the address as `?region=<key>` (`/admin/clients?region=eu-central`), so the Overview can link to it, and it stays when the drawer opens. Counts are faceted: a status chip counts inside the chosen region, a region chip inside the chosen status. The region is a parameter of the list (`region=`), so it works on all clients, not on a loaded page; the numbers on the chips are the server's. *Export CSV* has a `region` column, last, and writes only what the filters show (every page of them).
 - **Client drawer.** *Country* (name and code from `AdminClientDto.country`) and *Region* (the regions of the people), no editing here: the country is changed with `PUT /v1/admin/clients/{subscriptionId}/country`.
 - **Server resources.** Node cards show the node id (`nodes[].id`) and region; the instance table has a *Region* column; below the disk card the *Server registry* (`registry[]`: id, region, state, label, location, instance limit, instances) is a read-only table.
 - **Overview.** The *Regions* card (`GET /v1/admin/regions`): per region the state (Active / Being prepared), people (running of total), clients, servers (active of total) and seats (taken of total, or "(global limit)" when a server has no limit of its own).
 - **Older backends.** A server that does not send the new fields shows the same screens without them (no node ids, no registry table, a dash in the Region columns); the Regions card then shows the error of `GET /v1/admin/regions` and the rest of the Overview works.
 - **Mock.** The demo customers are all in `eu-central`; set `db.adminCustomers[i].region` (e.g. `'us-east'`) to move a client's people to another region. The mock registry is the two demo servers (`ns-1`, `ns-2`, active, no limit of their own); `us-east` is *Being prepared* with no server.
 
-## Status shown for a client (front-end rule, `statusOf` in `console/shared.tsx`)
+## The client list (PR-20: search, filters and sums are the server's)
+
+`GET /v1/admin/accounts` is read page by page; nothing is filtered or counted in the browser any more.
+
+- **Unit.** `limit` (1–200, default 50) and `offset` count *accounts*. A person is a subscription, so an account with three people is one account and three rows: a page has `limit` accounts and `items` holds all their rows (newest account first). `total`, `counts` and `regions` count accounts (`count(DISTINCT account_id)`), so "Showing X–Y of N", the numbers on the chips and the Overview tiles use one unit.
+- **Parameters.** `q` (a piece of the account e-mail or of the subdomain of a person; `%`, `_` and `\` mean themselves), `status`, `region` (the data region of the person), `subscriptionId` (only that person's row: the client drawer), `limit`, `offset`. The adapter sends `status=all` (the clients: accounts with a subscription) when no status is given.
+- **`status`.** `all`, `active`, `trial`, `granted`, `past_due` (= `unpaid` + `payment_failed`), `payment_failed`, `unpaid`, `suspended`, `refund`, `failed` (a set-up that failed after a payment). A person has ONE of active / trial / granted / unpaid / payment_failed / suspended / failed (or is still being set up: only in `all`); `refund` overlaps them. The chips of the Clients screen map to these keys: All, Active, Trial, Payment failed → `payment_failed`, Unpaid, Access granted, Suspended, To refund. The `failed` of the API is not the chip "Payment failed".
+- **Answer.** `items`, `total` (accounts matching q, status and region), `counts` (accounts per status, narrowed by q and region, not by status: the numbers on the status chips and the Overview tiles), `regions { total, items[{ key, count }] }` (accounts per region of the person, narrowed by q and status, not by region: the numbers on the region chips; `total` is the "All regions" chip). `items[].peopleInAccount` is the number of people of the whole account whatever the filters are (what "Delete account" removes).
+- **Adapter.** `listAdminCustomerPage(query)` is one page. `listAdminCustomers(query)` reads every page (200 accounts at a time, stops at 100 pages) for what has to be complete: the CSV, the refunds (`status=refund`), the past-due clients of "needs attention", the grant picker. `listAdminInstances()` reads every page of `/instances` too.
+- **Who reads what.** The Clients screen reads its own page (the top search, the chip, the region and the page are its parameters; a change of any of them goes back to page 1). The Overview tiles and the sidebar badge read `counts` from a one-row request (`limit=1`) that the top search does not narrow. The client drawer asks for its row by `subscriptionId`.
+- **Mock.** `customerPage()` in `mock/adminConsole.ts` does what the backend does in SQL, over the demo customers (accounts are e-mails; `granted` comes from the mock grants).
+
+## Status shown for a client (front-end rule, `statusOf` in `console/shared.tsx`; the server's `status` keys follow the same rules)
 
 1. `accountStatus = suspended` → "Suspended" ("Suspended by admin" when `suspendedByAdmin`).
 2. `past_due` → "Unpaid" with `manual_renewal`, otherwise "Payment failed".
