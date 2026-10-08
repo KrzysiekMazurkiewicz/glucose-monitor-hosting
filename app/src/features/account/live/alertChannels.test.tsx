@@ -201,8 +201,10 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     const api = makeApi((db) => {
       seedCustomer(db);
       db.alerts = { rules: {}, quiet: {}, history: [], recipients: [{ id: 'r-k', name: 'Kamil', enabled: true, createdAt: '2026-09-01T10:00:00.000Z', channels: [
-        { id: 'c1', kind: 'telegram', address: null, label: null, priority: 10, enabled: true, verified: true, failed: false, createdAt: '2026-09-01T10:00:00.000Z' },
-        { id: 'c2', kind: 'sms', address: '+48•••200', label: null, priority: 10, enabled: true, verified: false, failed: false, createdAt: '2026-09-01T10:00:00.000Z' },
+        { id: 'c1', kind: 'telegram', address: null, label: null, priority: 10, enabled: true, verified: true, failed: false, createdAt: '2026-09-01T10:00:00.000Z', verifyStatus: 'verified', verifySentAt: null, verifyDeadline: null },
+        { id: 'c2', kind: 'sms', address: '+48•••200', label: null, priority: 10, enabled: true, verified: true, failed: false, createdAt: '2026-09-01T10:00:00.000Z', verifyStatus: 'verified', verifySentAt: null, verifyDeadline: null },
+        // an e-mail waiting for the confirmation (AUD-006): the test skips it, the history says why
+        { id: 'c3', kind: 'email', address: 'ka•••@example.test', label: null, priority: 10, enabled: true, verified: false, failed: false, createdAt: '2026-09-01T10:00:00.000Z', verifyStatus: 'pending', verifySentAt: '2026-09-01T10:00:00.000Z', verifyDeadline: null },
       ] }] };
     });
     renderApp('/dashboard/alerts', api);
@@ -213,6 +215,7 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     const del = within(hist).getByTestId('alert-deliveries');
     expect(del).toHaveTextContent('Kamil · Telegram · doręczone');
     expect(del).toHaveTextContent('Kamil · SMS · wysłane');
+    expect(del).toHaveTextContent('Kamil · E-mail · pominięte (niepotwierdzony)');
   });
 
   /** the account has one alarm (low, 66) nobody has taken care of; the demo token of the mock is `demo.<alarm id>` */

@@ -45,6 +45,7 @@ async function joinTelegram(hh: Harness, token: string, chatId: string, name: st
 async function babcia(hh: Harness, token: string) {
   const r = await hh.api('POST', '/v1/me/alerts/recipients', { token, body: { name: 'Babcia', channel: { kind: 'sms', address: BABCIA_SMS } } });
   expect(r.status).toBe(201);
+  await hh.confirmChannels(); // numer potwierdzony kodem (AUD-006, PR-13)
   return { id: r.json.id as string, smsChannel: r.json.channels[0].id as string };
 }
 

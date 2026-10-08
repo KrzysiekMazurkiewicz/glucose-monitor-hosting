@@ -161,6 +161,7 @@ describe('GET /v1/me/onboarding: stan wyliczony z prawdziwych danych', () => {
     expect(stepOf(j, 'second_caregiver')).toMatchObject({ state: 'todo', recipients: 0, pendingInvite: false });
     // odbiorca z e-mailem liczy się jak odbiorca z Telegrama
     const add = await h.api('POST', '/v1/me/alerts/recipients', { token: u.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } });
+    await h.confirmChannels();
     expect(add.status).toBe(201);
     expect(stepOf(await get(h, u.token), 'second_caregiver')).toMatchObject({ state: 'todo', recipients: 1 });
   });
@@ -511,7 +512,9 @@ describe('dyżury (rodzina) i aplikacja (push)', () => {
     expect(stepOf(j, 'shifts')).toMatchObject({ state: 'todo', optional: true, recipients: 0 });
     // odbiorcy bez Telegrama (SMS, e-mail) są odbiorcami dyżuru: krok niesie ich liczbę, a grafik włącza ta sama trasa co ekran Dyżury
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: u.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48 600 100 200' } } })).status).toBe(201);
+    await h.confirmChannels();
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: u.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } })).status).toBe(201);
+    await h.confirmChannels();
     expect(stepOf(await get(h, u.token), 'shifts')).toMatchObject({ state: 'todo', recipients: 2 });
     expect((await h.api('PUT', '/v1/me/shifts', { token: u.token, body: { enabled: true } })).status).toBe(200);
     expect(stepOf(await get(h, u.token), 'shifts').state).toBe('done');

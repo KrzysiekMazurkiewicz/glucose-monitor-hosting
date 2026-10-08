@@ -121,6 +121,8 @@ import type {
   AlertRecipientInput,
   AlertChannelInput,
   AlertActResult,
+  AlertChannelConfirmResult,
+  AlertChannelDto,
 
   AlertsDto,
   OnboardingDto,
@@ -155,7 +157,7 @@ import type {
   SupplyItemUpdate,
   SupplyReminderUpdate,
 } from '../types';
-import { emptyAlerts, normRecipient, personAlerts, reachable, RULE_DEFS, telegramChannel, type MockRecipient } from './alerts';
+import { deliverable, emptyAlerts, normRecipient, personAlerts, reachable, RULE_DEFS, telegramChannel, type MockRecipient } from './alerts';
 import { applyOnboardingInput, computeOnboarding, emptyOnboarding, noDataReaches, type Facts, type PersonFacts } from './onboarding';
 
 /** the demo server's VAPID public key (a sample value, no private key anywhere): the browser can subscribe to push against the mock */
@@ -2216,13 +2218,22 @@ export class MockApi implements GlucoApi {
     if (a.history.some((h) => h.subscriptionId === id && h.rule === 'test' && Date.now() - Date.parse(h.at) < 60_000)) {
       fail('test_throttled', 429, 'A test was sent a moment ago – try again in a minute', { retryAfterSeconds: 60 } as Partial<ProblemDetails>);
     }
-    // every enabled recipient on every working channel (the demo has no limit on SMS until 100 this month)
+    // like the server (AUD-006): at most 20 tests a day per account
+    const today = a.history.filter((h) => h.rule === 'test' && Date.now() - Date.parse(h.at) < 86_400_000);
+    if (today.length >= 20) {
+      const first = Math.min(...today.map((h) => Date.parse(h.at)));
+      fail('test_daily_limit', 429, 'At most 20 tests a day', { retryAfterSeconds: Math.max(1, Math.ceil((first + 86_400_000 - Date.now()) / 1000)) } as Partial<ProblemDetails>);
+    }
+    // every enabled recipient on every working channel (the demo has no limit on SMS until 100 this month); an unconfirmed e-mail / SMS is skipped (AUD-006)
     const at = new Date().toISOString();
     const label: Record<string, string> = { telegram: 'Telegram', sms: 'SMS', push: 'push', email: 'e-mail' };
     const deliveries: AlertHistoryDto['deliveries'] = [];
     const parts: string[] = [];
+    for (const r of a.recipients.map(normRecipient).filter((x) => x.enabled)) {
+      for (const c of r.channels.filter((x) => x.enabled && !x.failed && !deliverable(x))) deliveries.push({ recipientId: r.id, recipient: r.name, channel: c.kind, status: 'skipped', error: 'unverified', at, updatedAt: at });
+    }
     for (const r of reachable(a.recipients)) {
-      const kinds = r.channels.filter((c) => c.enabled && !c.failed).map((c) => c.kind);
+      const kinds = r.channels.filter(deliverable).map((c) => c.kind);
       for (const k of kinds) {
         const skipped = k === 'sms' && (a.smsUsed ?? 0) >= 100;
         if (k === 'sms' && !skipped) a.smsUsed = (a.smsUsed ?? 0) + 1;
@@ -2403,11 +2414,96 @@ export class MockApi implements GlucoApi {
     const createdAt = new Date().toISOString();
     const r: MockRecipient = {
       id: crypto.randomUUID(), name: body.name.trim().slice(0, 60), enabled: true, createdAt, locale: body.locale ?? null, units: body.units ?? null, isOwner: false,
-      channels: body.channel && address ? [{ id: crypto.randomUUID(), kind: body.channel.kind, address: MockApi.mask(body.channel.kind, address), label: null, priority: 10, enabled: true, verified: false, failed: false, createdAt }] : [],
+      channels: body.channel && address ? [this.newChannel(body.channel.kind, address, 10)] : [],
     };
     a.recipients.push(r);
     this.persist(this.db);
     return normRecipient(r);
+  }
+
+  /**
+   * a new e-mail / SMS channel waits for the confirmation (AUD-006) – the request "goes out" at once (SMS: demo code 123456); the account's own address
+   * (confirmed with the account) is confirmed right away, like on the server
+   */
+  private newChannel(kind: 'sms' | 'email', address: string, priority: number): AlertChannelDto {
+    const now = new Date().toISOString();
+    const own = kind === 'email' && address === (this.db.account?.email ?? '').trim().toLowerCase();
+    const id = crypto.randomUUID();
+    if (kind === 'sms') (this.alertsDb().codes ??= {})[id] = { attempts: 0, sentAt: Date.now() };
+    return { id, kind, address: MockApi.mask(kind, address), label: null, priority, enabled: true, verified: own, failed: false, createdAt: now, verifyStatus: own ? 'verified' : 'pending', verifySentAt: own ? null : now, verifyDeadline: null };
+  }
+
+  private channelOf(recipientId: string, channelId: string) {
+    const r = this.recipientOf(recipientId);
+    const c = r.channels.find((x) => x.id === channelId);
+    if (!c) return fail('channel_not_found', 404, 'No such channel');
+    return { r, c };
+  }
+
+  private static confirmed(c: AlertChannelDto) {
+    if (c.verifyStatus === 'lapsed' || c.verifyStatus === 'unsubscribed') c.enabled = true;
+    Object.assign(c, { verified: true, verifyStatus: 'verified', verifyDeadline: null });
+  }
+
+  async verifyAlertChannel(recipientId: string, channelId: string, code: string): Promise<AlertRecipientDto> {
+    await this.gate();
+    this.csrfCheck();
+    const { r, c } = this.channelOf(recipientId, channelId);
+    if (!/^\d{6}$/.test(code.trim())) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'code', code: 'invalid_string', message: 'Six digits' }] });
+    if (c.kind !== 'sms' || c.verified) return normRecipient(r);
+    const st = this.alertsDb().codes?.[c.id];
+    if (!st || Date.now() - st.sentAt > 86_400_000) fail('code_expired', 409, 'No valid code – send a new one');
+    if (st.attempts >= 5) fail('code_locked', 409, 'Too many wrong codes – send a new one');
+    if (code.trim() !== '123456') {
+      st.attempts++;
+      this.persist(this.db);
+      if (st.attempts >= 5) fail('code_locked', 409, 'Too many wrong codes – send a new one');
+      fail('invalid_code', 422, 'Wrong code', { attemptsLeft: 5 - st.attempts } as Partial<ProblemDetails>);
+    }
+    delete this.alertsDb().codes![c.id];
+    MockApi.confirmed(c);
+    this.persist(this.db);
+    return normRecipient(r);
+  }
+
+  async resendAlertChannelVerification(recipientId: string, channelId: string): Promise<AlertRecipientDto> {
+    await this.gate();
+    this.csrfCheck();
+    const { r, c } = this.channelOf(recipientId, channelId);
+    if (c.verified || (c.kind !== 'sms' && c.kind !== 'email')) return normRecipient(r);
+    if (c.kind === 'sms' && this.alertsDb().sms === false) fail('sms_unavailable', 503, 'SMS is not configured on this server');
+    const last = c.verifySentAt ? Date.parse(c.verifySentAt) : 0;
+    if (Date.now() - last < 60_000) fail('verification_resend_throttled', 429, 'A confirmation was sent a moment ago', { retryAfterSeconds: Math.ceil((last + 60_000 - Date.now()) / 1000) } as Partial<ProblemDetails>);
+    c.verifySentAt = new Date().toISOString();
+    if (c.kind === 'sms') (this.alertsDb().codes ??= {})[c.id] = { attempts: 0, sentAt: Date.now() };
+    this.persist(this.db);
+    return normRecipient(r);
+  }
+
+  /** the demo link token is `demo-confirm.<channelId>` (the mock sends no e-mail); anything else is a dead link */
+  async confirmAlertChannel(body: { token: string }): Promise<AlertChannelConfirmResult> {
+    await this.gate();
+    const m = /^demo-confirm\.(.+)$/.exec(body.token);
+    const c = m ? this.alertsDb().recipients.flatMap((r) => normRecipient(r).channels).find((x) => x.id === m[1] && x.kind === 'email') : undefined;
+    if (!c) fail('invalid_token', 401, 'Link is invalid');
+    if (c.verified) fail('token_used', 401, 'This link has already been used');
+    const r = this.alertsDb().recipients.find((x) => x.channels?.some((y) => y.id === c.id))!;
+    MockApi.confirmed(r.channels!.find((y) => y.id === c.id)!);
+    this.persist(this.db);
+    return { ok: true, kind: 'email' };
+  }
+
+  /** the demo unsubscribe token is `demo-unsub.<channelId>`: the e-mail channel goes off and is unconfirmed again */
+  async unsubscribeAlertChannel(body: { token: string }): Promise<{ ok: true }> {
+    await this.gate();
+    const m = /^demo-unsub\.(.+)$/.exec(body.token);
+    if (!m) fail('invalid_token', 401, 'Link is invalid');
+    for (const r of this.alertsDb().recipients) {
+      const c = r.channels?.find((x) => x.id === m[1] && x.kind === 'email');
+      if (c && c.verifyStatus !== 'unsubscribed') Object.assign(c, { enabled: false, verified: false, verifyStatus: 'unsubscribed', verifyDeadline: null });
+    }
+    this.persist(this.db);
+    return { ok: true };
   }
 
   async addAlertChannel(recipientId: string, body: AlertChannelInput): Promise<AlertRecipientDto> {
@@ -2422,7 +2518,7 @@ export class MockApi implements GlucoApi {
       have.failed = false;
     } else {
       if (r.channels.length >= 6) fail('channel_limit_reached', 409, 'At most 6 channels per recipient');
-      r.channels.push({ id: crypto.randomUUID(), kind: body.kind, address: masked, label: null, priority: body.priority ?? 10, enabled: true, verified: false, failed: false, createdAt: new Date().toISOString() });
+      r.channels.push(this.newChannel(body.kind, address, body.priority ?? 10));
     }
     this.persist(this.db);
     return normRecipient(r);
@@ -2437,6 +2533,8 @@ export class MockApi implements GlucoApi {
     if (body.enabled !== undefined) {
       c.enabled = body.enabled;
       if (body.enabled) c.failed = false;
+      // switching on a channel whose transition period passed does not bring the alarms back: it waits for a confirmation like a new one (AUD-006)
+      if (body.enabled && c.verifyStatus === 'lapsed') c.verifyStatus = 'pending';
     }
     if (body.priority !== undefined) c.priority = body.priority;
     this.persist(this.db);
@@ -2527,7 +2625,7 @@ export class MockApi implements GlucoApi {
       };
     });
     const live = reachable(a.recipients);
-    const by = (k: string) => live.filter((r) => r.channels.some((c) => c.kind === k && c.enabled && !c.failed)).length;
+    const by = (k: string) => live.filter((r) => r.channels.some((c) => c.kind === k && deliverable(c))).length;
     return {
       persons,
       recipients: live.length,
@@ -2629,7 +2727,7 @@ export class MockApi implements GlucoApi {
       have.enabled = true;
       have.failed = false;
     } else {
-      o.channels.push({ id: crypto.randomUUID(), kind: 'push', address: null, label: null, priority: 5, enabled: true, verified: true, failed: false, createdAt: new Date().toISOString() });
+      o.channels.push({ id: crypto.randomUUID(), kind: 'push', address: null, label: null, priority: 5, enabled: true, verified: true, failed: false, createdAt: new Date().toISOString(), verifyStatus: 'verified', verifySentAt: null, verifyDeadline: null });
     }
     if (!o.enabled && !o.channels.some((c) => c.kind !== 'push' && c.enabled && !c.failed)) o.enabled = true;
   }

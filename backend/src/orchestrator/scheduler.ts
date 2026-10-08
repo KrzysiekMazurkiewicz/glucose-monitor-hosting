@@ -8,6 +8,7 @@ import { audit } from '../services/audit.js';
 import { checkStaleSources } from '../services/data-sources.js';
 import { syncSupplies } from '../services/supplies.js';
 import { evaluateAlerts, flushAlerts, flushFollowups, pollTelegram } from '../services/alerts.js';
+import { maintainChannelVerification } from '../services/alert-verify.js';
 import { sendNightReports } from '../services/shifts.js';
 import { activeGrantSql, endedGrantUntil } from '../services/grants.js';
 import { enqueueEmail, flushOutbox } from '../services/outbox.js';
@@ -132,6 +133,8 @@ export async function runMaintenanceTick(ctx: Ctx): Promise<MaintenanceReport> {
   await safe('retention', async () => { await runRetention(ctx); });
   // przed opróżnieniem outboxu, żeby mail o backupie wyszedł w tym samym ticku
   await safe('hostBackup', async () => { rep.hostBackup = await checkHostBackupAlerts(ctx); });
+  // kanały odbiorców (AUD-006): prośba o potwierdzenie dla kanałów sprzed 056, wyłączenie po 14 dniach bez potwierdzenia, kody SMS czekające na Twilio
+  await safe('alertChannelVerification', async () => { await maintainChannelVerification(ctx); });
   await safe('outbox', async () => { rep.emails = await flushOutbox(ctx); });
   await safe('aaps', async () => {
     if (!ctx.aaps) return;

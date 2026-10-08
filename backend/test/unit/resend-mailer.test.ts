@@ -48,6 +48,21 @@ describe('ResendMailer (fetch podstawiony, bez sieci)', () => {
     expect(logged).not.toContain(KEY);
     expect(logged).not.toContain('token=abc');
   });
+  it('mail alarmu odbiorcy: nagłówki List-Unsubscribe i List-Unsubscribe-Post (one-click, RFC 8058) idą do Resend; link wypisu w treści (AUD-006)', async () => {
+    const { f, calls } = fakeFetch();
+    const m = new ResendMailer(KEY, 'noreply@xyz-365.com', { fetchImpl: f });
+    const payload = { locale: 'pl', title: 'Alarm', unsubscribeUrl: 'https://app.example/#/alerts/unsubscribe?token=u1.x', listUnsubscribeUrl: 'https://api.example/v1/alerts/unsubscribe?token=u1.x', listUnsubscribeOneClick: true };
+    await m.send({ to: 'babcia@example.com', template: 'glucose_alert', payload });
+    const body = JSON.parse(calls[0]!.init.body);
+    expect(body.headers).toEqual({ 'List-Unsubscribe': '<https://api.example/v1/alerts/unsubscribe?token=u1.x>', 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' });
+    expect(body.text).toContain('Wypisz się: https://app.example/#/alerts/unsubscribe?token=u1.x');
+    expect(body.html).toContain('href="https://app.example/#/alerts/unsubscribe?token=u1.x"');
+    // właściciel konta: strona ustawień, bez one-click; inne szablony bez nagłówków
+    expect(renderMail({ template: 'glucose_alert', payload: { locale: 'en', listUnsubscribeUrl: 'https://app.example/dashboard/alerts' } }).headers).toEqual({ 'List-Unsubscribe': '<https://app.example/dashboard/alerts>' });
+    expect(renderMail({ template: 'glucose_alert', payload: { locale: 'en', listUnsubscribeUrl: 'javascript:alert(1)' } }).headers).toBeUndefined();
+    await m.send({ to: 'a@example.com', template: 'magic_link', payload: { link: 'https://app.example/x', locale: 'pl' } });
+    expect(JSON.parse(calls[1]!.init.body).headers).toBeUndefined();
+  });
   it('locale en => treść angielska; nieznany szablon nie wysyła pustego tematu', async () => {
     expect(renderMail({ template: 'instance_ready', payload: { url: 'https://a.b.example', locale: 'en' } }).subject).toBe('Your Nightscout is ready');
     expect(renderMail({ template: 'instance_ready', payload: { url: 'https://a.b.example', locale: 'pl-PL' } }).subject).toBe('Twój Nightscout jest gotowy');
@@ -56,7 +71,7 @@ describe('ResendMailer (fetch podstawiony, bez sieci)', () => {
     expect(renderMail({ template: 'magic_link', payload: { locale: 'pl' } }).subject).toContain('GlucareHub');
   });
   it('każdy używany szablon ma treść w obu językach', () => {
-    const used = ['magic_link', 'instance_ready', 'domain_moved', 'provisioning_failed', 'waitlisted_paid', 'payment_received', 'payment_failed', 'renewal_reminder', 'suspended', 'service_restored', 'deletion_warning', 'admin_access_granted', 'admin_access_ending', 'gdpr_deletion_scheduled', 'instance_removal_scheduled', 'aaps_build_done', 'aaps_build_failed', 'data_source_error', 'supplies_low', 'glucose_alert', 'host_backup_alert', 'email_verification', 'glucose_fetch_outage', 'glucose_fetch_outage_over', 'sms_limit_reached', 'password_changed'];
+    const used = ['magic_link', 'instance_ready', 'domain_moved', 'provisioning_failed', 'waitlisted_paid', 'payment_received', 'payment_failed', 'renewal_reminder', 'suspended', 'service_restored', 'deletion_warning', 'admin_access_granted', 'admin_access_ending', 'gdpr_deletion_scheduled', 'instance_removal_scheduled', 'aaps_build_done', 'aaps_build_failed', 'data_source_error', 'supplies_low', 'glucose_alert', 'host_backup_alert', 'email_verification', 'glucose_fetch_outage', 'glucose_fetch_outage_over', 'sms_limit_reached', 'password_changed', 'alert_channel_verification'];
     expect(KNOWN_TEMPLATES.sort()).toEqual([...used].sort());
     for (const t of used) for (const locale of ['pl', 'en']) {
       const r = renderMail({ template: t, payload: { locale, link: 'https://x.example/l', url: 'https://x.example', periodEnd: '2026-12-01T00:00:00Z', deleteAfter: '2026-12-01T00:00:00Z', graceUntil: '2026-12-01T00:00:00Z', dataRetainedUntil: '2026-12-01T00:00:00Z', daysBefore: 3 } });

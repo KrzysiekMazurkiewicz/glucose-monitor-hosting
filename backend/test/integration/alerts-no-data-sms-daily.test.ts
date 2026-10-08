@@ -39,6 +39,7 @@ async function setup() {
   const owner = ((await h.api('GET', '/v1/me/alerts', { token: u.token })).json.recipients as { id: string; isOwner: boolean }[]).find((x) => x.isOwner)!;
   expect((await h.api('PATCH', `/v1/me/alerts/recipients/${owner.id}`, { token: u.token, body: { name: 'Kamil' } })).status).toBe(200);
   expect((await h.api('POST', `/v1/me/alerts/recipients/${owner.id}/channels`, { token: u.token, body: { kind: 'sms', address: '+48 500 100 200' } })).status).toBe(201);
+  await h.confirmChannels();
   const link = await h.api('POST', '/v1/me/alerts/telegram/link', { token: u.token, body: { recipientId: owner.id } });
   h.telegram.push({ chatId: '111', name: 'Kamil', text: `/start ${new URL(link.json.url).searchParams.get('start')!}` });
   expect((await pollTelegram(h.ctx)).linked).toBe(1);

@@ -156,6 +156,12 @@ export type ProblemCode =
   | 'channel_limit_reached'
   | 'channel_not_found'
   | 'alert_not_found'
+  /** AUD-006: more than ALERT_TEST_DAILY_LIMIT tests a day (retryAfterSeconds); wrong SMS code (attemptsLeft); 5 wrong codes; no valid code; SMS confirmation on a server without Twilio */
+  | 'test_daily_limit'
+  | 'invalid_code'
+  | 'code_locked'
+  | 'code_expired'
+  | 'sms_unavailable'
   /** 403 on the account screens that need a plan feature (`screen_<key>`): this subscription does not include the screen */
   | 'screen_not_entitled'
   /** Opieka › Tryby: 404 unknown or foreign mode, 409 name taken (case-insensitive), 409 at most 12 modes per person, 409 another mode was activated at the same moment */
@@ -250,6 +256,8 @@ export interface ProblemDetails {
   feature?: string;
   /** 401 `pin_invalid` (Udostępnianie): PIN attempts left before the link locks */
   triesLeft?: number;
+  /** 422 `invalid_code` (SMS confirmation of a recipient, AUD-006): wrong codes left before the code locks */
+  attemptsLeft?: number;
   /** `instance_limit_reached`: how many instances the account holds now */
   current?: number;
   /** only 422 `aaps_key_invalid`: why the keystore was refused */
@@ -2035,7 +2043,19 @@ export interface AlertChannelDto {
   /** a permanent failure (bot blocked, the last push device expired, bad number): skipped until enabled again */
   failed: boolean;
   createdAt: string;
+  /** AUD-006: whether the address may get alarms – see AlertChannelVerifyStatus (Telegram and push: always `verified`) */
+  verifyStatus: AlertChannelVerifyStatus;
+  /** the last confirmation request (link or code) */
+  verifySentAt: string | null;
+  /** `grace`: the alarms stop on this date without a confirmation (null = the request has not gone out yet) */
+  verifyDeadline: string | null;
 }
+
+/**
+ * AUD-006: `verified` – alarms go; `pending` – waits for the link (e-mail) or the code (SMS), no alarms; `grace` – a channel from before confirmations, alarms go until
+ * `verifyDeadline` (14 days after the one request); `lapsed` – 14 days passed without a confirmation, switched off; `unsubscribed` – the recipient unsubscribed from the e-mail
+ */
+export type AlertChannelVerifyStatus = 'verified' | 'pending' | 'grace' | 'lapsed' | 'unsubscribed';
 
 /** a recipient = a person with a list of channels; every enabled channel gets every alarm whose rule has that kind of channel on */
 export interface AlertRecipientDto {
@@ -2144,9 +2164,15 @@ export interface AlertChannelInput {
 /** POST /v1/alerts/act – the answer of "On it" / "Snooze" / "Undo" from a push button or an e-mail link */
 export interface AlertActResult {
   ok: boolean;
-  /** `over` = “On it” / snooze from an alarm that is already over (its episode ended or a new one started); nothing changed */
-  reason: 'acked' | 'snoozed' | 'undone' | 'already' | 'cannot' | 'over';
+  /** `over` = “On it” / snooze from an alarm that is already over (its episode ended or a new one started); `unverified` = the e-mail / number is not confirmed yet (AUD-006); nothing changed */
+  reason: 'acked' | 'snoozed' | 'undone' | 'already' | 'cannot' | 'over' | 'unverified';
   message: string;
+}
+
+/** POST /v1/alerts/confirm – the recipient confirmed the e-mail address (AUD-006) */
+export interface AlertChannelConfirmResult {
+  ok: true;
+  kind: 'email';
 }
 
 /* ------------------------------------------------------------------ Opieka › Tryby */

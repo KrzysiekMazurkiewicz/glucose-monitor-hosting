@@ -16,7 +16,8 @@ import {
 import { checkDataSource, dataSourceBody, listDataSources, setDataSource, uploaderConfig } from '../../services/data-sources.js';
 import { addDelivery, deliveryBody, listGear, reminderBody, setSupplyItem, setSupplyReminder, supplyItemBody } from '../../services/supplies.js';
 import { addChannel, addRecipient, alertsBody, createTelegramLink, deleteChannel, deleteRecipient, getAlerts, recipientPatch, sendTest, updateAlerts, updateChannel, updateRecipient } from '../../services/alerts.js';
-import { channelBody, channelPatch, recipientBody } from '../../services/alert-channels.js';
+import { channelBody, channelPatch, recipientBody, verifyCodeBody } from '../../services/alert-channels.js';
+import { resendChannelVerification, verifyChannelCode } from '../../services/alert-verify.js';
 import { createSchoolLink, listSchool, revokeSchoolLink, saveSchool, schoolBody } from '../../services/school.js';
 import { createIceLink, iceBody, iceLinkBody, listIce, revokeIceLink, saveIce } from '../../services/ice.js';
 
@@ -323,6 +324,13 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     await deleteChannel(ctx, principalOf(req).accountId, uuidParam(req.params.id), channelIdParam(req.params.channelId));
     return reply.status(204).send();
   });
+  // potwierdzenie adresu odbiorcy (AUD-006): kod z SMS-a i ponowne wysłanie linku / kodu; ostry limit per sesja (jak checkout) obok limitów w serwisie
+  // (5 błędnych kodów = blokada kodu; prośba najwyżej raz na minutę na kanał, 5 na dobę na adres, 30 na dobę na konto)
+  const strict = { config: { rateLimit: { max: ctx.config.rateLimit.authMax, timeWindow: ctx.config.rateLimit.strictWindow } } };
+  app.post<{ Params: { id: string; channelId: string } }>('/v1/me/alerts/recipients/:id/channels/:channelId/verify', strict, async (req) =>
+    verifyChannelCode(ctx, principalOf(req).accountId, uuidParam(req.params.id), channelIdParam(req.params.channelId), verifyCodeBody.parse(req.body ?? {}).code));
+  app.post<{ Params: { id: string; channelId: string } }>('/v1/me/alerts/recipients/:id/channels/:channelId/resend', strict, async (req, reply) =>
+    reply.status(202).send(await resendChannelVerification(ctx, principalOf(req).accountId, uuidParam(req.params.id), channelIdParam(req.params.channelId))));
   // Tryby (Opieka › Tryby): progi alarmów low i high osoby na czas sportu, choroby, nocy. Funkcja screen_modes sprawdzana w serwisie.
   app.get('/v1/me/modes', async (req) => getModes(ctx, principalOf(req).accountId, subOf(req.query)));
   app.post('/v1/me/modes', async (req, reply) => reply.status(201).send(await createMode(ctx, principalOf(req).accountId, subOf(req.query), modeBody.parse(req.body ?? {}))));

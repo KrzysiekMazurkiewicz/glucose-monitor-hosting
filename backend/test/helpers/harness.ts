@@ -58,6 +58,11 @@ export interface Harness {
   signup(email?: string): Promise<{ accountId: string; token: string; email: string }>;
   /** konto założone surowym POST /v1/signup dostaje potwierdzony adres z zachowanym hasłem (jak konta sprzed migracji 048, AUD-001) */
   confirmEmail(email: string): Promise<void>;
+  /**
+   * kanały e-mail i SMS odbiorców potwierdzone (jakby odbiorca kliknął link / podał kod, AUD-006), bez prośby w kolejce: maile potwierdzające znikają z outboxu,
+   * a SMS-y z kodem z `sms.sent` (testy liczące maile i SMS-y alarmów ich nie widzą). Sam przepływ potwierdzenia ma testy w alert-channel-verify.test.ts.
+   */
+  confirmChannels(): Promise<void>;
   api(method: string, url: string, o?: { token?: string; body?: unknown; headers?: Record<string, string> }): Promise<{ status: number; json: any; headers: Record<string, any> }>;
 }
 
@@ -146,9 +151,17 @@ export async function createHarness(o: { env?: Record<string, string | undefined
     await db.query(`DELETE FROM email_outbox WHERE lower(to_email)=lower($1) AND template='email_verification'`, [email]);
   };
 
+  const confirmChannels = async (): Promise<void> => {
+    await db.query(`UPDATE alert_channels SET verified_at=$1, verify_grace=false WHERE kind IN ('sms', 'email') AND verified_at IS NULL AND unsubscribed_at IS NULL`, [clock.now()]);
+    await db.query('DELETE FROM alert_channel_verifications');
+    await db.query(`DELETE FROM email_outbox WHERE template='alert_channel_verification' AND status='pending'`);
+    const codes = sms.sent.filter((m) => /kod potwierdzający|confirmation code/.test(m.text));
+    for (const m of codes) sms.sent.splice(sms.sent.indexOf(m), 1);
+  };
+
   let n = 0;
   return {
-    ctx, app, clock, payments, runtime, mongo, nightscout, cgmCloud, telegram, sms, push, mailer, routes, queue, storage, config, api,
+    ctx, app, clock, payments, runtime, mongo, nightscout, cgmCloud, telegram, sms, push, mailer, routes, queue, storage, config, api, confirmChannels,
     aaps: { dir: aapsDir, vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
     async close() {
       closing = true;

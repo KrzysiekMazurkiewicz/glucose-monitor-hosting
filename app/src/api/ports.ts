@@ -72,6 +72,7 @@ import type {
   AlertRecipientInput,
   AlertChannelInput,
   AlertActResult,
+  AlertChannelConfirmResult,
   AlertsDto,
   AlertsUpdate,
   ModeActivateInput,
@@ -352,7 +353,7 @@ export interface GlucoApi {
   getAlerts(o?: CallOptions): Promise<AlertsDto>;
   /** PUT /v1/me/alerts – rules and quiet hours of one person (422 validation_error for a threshold out of range); `quiet.muteLow` silences the ordinary low at night too */
   updateAlerts(body: AlertsUpdate, subscriptionId?: string): Promise<AlertPersonDto>;
-  /** POST /v1/me/alerts/test – a test to every channel (once a minute, 429 test_throttled) */
+  /** POST /v1/me/alerts/test – a test to every confirmed channel (once a minute, 429 test_throttled; at most 20 a day per account, 429 test_daily_limit) */
   sendAlertTest(subscriptionId?: string): Promise<{ id: string; queued: boolean }>;
   /** POST /v1/me/alerts/telegram/link – one-off t.me link (1 h); with `recipientId` the chat joins that person; 503 telegram_unavailable */
   createTelegramLink(recipientId?: string): Promise<{ url: string; expiresAt: string }>;
@@ -369,6 +370,14 @@ export interface GlucoApi {
   deleteAlertChannel(recipientId: string, channelId: string): Promise<void>;
   /** POST /v1/alerts/act – public: "On it" / "Snooze" / "Undo" with the token from a push button or an e-mail link; 401 invalid_token */
   actOnAlert(body: { token: string; action: 'ack' | 'snooze' | 'undo' }): Promise<AlertActResult>;
+  /** POST /v1/me/alerts/recipients/:id/channels/:channelId/verify – the 6-digit code from the confirmation SMS (AUD-006); 422 invalid_code (attemptsLeft), 409 code_locked / code_expired */
+  verifyAlertChannel(recipientId: string, channelId: string, code: string): Promise<AlertRecipientDto>;
+  /** POST /v1/me/alerts/recipients/:id/channels/:channelId/resend – a new confirmation link (e-mail) or code (SMS); 429 verification_resend_throttled, 503 sms_unavailable */
+  resendAlertChannelVerification(recipientId: string, channelId: string): Promise<AlertRecipientDto>;
+  /** POST /v1/alerts/confirm – public: the recipient confirms the e-mail address with the token from the confirmation e-mail; 401 token_used / token_expired / invalid_token */
+  confirmAlertChannel(body: { token: string }): Promise<AlertChannelConfirmResult>;
+  /** POST /v1/alerts/unsubscribe – public: the unsubscribe link of an alarm e-mail switches that e-mail channel off; 401 invalid_token */
+  unsubscribeAlertChannel(body: { token: string }): Promise<{ ok: true }>;
   /** GET /v1/me/modes – Opieka › Tryby of one person: bounds, base thresholds, presets, own modes, the mode in force (with the effective thresholds) and the history. 403 screen_not_entitled without the screen feature */
   getModes(subscriptionId?: string, o?: CallOptions): Promise<ModesDto>;
   /** POST /v1/me/modes – a new mode (422 validation_error with the field and range, 409 mode_name_taken, 409 mode_limit_reached); answers with the whole screen */

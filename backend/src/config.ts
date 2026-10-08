@@ -306,6 +306,10 @@ const schema = z.object({
   TWILIO_SENDERS: z.string().trim().default(''),
   // Limit SMS na miesiąc per konto wg planu (klucz = id planu; po P2: solo=30, family=100). Po wyczerpaniu alarm idzie kanałami bezpłatnymi.
   SMS_MONTHLY_LIMITS: z.string().trim().default('trial=100,standard=30,plus=100'),
+  // Hamulce nadużyć kanałów alarmów (AUD-006): test z panelu najwyżej tyle razy na dobę na konto (429 test_daily_limit) i najwyżej tyle maili alarmowych
+  // na dobę na jeden adres (ponad limit e-mail jest pomijany – `skipped` / `email_daily_limit` w historii; pozostałe kanały bez zmian).
+  ALERT_TEST_DAILY_LIMIT: z.coerce.number().int().min(1).max(1000).default(20),
+  ALERT_EMAIL_DAILY_LIMIT: z.coerce.number().int().min(1).max(10000).default(100),
   // Publiczny adres API (webhooki Twilio, przyciski push wołające /v1/alerts/act). Puste = APP_URL (front i /v1 pod jedną domeną). Błędny adres (nie http:// ani https://):
   // wraca APP_URL, a SMS (podpis webhooków liczy się z tego adresu) jest niedostępny.
   PUBLIC_API_URL: z.string().trim().default(''),
@@ -555,6 +559,8 @@ export type AppConfig = {
   telegram: { token: string | null; bot: string | null };
   /** SMS przez Twilio: accountSid pusty = kanał niedostępny; senders = nadawca per region (`default` dla reszty); monthlyLimits per id planu */
   sms: { accountSid: string; authToken: string; senders: Record<string, string>; monthlyLimits: Record<string, number> };
+  /** limity kanałów alarmów (AUD-006): testy z panelu na dobę na konto, maile alarmowe na dobę na adres */
+  alertLimits: { testsPerDay: number; emailsPerAddressPerDay: number };
   /** Web Push (VAPID): klucz publiczny dla frontu, prywatny i nadawca tylko do wysyłki; komplet albo nic, brak (także po błędzie konfiguracji) = kanał push niedostępny */
   push: { publicKey: string | null; privateKey: string | null; subject: string | null };
   /** publiczny adres API (webhooki, akcje z push); domyślnie appUrl */
@@ -827,6 +833,7 @@ export function loadConfig(
       ...channels.sms,
       monthlyLimits: Object.fromEntries(Object.entries(parseKeyValues(e.SMS_MONTHLY_LIMITS)).map(([k, v]) => [k, Math.max(0, Number(v) || 0)])),
     },
+    alertLimits: { testsPerDay: e.ALERT_TEST_DAILY_LIMIT, emailsPerAddressPerDay: e.ALERT_EMAIL_DAILY_LIMIT },
     push: channels.push,
     publicApiUrl: channels.publicApiUrl,
     channelIssues: channels.issues,
