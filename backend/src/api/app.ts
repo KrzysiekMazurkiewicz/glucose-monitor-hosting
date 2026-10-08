@@ -6,7 +6,7 @@ import type { Ctx } from '../ctx.js';
 import { registerProblemHandlers } from './problem.js';
 import { createApiLogger, genReqId, pathOnly, registerAccessLog } from './logging.js';
 import { registerClientIpHeader } from './client-ip.js';
-import type { Principal } from '../services/auth.js';
+import { sessionTokenSigned, type Principal } from '../services/auth.js';
 import { resolvePrincipal } from './session.js';
 import { ProblemError } from '../services/errors.js';
 import { runReadyChecks, type ReadyCheck } from './readiness.js';
@@ -18,7 +18,7 @@ import { registerAdminRoutes } from './routes/admin.js';
 import { registerAdminBackupRoutes } from './routes/admin-backups.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
 import { getMe } from '../services/customer.js';
-import { budgetKey, budgetMax, budgetWindow, RateLimitMetrics, type RateBudgets } from './rate-budgets.js';
+import { budgetKey, budgetMax, budgetWindow, RateLimitMetrics, type RateBudgets, type SessionCheck } from './rate-budgets.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -77,9 +77,11 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
   const budgets: RateBudgets = {
     anonMax: rl.max, anonWindow: rl.window, readMax: rl.readMax, writeMax: rl.writeMax, publicIpMax: rl.publicIpMax, budgetWindow: rl.budgetWindow,
   };
+  // klucz sesji tylko dla tokenu z tego samego źródła co resolvePrincipal i z podpisem tego serwera (AUD-011); każdy inny liczy się per IP
+  const sessions: SessionCheck = { bearerEnabled: ctx.config.sessionBearerEnabled, signed: (token) => sessionTokenSigned(ctx, token) };
   await app.register(rateLimit, {
     global: true,
-    keyGenerator: (req: FastifyRequest) => budgetKey(req),
+    keyGenerator: (req: FastifyRequest) => budgetKey(req, sessions),
     max: (_req: FastifyRequest, key: string) => budgetMax(budgets, key),
     timeWindow: (_req: FastifyRequest, key: string) => budgetWindow(budgets, key),
     // błąd Redisa nie zatrzymuje API: żądanie przechodzi bez limitu (fail-open)
