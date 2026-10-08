@@ -241,11 +241,18 @@ export function monthStart(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }
 
-/** SMS-y konta w tym miesiącu (wysłane, doręczone, potwierdzone – nie liczymy pominiętych i nieudanych) */
+/**
+ * Reguły, których SMS idzie zawsze, poza miesięcznym limitem planu: limit go nie blokuje i SMS się do niego nie liczy (decyzja właściciela 8.10.2026,
+ * AUD-073: „brak danych” nie może zużyć limitu przed „bardzo niskim”). Koszt i tak trafia do alert_deliveries jak każdego SMS-a.
+ */
+export const SMS_OUTSIDE_LIMIT: readonly string[] = ['urgent_low'];
+
+/** SMS-y konta w tym miesiącu liczone do limitu (wysłane, doręczone, potwierdzone – bez pominiętych i nieudanych, bez reguł SMS_OUTSIDE_LIMIT) */
 export async function smsUsage(ctx: Ctx, accountId: string, now: Date): Promise<{ used: number; limit: number; resetsAt: Date }> {
   const used = (await ctx.db.query(
-    `SELECT count(*)::int AS n FROM alert_deliveries WHERE account_id=$1 AND kind='sms' AND status IN ('sent','delivered','confirmed') AND at >= $2`,
-    [accountId, monthStart(now)],
+    `SELECT count(*)::int AS n FROM alert_deliveries d JOIN alert_log l ON l.id = d.alert_id
+      WHERE d.account_id=$1 AND d.kind='sms' AND d.status IN ('sent','delivered','confirmed') AND d.at >= $2 AND l.rule <> ALL($3::text[])`,
+    [accountId, monthStart(now), SMS_OUTSIDE_LIMIT],
   )).rows[0]!.n as number;
   const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
   return { used, limit: await smsLimitOf(ctx, accountId), resetsAt: next };
@@ -253,15 +260,27 @@ export async function smsUsage(ctx: Ctx, accountId: string, now: Date): Promise<
 
 // ------------------------------------------------------------------------------------------------ doręczenia
 
+/**
+ * Zapis doręczenia zaraz po wysyłce (AUD-064). Kanał albo odbiorca usunięty w trakcie wysyłki (panel, /stop) zostaje w historii jako NULL – jak po
+ * ON DELETE SET NULL – zamiast łamać klucz obcy; alarm usunięty razem z instancją nie zostawia wiersza. Usunięcie równoległe między odczytem a
+ * sprawdzeniem klucza: drugi zapis bez odbiorcy i kanału. Poza transakcją (błąd klucza obcego kończyłby całą transakcję).
+ */
 export async function recordDelivery(q: Queryable, d: {
   alertId: string | number; accountId: string; recipientId: string | null; channelId: string | null; kind: ChannelKind; recipientName: string;
   status: DeliveryStatus; error?: string | null; providerRef?: string | null; at: Date;
 }): Promise<void> {
-  await q.query(
+  const insert = (recipientId: string | null, channelId: string | null) => q.query(
     `INSERT INTO alert_deliveries(alert_id, account_id, recipient_id, channel_id, kind, recipient_name, status, error, provider_ref, at, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)`,
-    [d.alertId, d.accountId, d.recipientId, d.channelId, d.kind, d.recipientName, d.status, d.error ?? null, d.providerRef ?? null, d.at],
+     SELECT $1::bigint, $2::uuid, (SELECT id FROM alert_recipients WHERE id = $3::uuid), (SELECT id FROM alert_channels WHERE id = $4::uuid), $5, $6, $7, $8, $9, $10, $10
+      WHERE EXISTS (SELECT 1 FROM alert_log WHERE id = $1::bigint)`,
+    [d.alertId, d.accountId, recipientId, channelId, d.kind, d.recipientName, d.status, d.error ?? null, d.providerRef ?? null, d.at],
   );
+  try {
+    await insert(d.recipientId, d.channelId);
+  } catch (e) {
+    if ((e as { code?: string }).code !== '23503') throw e; // błąd pg niesie SQLSTATE w `code`; 23503 = naruszenie klucza obcego
+    await insert(null, null);
+  }
 }
 
 /** webhook statusu Twilio: `delivered` / `undelivered` / `failed` z ceną (ujemna u Twilio → wartość bezwzględna, w mikro) */

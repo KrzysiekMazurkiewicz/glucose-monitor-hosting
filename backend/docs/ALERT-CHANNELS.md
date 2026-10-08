@@ -42,10 +42,22 @@ highest limit of the account's live plans, `SMS_MONTHLY_LIMITS` (default `trial=
 When it is used up, SMS is skipped (`skipped` / `sms_limit`), the alarm still goes by the free channels and the panel shows the limit and
 the reset date (`channels.sms` in `GET /v1/me/alerts`).
 
-**"No readings" (`no_data`) after the first day: SMS at most once a day** (owner's decision, 6 Oct 2026). The alarm repeats every hour
-until someone taps "On it", so a sensor that is off for days used to send an SMS every hour, also at night, and could use up the monthly
-limit before a later "very low". In the first 24 h of an episode nothing changes. After that, a repeat row carries SMS only when no SMS of
-this episode went out in the last 24 h: "went out" = a delivery `sms` with status `sent`, `delivered` or `confirmed` (counted from the time
+**"Very low" (`urgent_low`) always goes by SMS, outside the limit** (owner's decision, 8 Oct 2026, PR-12 / AUD-073): the limit does not
+block it and it does not count towards it (`SMS_OUTSIDE_LIMIT`; `channels.sms.used` leaves it out), also the "X is on it" note sent by
+SMS after it. Its cost is recorded in `alert_deliveries` like any SMS, so the monthly limit no longer caps the SMS cost of an account
+(budget on Twilio's side, see the conditions below). "No readings" stays within the limit.
+
+**The owner gets one notice when the limit runs out** (same decision): the first SMS skipped for the limit in a month sends the account
+owner a short message by a free channel – Telegram and push of the owner recipient (`is_owner`), or, without them, an e-mail to the
+confirmed account address (template `sms_limit_reached`). Once per limit month: `sms_limit_notices` (migration 055) holds one row per
+(account, month); when nothing could be sent, the row is dropped and the next skipped SMS tries again. The text has no names, numbers
+or values: the limit, the reset date, "very low still goes by SMS", and a hint to add Telegram or push for people who have SMS only.
+
+**"No readings" (`no_data`): SMS at most every 3 h on the first day, then at most once a day** (owner's decisions, 6 and 8 Oct 2026).
+The alarm repeats every hour until someone taps "On it", so a sensor that is off for days used to send an SMS every hour, also at night,
+and could use up the monthly limit before a later "very low". The first alarm of an episode always carries SMS. In the first 24 h of an
+episode a repeat row carries SMS only when no SMS of this episode went out in the last 3 h (`NO_DATA_SMS_FIRST_DAY_MS`), after that only
+when none went out in the last 24 h: "went out" = a delivery `sms` with status `sent`, `delivered` or `confirmed` (counted from the time
 of its alarm row); `skipped` (limit, no sender) and `failed` (also Twilio's "undelivered") do not count, so the next hourly repeat tries
 SMS again. Telegram, push and e-mail keep repeating every hour; the first alarm of an episode, the on-call escalation and the
 "alarm over" message (never by SMS) are unchanged; other rules are unchanged. Replies by SMS still work for 12 h after the SMS
@@ -231,8 +243,8 @@ Ustalenia przeglądu QA (qa-p15) świadomie niepoprawiane przed scaleniem. Czę�
 Dziś numer odbiorcy nie jest weryfikowany (żaden opt-in), przyjmuje się dowolny numer E.164 (także premium i zagraniczny), a jedynym ogranicznikiem jest limit miesięczny per konto bez limitu globalnego:
 to wektor kosztu (SMS pumping) i spamu (np. nękanie przyciskiem „Test”). Przed włączeniem Twilio na produkcji:
 1. weryfikacja numeru (kod weryfikacyjny albo SMS powitalny z opt-out), zanim numer dostanie alarmy;
-2. `SMS_MONTHLY_LIMITS` świadomie: trial 10–20 (np. `trial=15,standard=30,plus=100`), bo SMS-y kont próbnych idą na koszt firmy (DECYZJA właściciela: limit zostaje po stronie właściciela, kod bez zmian);
+2. `SMS_MONTHLY_LIMITS` świadomie: trial 10–20 (np. `trial=15,standard=30,plus=100`), bo SMS-y kont próbnych idą na koszt firmy (DECYZJA właściciela: limit zostaje po stronie właściciela, kod bez zmian). PR-12: limity planów bez zmian, ale „brak danych” zużywa ich mniej (pierwsza doba: SMS co 3 h zamiast co godzinę, czyli do 8 na odbiorcę; potem raz na dobę), a bardzo niski cukier idzie poza limitem – limit nie ogranicza już kosztu SMS konta, więc budżet dzienny w Twilio (p. 3) jest jedynym górnym ogranicznikiem;
 3. Twilio Geo Permissions ograniczone do krajów obsługiwanych (PL / EU / US) i budżet dzienny (Usage Triggers);
 4. umowa powierzenia przetwarzania (DPA) z Twilio, jak z Resend;
 5. pamiętać, że test z panelu liczy się do limitu i może go wyczerpać;
-6. odbiorca tylko-SMS po wyczerpaniu limitu dostaje `skipped` / `sms_limit` bez powiadomienia właściciela (widać to tylko w panelu): rozważyć wyjątek limitu dla `no_data` i `urgent_low`.
+6. ~~odbiorca tylko-SMS po wyczerpaniu limitu dostaje `skipped` / `sms_limit` bez powiadomienia właściciela~~ – zrobione w PR-12: bardzo niski cukier idzie SMS-em zawsze (poza limitem), a właściciel dostaje raz na miesiąc limitu powiadomienie bezpłatnym kanałem (Telegram / push, inaczej e-mail). „Brak danych” zostaje w limicie (decyzja do potwierdzenia, czy pierwsza doba też ma iść poza limitem); pozostałe reguły po wyczerpaniu dalej `skipped` / `sms_limit`.

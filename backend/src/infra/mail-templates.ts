@@ -156,6 +156,21 @@ const TEMPLATES: Record<string, Builder> = {
     link: safeUrl(p.ackUrl) ? { url: safeUrl(p.ackUrl), label: t(l, '✋ Zajmuję się', '✋ On it') } : safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
     link2: safeUrl(p.ackUrl) && safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
   }),
+  // PR-12 (AUD-073): raz na miesiąc limitu, gdy właściciel konta nie ma Telegrama ani push (alerts.ts smsLimitNotice); bez danych osoby
+  sms_limit_reached: (p, l, brand) => {
+    const limit = str(p.limit);
+    const until = fmtDate(p.resetsAt, l);
+    return {
+      subject: t(l, `${brand}: limit SMS na ten miesiąc wyczerpany`, `${brand}: this month's SMS limit is used up`),
+      lines: [
+        ...(limit ? [t(l, `Limit planu: ${limit} SMS na miesiąc.`, `Plan limit: ${limit} SMS a month.`)] : []),
+        t(l, `${until ? `Do ${until}` : 'Do końca miesiąca'} alarmy nie idą SMS-em, tylko Telegramem, push i e-mailem; bardzo niski cukier nadal idzie SMS-em.`,
+          `${until ? `Until ${until}` : 'Until the end of the month'} alarms do not go by SMS, only by Telegram, push and e-mail; very low glucose still goes by SMS.`),
+        t(l, 'Kto ma tylko SMS, nie dostanie pozostałych alarmów – dodaj mu w panelu Telegram albo powiadomienia push.', 'Anyone with SMS only will miss the other alarms – add Telegram or push notifications for them in the panel.'),
+      ],
+      link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
+    };
+  },
   supplies_low: (p, l, brand) => {
     const who = str(p.person) || 'Nightscout';
     const names: Record<string, [string, string]> = { sensor: ['Sensory', 'Sensors'], site: ['Wkłucia', 'Infusion sets'], reservoir: ['Zbiorniki na insulinę', 'Insulin reservoirs'] };

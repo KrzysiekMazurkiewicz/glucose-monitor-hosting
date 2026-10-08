@@ -56,7 +56,7 @@ describe('ResendMailer (fetch podstawiony, bez sieci)', () => {
     expect(renderMail({ template: 'magic_link', payload: { locale: 'pl' } }).subject).toContain('GlucareHub');
   });
   it('każdy używany szablon ma treść w obu językach', () => {
-    const used = ['magic_link', 'instance_ready', 'domain_moved', 'provisioning_failed', 'waitlisted_paid', 'payment_received', 'payment_failed', 'renewal_reminder', 'suspended', 'service_restored', 'deletion_warning', 'admin_access_granted', 'admin_access_ending', 'gdpr_deletion_scheduled', 'instance_removal_scheduled', 'aaps_build_done', 'aaps_build_failed', 'data_source_error', 'supplies_low', 'glucose_alert', 'host_backup_alert', 'email_verification'];
+    const used = ['magic_link', 'instance_ready', 'domain_moved', 'provisioning_failed', 'waitlisted_paid', 'payment_received', 'payment_failed', 'renewal_reminder', 'suspended', 'service_restored', 'deletion_warning', 'admin_access_granted', 'admin_access_ending', 'gdpr_deletion_scheduled', 'instance_removal_scheduled', 'aaps_build_done', 'aaps_build_failed', 'data_source_error', 'supplies_low', 'glucose_alert', 'host_backup_alert', 'email_verification', 'sms_limit_reached'];
     expect(KNOWN_TEMPLATES.sort()).toEqual([...used].sort());
     for (const t of used) for (const locale of ['pl', 'en']) {
       const r = renderMail({ template: t, payload: { locale, link: 'https://x.example/l', url: 'https://x.example', periodEnd: '2026-12-01T00:00:00Z', deleteAfter: '2026-12-01T00:00:00Z', graceUntil: '2026-12-01T00:00:00Z', dataRetainedUntil: '2026-12-01T00:00:00Z', daysBefore: 3 } });

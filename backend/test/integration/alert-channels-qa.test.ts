@@ -668,7 +668,10 @@ describe('Dodatkowe scenariusze z przeglądu QA (od początku zielone, zostają 
     await flushAlerts(h.ctx);
     expect(alarmsTo(h, '111')).toHaveLength(1);
     expect(h.sms.sent).toHaveLength(1);
-    expect((await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels.sms.used).toBe(1);
+    // ZMIANA (PR-12, decyzja właściciela 8.10.2026): koszt SMS zapisany raz (jeden wiersz doręczenia), ale bardzo niski idzie poza limitem planu,
+    // więc licznik panelu go nie liczy (wcześniej: used = 1)
+    expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM alert_deliveries WHERE kind='sms' AND status IN ('sent','delivered','confirmed')`)).rows[0].n).toBe(1);
+    expect((await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels.sms.used).toBe(0);
   });
 
   it('QA-13: anonimizacja konta (eraseAccount) usuwa odbiorców, kanały i doręczenia', async () => {
