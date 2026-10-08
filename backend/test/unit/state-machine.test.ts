@@ -141,6 +141,16 @@ describe('state machine – hard rules', () => {
     const r = transition('provisioning', 'PROVISION_FAILED', okCtx);
     expect(r.ok && r.effects).toContain('rollback_done');
   });
+  it('service ending without payment stops billing at the provider (PR-14): purge and every GDPR request cancel, failed provisioning pauses, success resumes', () => {
+    const effectsOf = (f: SubStatus, e: SubEvent) => { const r = transition(f, e, okCtx); return r.ok ? r.effects : []; };
+    expect(effectsOf('scheduled_deletion', 'DELETION_DUE')).toContain('cancel_provider_subscription');
+    for (const s of SUB_STATUSES) if (s !== 'deleted') expect(effectsOf(s, 'GDPR_DELETE_REQUESTED'), s).toContain('cancel_provider_subscription');
+    expect(effectsOf('provisioning', 'PROVISION_FAILED')).toContain('pause_provider_billing');
+    expect(effectsOf('provisioning', 'PROVISION_OK')).toContain('resume_provider_billing');
+    // tylko te przejścia ruszają rozliczenia u dostawcy; zawieszenie ich nie zmienia (ADMIN_SUSPEND czeka na decyzję właściciela, PR-14)
+    const billing = allowedPairs().filter(([f, e]) => effectsOf(f, e).some((x) => x.endsWith('_provider_subscription') || x.endsWith('_provider_billing'))).map(([f, e]) => `${f}|${e}`);
+    expect(billing.filter((p) => !p.endsWith('|GDPR_DELETE_REQUESTED')).sort()).toEqual(['provisioning|PROVISION_FAILED', 'provisioning|PROVISION_OK', 'scheduled_deletion|DELETION_DUE']);
+  });
   it('transition is pure: same input, same output, input untouched', () => {
     const ctx = { ...okCtx };
     const a = transition('past_due', 'PAYMENT_SUCCEEDED', ctx);

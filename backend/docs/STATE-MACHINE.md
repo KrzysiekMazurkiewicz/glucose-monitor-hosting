@@ -13,7 +13,7 @@ stateDiagram-v2
     pending_payment --> provisioning: PAYMENT_SUCCEEDED (także plan za 0)
     pending_payment --> deleted: CHECKOUT_EXPIRED (brak zasobów do sprzątania)
     provisioning --> active: PROVISION_OK
-    provisioning --> failed: PROVISION_FAILED (pełny rollback zasobów)
+    provisioning --> failed: PROVISION_FAILED (pełny rollback zasobów; wstrzymanie pobierania u dostawcy)
     failed --> provisioning: PROVISION_RETRY (admin)
     active --> past_due: PAYMENT_OVERDUE (grace 7 dni)
     past_due --> active: PAYMENT_SUCCEEDED
@@ -25,7 +25,7 @@ stateDiagram-v2
     suspended --> scheduled_deletion: RETENTION_WARNING_DUE (po retencji; mail ostrzegawczy)
     scheduled_deletion --> active: PAYMENT_SUCCEEDED (tylko retention, NIE RODO, tylko suspended_by_admin=false)
     scheduled_deletion --> active: ADMIN_RESUME (tylko suspended_by_admin=true + retention)
-    scheduled_deletion --> deleted: DELETION_DUE (tylko now >= delete_after)
+    scheduled_deletion --> deleted: DELETION_DUE (tylko now >= delete_after; anulowanie u dostawcy)
     pending_payment --> scheduled_deletion: GDPR_DELETE_REQUESTED
     provisioning --> scheduled_deletion: GDPR_DELETE_REQUESTED
     failed --> scheduled_deletion: GDPR_DELETE_REQUESTED
@@ -45,9 +45,10 @@ Nie ma krawędzi `suspended → deleted`. Jedyne wejścia do `deleted`: `schedul
 2. **Usunięcie nie następuje przed `delete_after`.** Sprawdzane 3 razy: guard `DELETION_DUE` w maszynie stanów, warunek w `purgeSubscription` pod `FOR UPDATE`, filtr `delete_after <= now` w schedulerze.
    Wywołanie „na siłę” przed terminem zwraca `not_due`.
 3. **Usunięcie z retencji wymaga wysłanego maila ostrzegawczego** (`deletion_warned_at`); przy wysyłce ostrzeżenia `delete_after` jest podnoszone do co najmniej `now + DELETION_WARNING_DAYS` (klient zawsze dostaje pełne okno).
-4. **RODO**: żądanie usunięcia z dowolnego stanu → `scheduled_deletion` z oknem `GDPR_DELETE_DELAY_HOURS` (domyślnie 72 h, na pomyłkę/kontakt z supportem). Zatrzymuje rozliczanie u dostawcy i unieważnia sesje.
+4. **RODO**: żądanie usunięcia z dowolnego stanu → `scheduled_deletion` z oknem `GDPR_DELETE_DELAY_HOURS` (domyślnie 72 h, na pomyłkę/kontakt z supportem). Zatrzymuje rozliczanie u dostawcy i unieważnia sesje. Anulowanie u dostawcy jest zapisywane w tej samej transakcji do trwałej kolejki (`provider_cancellations`, ponawiane do skutku), a purge czeka, aż będzie `done` (wynik `waiting_for_provider`, audyt `subscription.purge_waiting_for_provider_cancel` raz) – PR-14, AUD-056.
    Płatność po żądaniu RODO **nie wskrzesza** konta (guard `deletion_requested_by_customer`; webhook trafia do `manual_review`). Po purge konto jest anonimizowane; dane księgowe (`payments`) zostają.
 5. **Usunięcie jest atomowe z zasobami**: `purgeSubscription` kasuje kontener/Mongo/backupy *przed* commitem zmiany stanu. Awaria w połowie → rollback transakcji, stan nadal `scheduled_deletion`, kolejny tick schedulera dokończy (operacje kasowania są idempotentne).
+6. **Koniec usługi bez płatności zatrzymuje rozliczenia u dostawcy** (PR-14, AUD-009). Efekty kolejkowane w transakcji przejścia (`provider_cancellations`, `src/services/provider-cancellations.ts`): `cancel_provider_subscription` przy `GDPR_DELETE_REQUESTED` i `DELETION_DUE` (każda subskrypcja u dostawcy związana z naszą: przypięta, oczekująca SEPA i odpięta przejściem na płatność jednorazową), `pause_provider_billing` przy `PROVISION_FAILED` (Stripe `pause_collection` z `void`: faktury z czasu wstrzymania unieważniane), `resume_provider_billing` przy `PROVISION_OK`, tylko po wcześniejszym wstrzymaniu. `ADMIN_SUSPEND` niczego u dostawcy nie zmienia (czeka na decyzję właściciela).
 
 ## Ręczne zawieszenie przez admina (`suspended_by_admin`) – odporne na płatności, ale objęte retencją
 
@@ -110,4 +111,4 @@ Strefa konta (`accounts.timezone`) służy wyłącznie do formatowania dat w mai
 | `DELETION_DUE` | scheduler po `delete_after` (przez `purgeSubscription`) |
 | `GDPR_DELETE_REQUESTED` | `DELETE /v1/me` |
 | `PROVISION_OK` / `PROVISION_FAILED` / `PROVISION_RETRY` | saga / admin |
-| `CHECKOUT_EXPIRED` | scheduler: `pending_payment` bez nowej sesji przez `CHECKOUT_TTL_HOURS` (od `checkout_session_at`, dla starszych wierszy od `created_at`), a przy wpłacie w drodze (`payment_pending_at`, SEPA) dopiero po `PENDING_PAYMENT_MAX_DAYS`; po commicie sesja u dostawcy zamknięta, subskrypcja u dostawcy anulowana |
+| `CHECKOUT_EXPIRED` | scheduler: `pending_payment` bez nowej sesji przez `CHECKOUT_TTL_HOURS` (od `checkout_session_at`, dla starszych wierszy od `created_at`), a przy wpłacie w drodze (`payment_pending_at`, SEPA) dopiero po `PENDING_PAYMENT_MAX_DAYS`; po commicie sesja u dostawcy zamknięta, anulowanie subskrypcji u dostawcy w trwałej kolejce |

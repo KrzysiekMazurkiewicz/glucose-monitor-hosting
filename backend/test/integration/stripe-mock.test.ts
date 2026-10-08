@@ -36,12 +36,14 @@ describe.skipIf(!conn)('stripe-mock: żądania w wersji API przypiętej w SDK', 
     expect(s.url).toMatch(/^https:\/\//);
   });
 
-  it('klient, anulowanie, wznowienie, faktura PaymentIntentu', async () => {
+  it('klient, anulowanie, wznowienie, wstrzymanie i wznowienie pobierania, faktura PaymentIntentu', async () => {
     const p = provider();
     expect((await p.ensureCustomer({ accountId: base.accountId, email: 'a@example.test' })).customerId).toMatch(/^cus_/);
     await p.cancelSubscription({ providerSubId: 'sub_mock', atPeriodEnd: true });
     await p.cancelSubscription({ providerSubId: 'sub_mock', atPeriodEnd: false });
     await p.resumeSubscription({ providerSubId: 'sub_mock' });
+    await p.pauseCollection({ providerSubId: 'sub_mock' });
+    await p.resumeCollection({ providerSubId: 'sub_mock' });
     expect(await p.invoiceIdForPaymentIntent('pi_mock')).toMatch(/^in_|invoice/);
   });
 

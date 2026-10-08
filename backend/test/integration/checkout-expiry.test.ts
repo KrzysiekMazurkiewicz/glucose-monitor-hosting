@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { expireAbandonedCheckouts } from '../../src/orchestrator/scheduler.js';
+import { runProviderCancellations } from '../../src/services/provider-cancellations.js';
 import { StripeFixtures, createHarness, payRecurring, placeOrder, stripeEvent, subRow, type Harness, type OrderResult } from '../helpers/harness.js';
 
 /*
@@ -105,7 +106,7 @@ describe('TTL zamówienia od ostatniej sesji, sesja krótsza niż TTL (AUD-037)'
     expect(h.payments.cancelled).toEqual([{ providerSubId: 'sub_card_pinned', atPeriodEnd: false }]);
   });
 
-  it('błąd wygaszenia sesji albo anulowania u dostawcy: zamówienie i tak wygasa, ślad w audycie', async () => {
+  it('błąd wygaszenia sesji albo anulowania u dostawcy: zamówienie i tak wygasa, anulowanie ponawiane, po 5 próbach ślad w audycie', async () => {
     const o = await placeOrder(h, { method: 'sepa_debit' });
     await sepaUnpaid(o, 'sub_sepa_err');
     await h.queue.drain();
@@ -114,8 +115,11 @@ describe('TTL zamówienia od ostatniej sesji, sesja krótsza niż TTL (AUD-037)'
     h.clock.advance(15 * DAY);
     expect(await expireAbandonedCheckouts(h.ctx)).toBe(1);
     expect(await status(o)).toBe('deleted');
-    expect(await audits(o, 'subscription.provider_cancel_failed')).toEqual([{ providerSubId: 'sub_sepa_err' }]);
     expect((await audits(o, 'checkout.expire_failed')).length).toBe(1);
+    // anulowanie czeka w trwałej kolejce (PR-14): pierwsza próba zaraz po commicie, kolejne z backoffem 1, 2, 4, 8 min
+    expect(await audits(o, 'subscription.provider_cancel_failed')).toEqual([]);
+    for (const min of [1, 2, 4, 8]) { h.clock.advance(min * 60_000); await runProviderCancellations(h.ctx); }
+    expect(await audits(o, 'subscription.provider_cancel_failed')).toEqual([{ providerSubId: 'sub_sepa_err', action: 'cancel', reason: 'checkout_expired', attempts: 5 }]);
   });
 });
 

@@ -8,6 +8,7 @@ import { audit } from './audit.js';
 import { offerFromSubscription, replacePlanFeatures, resolveOffer, type PendingOffer } from './plans.js';
 import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
 import { enqueueEmail } from './outbox.js';
+import { enqueueProviderAction } from './provider-cancellations.js';
 import { minimizeStripeEvent } from './webhook-payload.js';
 
 export type WebhookOutcome = 'processed' | 'ignored' | 'skipped_stale' | 'manual_review';
@@ -155,18 +156,13 @@ async function findSub(tx: Tx, ctx: Ctx, obj: Obj, extraMetaPaths: Array<Obj | u
 const pendingOfferOf = (sub: SubRow) => (sub as SubRow & { pending_offer?: PendingOffer | null }).pending_offer ?? null;
 
 /**
- * Po commicie anuluje subskrypcję u dostawcy, którą zastąpiła nowa (ponowione zamówienie, przejście Standard → Plus) albo wpłata jednorazowa
- * (`newId` null: Standard kartą → Plus BLIK/P24). Bez tego stara dalej obciąża klienta. Nieudane anulowanie zostawia ślad w audycie
- * (support anuluje ją w Dashboardzie Stripe).
+ * Anuluje subskrypcję u dostawcy, którą zastąpiła nowa (ponowione zamówienie, przejście Standard → Plus) albo wpłata jednorazowa
+ * (`newId` null: Standard kartą → Plus BLIK/P24). Bez tego stara dalej obciąża klienta. Zlecenie trafia do trwałej kolejki w tej transakcji
+ * (PR-14): pierwsza próba zaraz po commicie, potem ponowienia; po kilku nieudanych audyt `subscription.provider_cancel_failed`.
  */
 async function replaceProviderSub(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubRow, oldId: string, newId: string | null, reason: string) {
   await audit(tx, ctx.clock.now(), { actorType: 'provider', action: 'subscription.provider_replaced', entityType: 'subscription', entityId: sub.id, meta: { old: oldId, new: newId, reason } });
-  after(async () => {
-    try { await ctx.payments.cancelSubscription({ providerSubId: oldId, atPeriodEnd: false }); } catch (e) {
-      ctx.log.error({ err: (e as Error).message, subscriptionId: sub.id, providerSubId: oldId }, 'replaced provider subscription cancel failed');
-      await audit(ctx.db, ctx.clock.now(), { actorType: 'system', action: 'subscription.provider_cancel_failed', entityType: 'subscription', entityId: sub.id, meta: { providerSubId: oldId } }).catch(() => {});
-    }
-  });
+  await enqueueProviderAction(ctx, tx, after, { subscriptionId: sub.id, providerSubId: oldId, action: 'cancel', reason });
 }
 
 /** Zdarzenie o subskrypcji u dostawcy innej niż przypięta (`provider_sub_id`): stara po wymianie, nieudana próba zamówienia albo przejścia. */

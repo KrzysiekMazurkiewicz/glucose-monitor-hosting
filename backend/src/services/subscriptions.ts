@@ -6,6 +6,7 @@ import { audit } from './audit.js';
 import { effectiveAdminLimits } from './admin-limits.js';
 import { dropRetained } from './plans.js';
 import { enqueueEmail } from './outbox.js';
+import { enqueueProviderAction, providerSubsOf } from './provider-cancellations.js';
 
 export interface SubRow {
   id: string;
@@ -169,14 +170,16 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
     const inst = (await tx.query(`SELECT id FROM instances WHERE subscription_id=$1 AND status IN ('requested','waitlisted','failed','provisioning')`, [sub.id])).rows;
     for (const i of inst) after(() => ctx.queue.enqueue('instance.provision', { instanceId: i.id }, { jobId: `prov-${i.id}-v${next.version}` }));
   }
-  if (has('cancel_provider_subscription') && sub.provider_sub_id) {
-    after(async () => {
-      try {
-        await ctx.payments.cancelSubscription({ providerSubId: sub.provider_sub_id!, atPeriodEnd: false });
-      } catch (e) {
-        ctx.log.error({ err: (e as Error).message, subscriptionId: sub.id }, 'provider cancel failed – requires manual follow-up');
-      }
-    });
+  // zlecenia do dostawcy płatności w tej transakcji: trwała kolejka ponawiana do skutku, nie jedna próba po commicie (PR-14, AUD-009, AUD-056)
+  if (has('cancel_provider_subscription')) {
+    const reason = event === 'DELETION_DUE' ? `purge_${next.deletion_reason ?? 'retention'}` : o.reason ?? 'gdpr';
+    for (const providerSubId of providerSubsOf(next)) await enqueueProviderAction(ctx, tx, after, { subscriptionId: sub.id, providerSubId, action: 'cancel', reason });
+  }
+  if (has('pause_provider_billing') && next.provider_sub_id) {
+    await enqueueProviderAction(ctx, tx, after, { subscriptionId: sub.id, providerSubId: next.provider_sub_id, action: 'pause', reason: 'provision_failed' });
+  }
+  if (has('resume_provider_billing') && next.provider_sub_id) {
+    await enqueueProviderAction(ctx, tx, after, { subscriptionId: sub.id, providerSubId: next.provider_sub_id, action: 'resume', reason: 'provision_ok' });
   }
   return { applied: true, sub: next, from: sub.status, to: res.to };
 }

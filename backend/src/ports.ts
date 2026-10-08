@@ -75,6 +75,13 @@ export interface PaymentProvider {
   createCheckout(i: CheckoutRequest): Promise<CheckoutSession>;
   cancelSubscription(i: { providerSubId: string; atPeriodEnd: boolean }): Promise<void>;
   resumeSubscription(i: { providerSubId: string }): Promise<void>;
+  /**
+   * Wstrzymuje pobieranie opłat subskrypcji, która trwa dalej (nieudane zakładanie po wpłacie, AUD-009): faktury z czasu wstrzymania są
+   * unieważniane, klient bez usługi nie płaci. Subskrypcja już zakończona u dostawcy albo nieistniejąca = sukces.
+   */
+  pauseCollection(i: { providerSubId: string }): Promise<void>;
+  /** Wznawia pobieranie po `pauseCollection` (instancja działa); kolejne faktury są pobierane. Subskrypcja już zakończona = sukces. */
+  resumeCollection(i: { providerSubId: string }): Promise<void>;
   /** Zamyka otwartą sesję Checkout (nie da się jej już opłacić). Sesja już zakończona albo wygasła = sukces. */
   expireCheckout(i: { sessionId: string }): Promise<void>;
   /** Weryfikuje podpis NA SUROWYM CIELE. Rzuca WebhookSignatureError. Nic nie zapisuje. */

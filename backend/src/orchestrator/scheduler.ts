@@ -27,6 +27,9 @@ import { checkGlucoseOutage } from '../services/glucose-outage.js';
 import { randomUUID } from 'node:crypto';
 import { pingAlertsHeartbeat } from './heartbeat-ping.js';
 import { checkQueueHealth } from './queue-health.js';
+import {
+  PROVIDER_ACTION_FAIL_AFTER, enqueueProviderAction, providerCancellationCounts, providerSubsOf, runProviderCancellations, type ProviderCancellationsReport,
+} from '../services/provider-cancellations.js';
 
 export interface TickReport {
   overdue: number;
@@ -60,6 +63,13 @@ export interface TickReport {
   idempotencyPurged: number;
   /** Instancje, którym skończył się okres starego hosta (router legacy zdjęty, kolumny wyzerowane). */
   legacyExpired: number;
+  /** Zlecenia do dostawcy płatności (anulowanie, wstrzymanie i wznowienie pobierania) wykonane w tym ticku (AUD-009, AUD-056). */
+  providerCancellations?: ProviderCancellationsReport;
+  /**
+   * Subskrypcje, na których zadanie na liście (zaległości, karencja, retencja, purge, wygasanie zamówień) rzuciło wyjątek; reszta listy przeszła
+   * (AUD-038). Takie zadanie jest w `errors` z liczbą nieudanych i id pierwszej, a jego własny licznik (np. `purged`) zostaje niewpisany.
+   */
+  itemErrors: number;
   errors: string[];
 }
 
@@ -72,11 +82,12 @@ export const ALERTS_LOCK = 'orchestrator:alerts';
 export const TELEGRAM_LOCK = 'orchestrator:telegram';
 
 type Safe = (name: string, fn: () => Promise<void>) => Promise<void>;
-function safeRunner(ctx: Ctx, errors: string[]): Safe {
+function safeRunner(ctx: Ctx, errors: string[], tally?: { itemErrors: number }): Safe {
   return async (name, fn) => {
     try {
       await fn();
     } catch (e) {
+      if (e instanceof ItemErrors && tally) tally.itemErrors += e.failed.length;
       errors.push(`${name}: ${(e as Error).message}`);
       ctx.log.error({ task: name, err: (e as Error).message }, 'scheduler task failed');
     }
@@ -101,12 +112,20 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
 export async function runMaintenanceTick(ctx: Ctx): Promise<MaintenanceReport> {
   const rep: MaintenanceReport = {
     overdue: 0, suspended: 0, warned: 0, purged: 0, reminders: 0, checkoutsExpired: 0, waitlistInvited: 0,
-    health: { checked: 0, unhealthy: 0 }, emails: { sent: 0, failed: 0 }, webhooksSwept: 0, recovered: 0, idempotencyPurged: 0, legacyExpired: 0, errors: [],
+    health: { checked: 0, unhealthy: 0 }, emails: { sent: 0, failed: 0 }, webhooksSwept: 0, recovered: 0, idempotencyPurged: 0, legacyExpired: 0,
+    itemErrors: 0, errors: [],
   };
-  const safe = safeRunner(ctx, rep.errors);
+  const safe = safeRunner(ctx, rep.errors, rep);
   await safe('overdue', async () => { rep.overdue = await markOverdue(ctx); });
   await safe('graceExpired', async () => { rep.suspended = await suspendAfterGrace(ctx); });
   await safe('retentionWarning', async () => { rep.warned = await warnBeforeDeletion(ctx); });
+  // zlecenia do dostawcy płatności przed purge: purge po RODO czeka na anulowanie, więc to zakończone w tym ticku nie czeka do następnego.
+  // Zlecenie po progu prób (`failed`) = zadanie z błędem w każdym ticku, aż support poprawi je w Stripe (AUD-009, AUD-056)
+  await safe('providerCancellations', async () => {
+    rep.providerCancellations = await runProviderCancellations(ctx);
+    const open = await providerCancellationCounts(ctx.db);
+    if (open.failed) throw new Error(`${open.failed} payment provider action(s) failed ${PROVIDER_ACTION_FAIL_AFTER}+ times – check in Stripe`);
+  });
   await safe('purge', async () => { rep.purged = await purgeDue(ctx); });
   await safe('reminders', async () => { rep.reminders = await sendRenewalReminders(ctx); });
   await safe('grantReminders', async () => { rep.reminders += await sendGrantEndingReminders(ctx); });
@@ -218,15 +237,42 @@ export async function runTelegramTick(ctx: Ctx, opts: { timeoutSec?: number; sig
   return rep;
 }
 
+/** Wyjątki części subskrypcji z listy zadania (`eachIsolated`); `failed`: „id: komunikat” każdej z nich. */
+class ItemErrors extends Error {
+  constructor(readonly failed: string[], total: number) {
+    super(`${failed.length} of ${total} subscriptions failed (first ${failed[0]})`);
+    this.name = 'ItemErrors';
+  }
+}
+
+/**
+ * Każda subskrypcja z listy osobno (AUD-038): wyjątek jednej (np. kontener „removal already in progress”, błąd zapisu) idzie do logu z jej id,
+ * a reszta listy przechodzi w tym samym ticku; jej transakcja się wycofuje i następny tick próbuje znowu. Po całej liście ItemErrors: zadanie
+ * dalej jest z błędem w raporcie (errors, heartbeat), a liczba nieudanych trafia do `itemErrors`.
+ */
+async function eachIsolated(ctx: Ctx, ids: string[], fn: (id: string) => Promise<void>): Promise<void> {
+  const failed: string[] = [];
+  for (const id of ids) {
+    try {
+      await fn(id);
+    } catch (e) {
+      const err = e instanceof Error ? e.message : String(e);
+      failed.push(`${id}: ${err}`);
+      ctx.log.error({ subscriptionId: id, err }, 'scheduler: subscription failed, the rest of the list continues');
+    }
+  }
+  if (failed.length) throw new ItemErrors(failed, ids.length);
+}
+
 async function forEachLocked(ctx: Ctx, ids: string[], fn: (tx: any, after: any, sub: any) => Promise<boolean>): Promise<number> {
   let n = 0;
-  for (const id of ids) {
+  await eachIsolated(ctx, ids, async (id) => {
     const ok = await withTx(ctx.db, async (tx, after) => {
       const sub = await lockSub(tx, id);
       return sub ? fn(tx, after, sub) : false;
     });
     if (ok) n++;
-  }
+  });
   return n;
 }
 
@@ -276,7 +322,8 @@ export async function purgeDue(ctx: Ctx): Promise<number> {
   const now = ctx.clock.now();
   const ids = (await ctx.db.query(`SELECT id FROM subscriptions WHERE status='scheduled_deletion' AND delete_after <= $1 ORDER BY id`, [now])).rows.map((r) => r.id);
   let n = 0;
-  for (const id of ids) if ((await purgeSubscription(ctx, id)) === 'deleted') n++;
+  // każda subskrypcja osobno: wyjątek jednej nie zatrzymuje purge pozostałych, także żądań RODO (AUD-038)
+  await eachIsolated(ctx, ids, async (id) => { if ((await purgeSubscription(ctx, id)) === 'deleted') n++; });
   return n;
 }
 
@@ -342,8 +389,8 @@ export async function sendGrantEndingReminders(ctx: Ctx): Promise<number> {
 /**
  * pending_payment bez wpłaty: po CHECKOUT_TTL_HOURS od ostatniej sesji Checkout, a gdy wpłata jest w drodze (sesja zakończona przed obciążeniem, SEPA) –
  * po PENDING_PAYMENT_MAX_DAYS od jej zakończenia (AUD-004, AUD-037). Brak zasobów do sprzątania – zwalniamy subdomenę (wiersz instancji) i zamykamy
- * subskrypcję; po commicie zamykamy sesję u dostawcy i anulujemy subskrypcję u dostawcy (przypiętą albo oczekującą), żeby nic jej już nie opłaciło
- * ani nie obciążało klienta. Błąd dostawcy zostawia ślad w audycie (support kończy ręcznie w Stripe).
+ * subskrypcję; po commicie zamykamy sesję u dostawcy, a anulowanie subskrypcji u dostawcy (przypiętej albo oczekującej) trafia w tej transakcji do
+ * trwałej kolejki (ponawiane do skutku, PR-14), żeby nic jej już nie opłaciło ani nie obciążało klienta. Błąd zamknięcia sesji = audyt.
  */
 export async function expireAbandonedCheckouts(ctx: Ctx): Promise<number> {
   const now = ctx.clock.now();
@@ -364,23 +411,21 @@ export async function expireAbandonedCheckouts(ctx: Ctx): Promise<number> {
     await tx.query(`DELETE FROM instances WHERE subscription_id=$1 AND status IN ('requested','waitlisted') AND container_id IS NULL AND mongo_db IS NULL`, [sub.id]);
     const providerSub = sub.provider_sub_id ?? sub.pending_provider_sub_id;
     await audit(tx, now, { actorType: 'system', action: 'checkout.expired', entityType: 'subscription', entityId: sub.id, meta: { sessionId: sub.checkout_session_id, providerSubId: providerSub, paymentPending: !!sub.payment_pending_at } });
-    after(() => closeExpiredAtProvider(ctx, sub.id, sub.checkout_session_id, providerSub));
+    after(() => closeExpiredAtProvider(ctx, sub.id, sub.checkout_session_id));
+    for (const providerSubId of providerSubsOf(sub)) await enqueueProviderAction(ctx, tx, after, { subscriptionId: sub.id, providerSubId, action: 'cancel', reason: 'checkout_expired' });
     return true;
   });
 }
 
-/** Po wygaśnięciu zamówienia: sesja Checkout zamknięta, subskrypcja u dostawcy anulowana. Każdy krok osobno; błąd = audyt, bez wyjątku. */
-async function closeExpiredAtProvider(ctx: Ctx, subscriptionId: string, sessionId: string | null, providerSubId: string | null): Promise<void> {
+/**
+ * Po wygaśnięciu zamówienia: sesja Checkout zamknięta. Zwykle wygasła już sama (`expires_at` godzinę przed TTL zamówienia), więc to tylko
+ * zabezpieczenie: jedna próba, błąd = audyt, bez wyjątku. Anulowanie subskrypcji u dostawcy idzie trwałą kolejką (expireAbandonedCheckouts).
+ */
+async function closeExpiredAtProvider(ctx: Ctx, subscriptionId: string, sessionId: string | null): Promise<void> {
   if (sessionId) {
     try { await ctx.payments.expireCheckout({ sessionId }); } catch (e) {
       ctx.log.error({ err: (e as Error).message, subscriptionId }, 'expired order: checkout session expire failed');
       await audit(ctx.db, ctx.clock.now(), { actorType: 'system', action: 'checkout.expire_failed', entityType: 'subscription', entityId: subscriptionId, meta: { sessionId } }).catch(() => {});
-    }
-  }
-  if (providerSubId) {
-    try { await ctx.payments.cancelSubscription({ providerSubId, atPeriodEnd: false }); } catch (e) {
-      ctx.log.error({ err: (e as Error).message, subscriptionId, providerSubId }, 'expired order: provider subscription cancel failed');
-      await audit(ctx.db, ctx.clock.now(), { actorType: 'system', action: 'subscription.provider_cancel_failed', entityType: 'subscription', entityId: subscriptionId, meta: { providerSubId } }).catch(() => {});
     }
   }
 }
