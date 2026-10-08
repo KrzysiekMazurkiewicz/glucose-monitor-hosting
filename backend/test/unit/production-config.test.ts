@@ -6,7 +6,7 @@ import { assertProductionConfig, checkProductionConfig, isPinnedImage } from '..
 
 const secrets = { DATABASE_URL: 'postgres://x', JWT_SECRET: 'j'.repeat(48), ENCRYPTION_KEY: generateKeyB64() };
 /** Poprawna produkcja: płatne plany z kluczami Stripe, przypięty obraz, cookie Secure (domyślnie przy production). */
-/** dane, które w produkcji podaje .env serwera albo Compose (sekrety i adresy): poczta, hasła Mongo i Redis, cel kopii instancji (AUD-114, AUD-217) */
+/** dane, które w produkcji podaje .env serwera albo Compose (sekrety i adresy): poczta, hasła Mongo i Redis (AUD-114); cel kopii instancji jest opcjonalny */
 const deployed = {
   RESEND_API_KEY: 're_TOPSECRETVALUE3', MONGO_ADMIN_URI: 'mongodb://root:TOPSECRETVALUE4@mongo-saas:27017', REDIS_URL: 'redis://:TOPSECRETVALUE5@redis:6379',
   BACKUP_LOCAL_DIR: '/var/backups/instances', BACKUP_PASSPHRASE: 'p'.repeat(32),
@@ -41,7 +41,7 @@ describe('production config guard (NODE_ENV=production)', () => {
     expect(errors({ ...prod })).toEqual([]);
   });
 
-  it('produkcja bez fake\'ów (AUD-114, AUD-217): każda reguła osobno daje jeden błąd z nazwą zmiennej; fake\'i ich nie wymagają', () => {
+  it('produkcja bez fake\'ów (AUD-114): każda reguła osobno daje jeden błąd z nazwą zmiennej; fake\'i ich nie wymagają', () => {
     const one = (over: Record<string, string>, name: RegExp) => {
       expect(errors({ ...prod, ...over }), JSON.stringify(over)).toEqual([expect.stringMatching(name)]);
       expect(errors({ ...prod, ...over }, true), `fakes ${JSON.stringify(over)}`).toEqual([]);
@@ -53,7 +53,8 @@ describe('production config guard (NODE_ENV=production)', () => {
     one({ MONGO_ADMIN_URI: 'mongodb://mongo-saas:27017' }, /^MONGO_ADMIN_URI has no user and password/);
     one({ MONGO_ADMIN_URI: 'mongodb://root@mongo-saas:27017' }, /^MONGO_ADMIN_URI/);
     one({ REDIS_URL: 'redis://redis:6379' }, /^REDIS_URL has no password/);
-    one({ BACKUP_LOCAL_DIR: '' }, /^S3_BUCKET and BACKUP_LOCAL_DIR are both empty/);
+    // backup per instancja nie jest wymagany (pełną kopię robi kontener kopii hosta; decyzja właściciela 8.10): brak celu zapisu to nie błąd startu
+    expect(errors({ ...prod, BACKUP_LOCAL_DIR: '', BACKUP_PASSPHRASE: '' })).toEqual([]);
     // poprawne odpowiedniki
     expect(errors({ ...prod, TRAEFIK_MODE: 'labels', ALLOW_TRAEFIK_LABELS: 'true' })).toEqual([]);
     expect(errors({ ...prod, BACKUP_LOCAL_DIR: '', S3_BUCKET: 'glucohost-backups' })).toEqual([]);
@@ -177,17 +178,17 @@ describe('wzory env przechodzą guard produkcyjny', () => {
 
   it('.env.staging + .env.testmode (prawdziwe instancje, tylko plan darmowy, HTTPS przez NPM)', () => {
     const https = { APP_URL: 'https://glucohost.xyz-365.com', CORS_ORIGIN: 'https://glucohost.xyz-365.com' };
-    // AUD-114 / AUD-217: klucz Resend, hasła w URI Mongo i Redis oraz cel kopii instancji podaje .env serwera (wzory ich nie mają – PR opisuje krok)
+    // AUD-114: klucz Resend i hasła w URI Mongo i Redis podaje .env serwera (wzory ich nie mają – PR opisuje krok)
     const cfg = loadConfig({ ...envFile('deploy/staging/.env.staging.example'), ...envFile('deploy/staging/.env.testmode.example'), ...https, ...secrets, ...deployed });
     expect(cfg).toMatchObject({ devFakes: false, freePlanOnlyTestMode: true, cookieSecure: true, instanceRuntime: 'docker' });
     expect(checkProductionConfig(cfg, { fakes: false })).toEqual({ errors: [], warnings: [] });
   });
 
   it('.env.example: po wpisaniu kluczy Stripe przechodzi; puste klucze to jedyne błędy wzoru', () => {
-    // AUD-114 / AUD-217: poza kluczami Stripe .env serwera podaje klucz Resend, hasło Redisa i cel kopii; wzór ma Traefika w trybie labels –
+    // AUD-114: poza kluczami Stripe .env serwera podaje klucz Resend i hasło Redisa; wzór ma Traefika w trybie labels –
     // to świadomy wybór właściciela (ALLOW_TRAEFIK_LABELS=true) albo TRAEFIK_MODE=file
     const env = { ...envFile('.env.example'), ...secrets };
-    expect(errors(env).map((e) => e.split(' ')[0])).toEqual(['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'RESEND_API_KEY', 'TRAEFIK_MODE=labels:', 'REDIS_URL', 'S3_BUCKET']);
+    expect(errors(env).map((e) => e.split(' ')[0])).toEqual(['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'RESEND_API_KEY', 'TRAEFIK_MODE=labels:', 'REDIS_URL']);
     expect(check({ ...env, ...deployed, STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_WEBHOOK_SECRET: 'whsec_x', ALLOW_TRAEFIK_LABELS: 'true' })).toEqual({ errors: [], warnings: [] });
   });
 });

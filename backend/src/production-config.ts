@@ -57,9 +57,9 @@ export function checkProductionConfig(config: AppConfig, o: { fakes: boolean }):
     }
     if (!hasCredentials(config.mongoAdminUri)) errors.push('MONGO_ADMIN_URI has no user and password (set mongodb://user:password@host)');
     if (!hasCredentials(config.redisUrl)) errors.push('REDIS_URL has no password (set redis://:password@host)');
-    if (!config.s3.bucket.trim() && !config.backupLocalDir) {
-      errors.push('S3_BUCKET and BACKUP_LOCAL_DIR are both empty: per-instance backups would go to a directory inside the container and be lost (set S3_BUCKET, or BACKUP_LOCAL_DIR on a volume)');
-    }
+    // Backup per instancja (S3_BUCKET / BACKUP_LOCAL_DIR) nie jest wymagany: pełną kopię środowiska do odtworzenia po całkowitej awarii robi kontener
+    // kopii hosta (restic, alarm przez BACKUP_MANIFEST_PATH + BACKUP_ALERT_EMAIL) – decyzja właściciela 8.10.2026. Bez celu zapisu backup per instancja
+    // nie startuje i jest jedno ostrzeżenie przy starcie orchestratora (startNightlyBackups), nigdy cichy zapis do katalogu w kontenerze (AUD-217).
   }
   if (!o.fakes && config.instanceRuntime === 'docker' && !config.allowUnpinnedNsImage && !isPinnedImage(config.nsImage)) {
     errors.push('NS_IMAGE must be pinned to a version tag or digest, not untagged or :latest (e.g. nightscout/cgm-remote-monitor:15.0.8); deliberate exception: ALLOW_UNPINNED_NS_IMAGE=true');
