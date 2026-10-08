@@ -22,7 +22,7 @@ const unrefunded = (x: { sub_id: string | null; unrefunded_payments: Array<Omit<
  */
 export const ACCOUNT_STATUS_KEYS = ['all', 'active', 'trial', 'granted', 'past_due', 'payment_failed', 'unpaid', 'suspended', 'refund', 'failed'] as const;
 export type AccountStatusKey = (typeof ACCOUNT_STATUS_KEYS)[number];
-const isStatusKey = (s: string): s is AccountStatusKey => (ACCOUNT_STATUS_KEYS as readonly string[]).includes(s);
+const isStatusKey = (s: string): s is AccountStatusKey => (ACCOUNT_STATUS_KEYS as readonly string[]).includes(s); // rozszerzenie do string[] tylko po to, by includes() przyjęło dowolny tekst
 
 /** Wzorzec ILIKE „zawiera” dla wpisanego tekstu: znaki specjalne (\ % _) tracą znaczenie, zapytanie ma `ESCAPE '\'`. */
 export const likeContains = (s: string): string => `%${s.replace(/[\\%_]/g, '\\$&')}%`;

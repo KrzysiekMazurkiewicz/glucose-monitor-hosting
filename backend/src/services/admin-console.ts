@@ -362,8 +362,8 @@ export async function adminActivity(ctx: Ctx) {
   const from7 = new Date(now.getTime() - 7 * DAY);
   const from1 = new Date(now.getTime() - DAY);
   const live = `live AS (SELECT DISTINCT account_id::text AS id FROM subscriptions WHERE status <> 'deleted')`;
-  const subs = (await ctx.db.query(`SELECT id, account_id FROM subscriptions WHERE status <> 'deleted'`)).rows as { id: string; account_id: string }[];
-  const totals = (await ctx.db.query(
+  const subs: { id: string; account_id: string }[] = (await ctx.db.query(`SELECT id, account_id FROM subscriptions WHERE status <> 'deleted'`)).rows;
+  const totals: { accounts: number; active_today: number; logins7d: number } = (await ctx.db.query(
     `WITH ${live}
      SELECT (SELECT count(*)::int FROM live) AS accounts,
             count(DISTINCT l.actor_id) FILTER (WHERE l.at >= $1)::int AS active_today,
@@ -371,15 +371,15 @@ export async function adminActivity(ctx: Ctx) {
        FROM audit_log l JOIN live ON live.id = l.actor_id
       WHERE l.action = 'customer.login' AND l.actor_type = 'customer' AND l.at >= $3`,
     [from1, from7, from30],
-  )).rows[0] as { accounts: number; active_today: number; logins7d: number };
-  const perDay = (await ctx.db.query(
+  )).rows[0];
+  const perDay: { actor_id: string; day: string; n: number; last_at: Date }[] = (await ctx.db.query(
     `WITH ${live}
      SELECT l.actor_id, ((l.at AT TIME ZONE 'UTC')::date)::text AS day, count(*)::int AS n, max(l.at) AS last_at
        FROM audit_log l JOIN live ON live.id = l.actor_id
       WHERE l.action = 'customer.login' AND l.actor_type = 'customer' AND l.at >= $1
       GROUP BY l.actor_id, (l.at AT TIME ZONE 'UTC')::date`,
     [from30],
-  )).rows as { actor_id: string; day: string; n: number; last_at: Date }[];
+  )).rows;
   const byAccount = new Map<string, { last: Date; days: Map<string, number> }>();
   const activeOnDay = new Map<string, number>(); // konta z logowaniem danego dnia: wiersz grupy to jedno konto w jednym dniu
   for (const r of perDay) {
