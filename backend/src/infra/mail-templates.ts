@@ -18,6 +18,11 @@ function fmtDate(v: unknown, loc: 'pl' | 'en'): string {
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleDateString(loc === 'pl' ? 'pl-PL' : 'en-GB', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
 }
+/** chwila dla operatora: `2026-01-15 10:01 UTC` (pusto przy złej dacie) */
+function fmtUtc(v: unknown): string {
+  const d = new Date(str(v));
+  return Number.isNaN(d.getTime()) ? '' : `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
 
 interface Body { subject: string; lines: string[]; link?: { url: string; label: string }; /** drugi link (np. „Zajmuję się” w alarmie) */ link2?: { url: string; label: string } }
 type Builder = (p: Record<string, unknown>, loc: 'pl' | 'en', brand: string) => Body;
@@ -192,6 +197,40 @@ const TEMPLATES: Record<string, Builder> = {
       subject: t(l, `${brand}: kopia zapasowa hosta wymaga uwagi`, `${brand}: host backup needs attention`),
       lines,
       link: safeUrl(p.panelUrl) ? { url: safeUrl(p.panelUrl), label: t(l, 'Otwórz panel', 'Open the panel') } : undefined,
+    };
+  },
+  // AUD-030: masowa awaria pobierania z Nightscoutów – mail operatora; tylko liczby, host i czas (bez osób, subdomen i treści błędów)
+  glucose_fetch_outage: (p, l, brand) => {
+    const host = str(p.hostId);
+    const since = fmtUtc(p.since);
+    const counts = str(p.failed) && str(p.attempted);
+    return {
+      subject: t(l, `${brand}: awaria pobierania danych z Nightscoutów${host ? ` (host ${host})` : ''}`, `${brand}: Nightscout data fetch outage${host ? ` (host ${host})` : ''}`),
+      lines: [
+        t(l, `Orchestrator${host ? ` (host ${host})` : ''} nie może pobrać danych z wielu Nightscoutów naraz${since ? ` od ${since}` : ''}.${counts ? ` W ostatnim przebiegu ${str(p.failed)} z ${str(p.attempted)} odpytanych instancji skończyło się błędem.` : ''}`,
+          `The orchestrator${host ? ` (host ${host})` : ''} cannot fetch data from many Nightscouts at once${since ? ` since ${since}` : ''}.${counts ? ` In the latest run ${str(p.failed)} of ${str(p.attempted)} polled instances failed.` : ''}`),
+        t(l, 'To wygląda na awarię po stronie serwisu (sieć Dockera, Mongo, przeciążony host), nie na problem rodzin. Po progu reguły „brak odczytów” (domyślnie 20 min) rodziny dostają ten alarm w wariancie „nie możemy pobrać danych z Nightscouta”.',
+          'This looks like an outage on the service side (Docker network, Mongo, an overloaded host), not a problem of the families. After the “no readings” threshold (20 min by default) families get that alarm in the “we cannot fetch data from Nightscout” variant.'),
+        t(l, 'Szczegóły w logu orchestratora: „glucose poll: fetch failed” (etap i czas żądania) oraz „glucose poll: mass fetch failure”. Jeśli awaria trwa, następny mail najwcześniej za godzinę; po powrocie danych przyjdzie mail o końcu awarii.',
+          'Details are in the orchestrator log: “glucose poll: fetch failed” (stage and request time) and “glucose poll: mass fetch failure”. If the outage goes on, the next mail comes in an hour at the earliest; when data is back, a mail about the end of the outage follows.'),
+        t(l, 'Ta wiadomość nie zawiera danych osób ani adresów instancji.', 'This message does not include any personal data or instance addresses.'),
+      ],
+    };
+  },
+  glucose_fetch_outage_over: (p, l, brand) => {
+    const host = str(p.hostId);
+    const since = fmtUtc(p.since);
+    const until = fmtUtc(p.until);
+    const minutes = since && until ? Math.round((new Date(str(p.until)).getTime() - new Date(str(p.since)).getTime()) / 60_000) : null;
+    return {
+      subject: t(l, `${brand}: pobieranie danych z Nightscoutów znów działa${host ? ` (host ${host})` : ''}`, `${brand}: Nightscout data fetching works again${host ? ` (host ${host})` : ''}`),
+      lines: [
+        t(l, `Masowa awaria pobierania danych z Nightscoutów${host ? ` (host ${host})` : ''} się skończyła${since && until ? `: od ${since} do ${until} (ostatni przebieg z błędami), ok. ${minutes} min` : ''}.`,
+          `The mass outage of Nightscout data fetching${host ? ` (host ${host})` : ''} is over${since && until ? `: from ${since} to ${until} (the last run with errors), about ${minutes} min` : ''}.`),
+        t(l, 'Od 10 minut żaden przebieg nie miał masowych błędów pobrania. Alarmy „brak odczytów” u rodzin kończą się same po pierwszych świeżych odczytach.',
+          'For 10 minutes no run has had mass fetch errors. The “no readings” alarms of the families end on their own with the first fresh readings.'),
+        t(l, 'Ta wiadomość nie zawiera danych osób ani adresów instancji.', 'This message does not include any personal data or instance addresses.'),
+      ],
     };
   },
   instance_removal_scheduled: (p, l) => ({

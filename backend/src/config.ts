@@ -415,6 +415,11 @@ const schema = z.object({
   BACKUP_REQUESTS_DIR: optionalPath('BACKUP_REQUESTS_DIR'),
   // Jeden adres alarmu o backupie hosta. Puste = alarm wyłączony (warn w logu orchestratora, proces wstaje).
   BACKUP_ALERT_EMAIL: optionalAlertEmail('BACKUP_ALERT_EMAIL'),
+  // Alarm operatora o masowej awarii pobierania z Nightscoutów (AUD-030): jeden adres; puste = BACKUP_ALERT_EMAIL, oba puste = bez maila
+  // (log error i zadanie z błędem w heartbeat zostają). Awaria = w jednym ticku co najmniej GLUCOSE_OUTAGE_MIN_FAILED instancji z błędem
+  // pobrania i co najmniej połowa odpytanych (jedna zepsuta instancja jej nie wyzwala).
+  OPS_ALERT_EMAIL: optionalAlertEmail('OPS_ALERT_EMAIL'),
+  GLUCOSE_OUTAGE_MIN_FAILED: z.coerce.number().int().min(2).max(1000).default(3),
   // Retencja danych technicznych w dniach (scheduler `retention`, services/retention.ts); 0 = nie kasuj.
   OUTBOX_RETENTION_DAYS: z.coerce.number().int().min(0).default(30),
   WEBHOOK_EVENTS_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
@@ -614,6 +619,8 @@ export type AppConfig = {
   backupRetentionDays: number;
   /** Panel backupów hosta. manifestPath i requestsDir null = funkcja wyłączona. alertEmail null = brak maila. */
   hostBackup: { manifestPath: string | null; requestsDir: string | null; alertEmail: string | null };
+  /** Masowa awaria pobierania z Nightscoutów (AUD-030): adres operatora (OPS_ALERT_EMAIL, inaczej BACKUP_ALERT_EMAIL; null = bez maila) i próg instancji z błędem. */
+  glucoseOutage: { alertEmail: string | null; minFailed: number };
   /** retencja w dniach (0 = bez kasowania): outbox sent/failed, przetworzone webhooki, historia alarmów, audyt */
   retention: { outboxDays: number; webhookEventsDays: number; alertLogDays: number; auditLogDays: number };
   schoolLinkTtlDays: number;
@@ -889,6 +896,7 @@ export function loadConfig(
       requestsDir: e.BACKUP_REQUESTS_DIR ?? null,
       alertEmail: e.BACKUP_ALERT_EMAIL ?? null,
     },
+    glucoseOutage: { alertEmail: e.OPS_ALERT_EMAIL ?? e.BACKUP_ALERT_EMAIL ?? null, minFailed: e.GLUCOSE_OUTAGE_MIN_FAILED },
     retention: {
       outboxDays: e.OUTBOX_RETENTION_DAYS, webhookEventsDays: e.WEBHOOK_EVENTS_RETENTION_DAYS,
       alertLogDays: e.ALERT_LOG_RETENTION_DAYS, auditLogDays: e.AUDIT_LOG_RETENTION_DAYS,
