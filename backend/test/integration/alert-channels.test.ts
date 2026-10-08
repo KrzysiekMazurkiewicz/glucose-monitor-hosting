@@ -253,7 +253,7 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     expect((await act({ token: 'v1.1.x.1.yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy', action: 'ack' })).json).toMatchObject({ status: 401, code: 'invalid_token' });
     expect((await act({ token, action: 'snooze' })).json).toEqual({ ok: true, reason: 'snoozed', message: 'Drzemka 15 min.' });
     expect((await h.ctx.db.query('SELECT snooze_until FROM alert_state WHERE instance_id=$1 AND rule=$2', [a.instanceId, 'low'])).rows[0].snooze_until).not.toBeNull();
-    expect((await act({ token, action: 'ack' })).json).toEqual({ ok: true, reason: 'acked', message: 'Zapisano: zajmujesz się tym.' });
+    expect((await act({ token, action: 'ack' })).json).toEqual({ ok: true, reason: 'acked', message: 'Zapisano: zajmujesz się tym. Ponowienia wstrzymane na 60 min.' });
     expect((await act({ token, action: 'ack' })).json).toEqual({ ok: false, reason: 'already', message: 'To już zapisane' });
     expect((await h.ctx.db.query('SELECT action, via FROM alert_events WHERE alert_id=$1 AND action <> $2 ORDER BY id', [row.id, 'delivered'])).rows).toEqual([{ action: 'snooze', via: 'push' }, { action: 'ack', via: 'push' }]);
     expect((await deliveriesOf(h, row.id)).find((d) => d.kind === 'push')!.status).toBe('confirmed');
@@ -345,8 +345,8 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     expect(pl.text).toContain('bardzo niski cukier');
     expect(en.text).toContain('2.9 mmol/L');
     expect(en.text).toContain('very low glucose');
-    expect(en.buttons[0]!.text).toBe('✋ On it');
-    expect(pl.buttons[0]!.text).toBe('✋ Zajmuję się');
+    expect(en.buttons[0]!.text).toBe('✋ On it (30 min)');
+    expect(pl.buttons[0]!.text).toBe('✋ Zajmuję się (30 min)');
     await flushOutbox(h.ctx);
     const mails = h.mailer.sent.filter((m) => m.template === 'glucose_alert');
     expect(String(mails.find((m) => m.to === 'tata@example.test')!.payload.title)).toContain('2.9 mmol/L');
@@ -560,7 +560,7 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     // API: webhook Twilio, przycisk push i link w e-mailu obsługuje proces bez bota, Twilio i klucza VAPID
     const apiCtx = { ...h.ctx, telegram: undefined, sms: undefined, push: undefined };
     const before = { edits: h.telegram.edits.length, sent: h.telegram.sent.length, sms: h.sms.sent.length, push: h.push.sent.length };
-    expect(await actWithToken(apiCtx, { token, action: 'ack' })).toEqual({ ok: true, reason: 'acked', message: 'Zapisano: zajmujesz się tym.' });
+    expect(await actWithToken(apiCtx, { token, action: 'ack' })).toEqual({ ok: true, reason: 'acked', message: 'Zapisano: zajmujesz się tym. Ponowienia wstrzymane na 30 min.' });
     // zapis i zatrzymanie ponowień od razu; API niczego nie wysłało, następstwo czeka w kolejce
     expect((await h.ctx.db.query('SELECT acked_by FROM alert_state WHERE instance_id=$1 AND rule=$2', [a.instanceId, 'urgent_low'])).rows[0].acked_by).toBe('Kamil');
     expect(h.telegram.edits).toHaveLength(before.edits);

@@ -79,7 +79,7 @@ describe('Powiadomienia (Opieka › Powiadomienia)', () => {
     const again = await logOf(h, a.instanceId, 'urgent_low');
     expect(again).toHaveLength(2);
 
-    // „Zajmuję się” z Telegrama → koniec ponowień tego epizodu
+    // „Zajmuję się” z Telegrama → ponowienia tego epizodu wstrzymane na 30 min (ważność potwierdzenia bardzo niskiego, AUD-007)
     h.telegram.push({ chatId: '111', name: 'Kamil', callback: { id: 'cb1', data: `a:${again[1].id}` } });
     await pollTelegram(h.ctx);
     expect(h.telegram.answers.at(-1)?.id).toBe('cb1');
@@ -87,12 +87,18 @@ describe('Powiadomienia (Opieka › Powiadomienia)', () => {
     await setReadings(h, a.instanceId, [52, 51, 50, 49]);
     await evaluateAlerts(h.ctx);
     expect(await logOf(h, a.instanceId, 'urgent_low')).toHaveLength(2);
+    // ZMIANA (AUD-007): dawniej potwierdzenie wyciszało epizod do końca; po 30 min, gdy cukier dalej bardzo niski, ponowienie wraca
+    await flushAlerts(h.ctx); // potwierdzony wiersz z kolejki kończy się (inaczej blokuje następny jako „poprzedni jeszcze w kolejce”)
+    h.clock.advance(15 * 60_000);
+    await setReadings(h, a.instanceId, [52, 51, 50, 49]);
+    await evaluateAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'urgent_low')).toHaveLength(3);
     // cukier wrócił → epizod się kończy; nowy spadek = nowy alarm
     await setReadings(h, a.instanceId, [70, 80, 90, 100]);
     await evaluateAlerts(h.ctx);
     await setReadings(h, a.instanceId, [70, 60, 55, 50]);
     await evaluateAlerts(h.ctx);
-    expect(await logOf(h, a.instanceId, 'urgent_low')).toHaveLength(3);
+    expect(await logOf(h, a.instanceId, 'urgent_low')).toHaveLength(4);
 
     // test do wszystkich kanałów: raz na minutę, wysyła orchestrator (Telegram + e-mail)
     // po powrocie cukru rodzina dostała „koniec alarmu”

@@ -1565,12 +1565,12 @@ paths:
       summary: „Zajmuję się” / „Drzemka” / „Cofnij” z przycisku push albo linku w e-mailu (token kanału, bez logowania)
       description: |
         Token (`v1.<alertId>.<channelId>.<exp>.<hmac>`, 48 h) niesie tylko id alarmu i kanału odbiorcy – odbiorca nie musi mieć konta. Ten sam rdzeń co przyciski w Telegramie: zapis pod blokadą, zdarzenie `ack` / `snooze` / `undo` z `via` kanału, edycje kopii w Telegramie, notka „X zajmuje się” do reszty rodziny.
-        `ok` false z `reason` `already` (już zapisane) albo `cannot` (po eskalacji nie da się cofnąć). Zły / wygasły token → 401 `invalid_token`; alarm usunięty → 404 `alert_not_found`. Limit 30 / min per IP. Link w e-mailu otwiera stronę frontu z jednym przyciskiem (`/#/alerts/act?token=…`): to żądanie idzie dopiero po kliknięciu, samo otwarcie linku niczego nie zapisuje (skaner linków wykonujący JS nie potwierdzi alarmu).
+        `ok` false z `reason` `already` (już zapisane), `cannot` (po eskalacji nie da się cofnąć) albo `over` („Zajmuję się” / drzemka spod alarmu, który już minął – epizod reguły skończył się albo zaczął nowy; bieżący zostaje bez zmian). „Zajmuję się” wstrzymuje ponowienia i eskalację przez ważność reguły (bardzo niski i brak danych 30 min, reszta 60 min), potem – gdy warunek trwa – ponowienia wracają, a potwierdzenie można złożyć znowu. Zły / wygasły token → 401 `invalid_token`; alarm usunięty → 404 `alert_not_found`. Limit 30 / min per IP. Link w e-mailu otwiera stronę frontu z jednym przyciskiem (`/#/alerts/act?token=…`): to żądanie idzie dopiero po kliknięciu, samo otwarcie linku niczego nie zapisuje (skaner linków wykonujący JS nie potwierdzi alarmu).
       requestBody:
         required: true
         content: { application/json: { schema: { type: object, additionalProperties: false, required: [token, action], properties: { token: { type: string, minLength: 20, maxLength: 200 }, action: { enum: [ack, snooze, undo] } } } } }
       responses:
-        '200': { description: OK, content: { application/json: { schema: { type: object, required: [ok, reason, message], properties: { ok: { type: boolean }, reason: { type: string, enum: [acked, snoozed, undone, already, cannot] }, message: { type: string, description: 'krótki komunikat w języku konta' } } } } } }
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [ok, reason, message], properties: { ok: { type: boolean }, reason: { type: string, enum: [acked, snoozed, undone, already, cannot, over] }, message: { type: string, description: 'krótki komunikat w języku konta' } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }

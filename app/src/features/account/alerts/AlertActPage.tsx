@@ -9,6 +9,7 @@ import { Page } from '@/components/PageShell';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { alertActText, type Act } from './alertActText';
 
 /*
  * /alerts/act?action=ack#token=… – the link from the alarm e-mail (also /#/alerts/act?token=…, normalised in lib/hashRoute, which moves the token into the
@@ -17,47 +18,11 @@ import { cn } from '@/lib/utils';
  * may have no account), so a link scanner that opens the page and runs its script cannot acknowledge an alarm nobody looked at. After the answer
  * "Undo" (and "On it" again) are explicit buttons too.
  */
-type Act = 'ack' | 'snooze' | 'undo';
 const ACTS: readonly Act[] = ['ack', 'snooze', 'undo'];
-
-const T = {
-  pl: {
-    h: 'Alarm GlucareHub',
-    working: 'Zapisuję…',
-    ask: {
-      ack: 'Potwierdź, że zajmujesz się tym alarmem. Reszta rodziny zobaczy, że działasz, a alarm przestanie się powtarzać.',
-      snooze: 'Potwierdź drzemkę: ponowienia tego alarmu ucichną na chwilę.',
-      undo: 'Potwierdź cofnięcie: alarm znów będzie się powtarzał, jakby nikt się nim nie zajął.',
-    } satisfies Record<Act, string>,
-    confirm: { ack: 'Potwierdź: zajmuję się', snooze: 'Potwierdź: drzemka', undo: 'Potwierdź: cofnij' } satisfies Record<Act, string>,
-    noSave: 'Samo otwarcie tej strony niczego nie zapisuje.',
-    undo: 'Cofnij',
-    ack: 'Zajmuję się',
-    panel: 'Otwórz panel',
-    dead: 'Ten link wygasł albo jest nieprawidłowy. Otwórz panel, żeby zobaczyć alarm.',
-    note: 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.',
-  },
-  en: {
-    h: 'GlucareHub alarm',
-    working: 'Saving…',
-    ask: {
-      ack: 'Confirm that you are taking care of this alarm. The rest of the family will see you are on it and the alarm stops repeating.',
-      snooze: 'Confirm the snooze: the repeats of this alarm go quiet for a while.',
-      undo: 'Confirm the undo: the alarm will repeat again, as if nobody had taken care of it.',
-    } satisfies Record<Act, string>,
-    confirm: { ack: 'Confirm: I’m on it', snooze: 'Confirm: snooze', undo: 'Confirm: undo' } satisfies Record<Act, string>,
-    noSave: 'Just opening this page saves nothing.',
-    undo: 'Undo',
-    ack: 'On it',
-    panel: 'Open the panel',
-    dead: 'This link has expired or is invalid. Open the panel to see the alarm.',
-    note: 'This is an extra notification – keep your CGM app alarms on.',
-  },
-};
 
 export function AlertActPage() {
   const { i18n } = useTranslation();
-  const L = i18n.language.startsWith('pl') ? T.pl : T.en;
+  const L = alertActText(i18n.language);
   const api = useApi();
   const [params] = useSearchParams();
   const { hash } = useLocation();
@@ -106,6 +71,8 @@ export function AlertActPage() {
             {result.message}
           </p>
         ) : null}
+        {/* "On it" / snooze from an alarm that is already over (a new episode of the rule may be on): nothing changed, no buttons here */}
+        {result?.reason === 'over' ? <p className="m-0 text-[0.9rem] text-muted" data-testid="alert-act-over">{L.overHint}</p> : null}
         {result && !dead ? (
           <div className="flex flex-wrap gap-2">
             {result.reason === 'acked' || result.reason === 'snoozed' ? <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act('undo')} data-testid="alert-act-undo">{L.undo}</Button> : null}

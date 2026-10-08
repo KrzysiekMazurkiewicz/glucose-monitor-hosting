@@ -653,3 +653,12 @@ Migracja 048 (`accounts.email_verified_at`, tabela `email_verifications`; konta 
 - Pierwsze potwierdzenie (verify-email albo magic link) kasuje hasło ustawione przed nim i podbija `token_version` (sesje sprzed potwierdzenia → 401). Trasy zmiany hasła nie ma, więc takie konto loguje się linkiem z maila.
 - `GET /v1/me`: nowe pole `emailVerified` (boolean, zawsze obecne).
 - Front: w kreatorze po rejestracji krok „Sprawdź skrzynkę” (ponowne wysłanie, przejście do płatności po potwierdzeniu; w trybie demo przycisk symulujący kliknięcie linku), strona `/auth/verify-email` (link z maila, `/#/auth/verify-email` przepisywany przez `lib/hashRoute`), komunikat `problem_email_not_verified`; mock z tym samym kontraktem.
+
+### 6.52 „Zajmuję się” z terminem ważności i tylko dla bieżącego epizodu (AUD-007, AUD-065, AUD-066, audyt 2026-10-07)
+Migracja 050 (`alert_state.acked_at`; potwierdzenia trwające w chwili migracji dostają czas migracji). Testy: `test/integration/alerts-ack-expiry.test.ts`, `migration-050.test.ts`.
+- „Zajmuję się” wstrzymuje ponowienia i eskalację dyżuru przez ważność reguły (`RULE_DEFS.ackMin`, decyzja właściciela D2: `urgent_low` i `no_data` 30 min, pozostałe 60 min). Gdy warunek trwa dłużej, ponowienia wracają w zwykłym rytmie, eskalacja dyżuru znów jest możliwa, a potwierdzenie można złożyć ponownie; `acked_by` zostaje w historii.
+- `POST /v1/alerts/act`: nowy `reason` `over` (`ok: false`, komunikat „Ten alarm już minął.” / „This alarm is already over.”) – „Zajmuję się” albo drzemka spod alarmu z poprzedniego epizodu tej reguły (albo epizodu, który już się skończył) niczego nie zmienia. Komunikat `acked` podaje ważność („Zapisano: zajmujesz się tym. Ponowienia wstrzymane na 30 min.”).
+- Webhook Twilio `POST /v1/webhooks/twilio/sms`: „1” / „2” do alarmu, który już minął, dostaje odpowiedź SMS w TwiML (`<Message>GlucareHub: Ten alarm już minął.</Message>`); pozostałe odpowiedzi bez zmian (pusty `<Response>`).
+- `PUT /v1/me/alerts`: trwający epizod reguły kończy się tylko przy wyłączeniu reguły albo zmianie progu (po domyślnych i granicach); sama zmiana kanałów (`telegram`, `email`, `sms`, `push`) go nie rusza.
+- Treść: przycisk w Telegramie i push „✋ Zajmuję się (30 min)” / „✋ On it (30 min)” (ważność reguły; alarm testowy jak niski cukier – 60 min).
+- Front: `AlertActResult.reason` z `over`; strona `/alerts/act` z tekstami w `alertActText.ts` (pl/en/de), bez przycisków po `over`; mock z tym samym kontraktem.

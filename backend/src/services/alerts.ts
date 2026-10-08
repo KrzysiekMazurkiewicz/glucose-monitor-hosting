@@ -44,18 +44,36 @@ export const ALERT_RULES = ['no_data', 'urgent_low', 'low', 'high', 'fast_drop',
 export type AlertRule = (typeof ALERT_RULES)[number];
 type Unit = 'min' | 'mgdl' | 'rate' | 'h' | 'pct';
 
-interface RuleDef { free?: true; breaksQuiet?: true; enabled: boolean; threshold: number; min: number; max: number; unit: Unit; email: boolean; sms: boolean; push: boolean; repeatMin: number | null; buttons: boolean }
-/** domyślne ustawienia; `rate` = mg/dL na minutę × 10 (30 = 3 mg/dL/min). `sms` domyślnie tylko dla alarmów bezpieczeństwa (SMS kosztuje), `push` dla wszystkich. */
+interface RuleDef { free?: true; breaksQuiet?: true; enabled: boolean; threshold: number; min: number; max: number; unit: Unit; email: boolean; sms: boolean; push: boolean; repeatMin: number | null; buttons: boolean; ackMin: number }
+/**
+ * domyślne ustawienia; `rate` = mg/dL na minutę × 10 (30 = 3 mg/dL/min). `sms` domyślnie tylko dla alarmów bezpieczeństwa (SMS kosztuje), `push` dla wszystkich.
+ * `ackMin` – jak długo „Zajmuję się” wstrzymuje ponowienia i eskalację dyżuru, gdy warunek trwa (AUD-007; decyzja właściciela D2: bardzo niski
+ * i brak danych 30 min, reszta 60 min).
+ */
 export const RULE_DEFS: Record<AlertRule, RuleDef> = {
-  no_data: { free: true, breaksQuiet: true, enabled: true, threshold: 20, min: 10, max: 120, unit: 'min', email: true, sms: true, push: true, repeatMin: 60, buttons: true },
-  urgent_low: { free: true, breaksQuiet: true, enabled: true, threshold: 54, min: 40, max: 65, unit: 'mgdl', email: false, sms: true, push: true, repeatMin: 15, buttons: true },
-  low: { enabled: true, threshold: 70, min: 55, max: 100, unit: 'mgdl', email: false, sms: true, push: true, repeatMin: 30, buttons: true },
-  high: { enabled: true, threshold: 250, min: 140, max: 400, unit: 'mgdl', email: false, sms: false, push: true, repeatMin: 120, buttons: true },
-  fast_drop: { enabled: false, threshold: 30, min: 15, max: 60, unit: 'rate', email: false, sms: false, push: true, repeatMin: null, buttons: true },
-  loop_stale: { enabled: true, threshold: 30, min: 15, max: 180, unit: 'min', email: false, sms: false, push: true, repeatMin: 120, buttons: true },
-  sensor_ending: { enabled: true, threshold: 24, min: 2, max: 72, unit: 'h', email: true, sms: false, push: true, repeatMin: null, buttons: false },
-  phone_battery: { enabled: true, threshold: 20, min: 5, max: 50, unit: 'pct', email: false, sms: false, push: true, repeatMin: null, buttons: false },
+  no_data: { free: true, breaksQuiet: true, enabled: true, threshold: 20, min: 10, max: 120, unit: 'min', email: true, sms: true, push: true, repeatMin: 60, buttons: true, ackMin: 30 },
+  urgent_low: { free: true, breaksQuiet: true, enabled: true, threshold: 54, min: 40, max: 65, unit: 'mgdl', email: false, sms: true, push: true, repeatMin: 15, buttons: true, ackMin: 30 },
+  low: { enabled: true, threshold: 70, min: 55, max: 100, unit: 'mgdl', email: false, sms: true, push: true, repeatMin: 30, buttons: true, ackMin: 60 },
+  high: { enabled: true, threshold: 250, min: 140, max: 400, unit: 'mgdl', email: false, sms: false, push: true, repeatMin: 120, buttons: true, ackMin: 60 },
+  fast_drop: { enabled: false, threshold: 30, min: 15, max: 60, unit: 'rate', email: false, sms: false, push: true, repeatMin: null, buttons: true, ackMin: 60 },
+  loop_stale: { enabled: true, threshold: 30, min: 15, max: 180, unit: 'min', email: false, sms: false, push: true, repeatMin: 120, buttons: true, ackMin: 60 },
+  sensor_ending: { enabled: true, threshold: 24, min: 2, max: 72, unit: 'h', email: true, sms: false, push: true, repeatMin: null, buttons: false, ackMin: 60 },
+  phone_battery: { enabled: true, threshold: 20, min: 5, max: 50, unit: 'pct', email: false, sms: false, push: true, repeatMin: null, buttons: false, ackMin: 60 },
 };
+/** zakres ważności „Zajmuję się” reguł z przyciskami, np. „30–60” (powitanie bota) */
+const ACK_RANGE = (() => {
+  const v = ALERT_RULES.filter((r) => RULE_DEFS[r].buttons).map((r) => RULE_DEFS[r].ackMin);
+  return Math.min(...v) === Math.max(...v) ? String(v[0]) : `${Math.min(...v)}–${Math.max(...v)}`;
+})();
+/** ważność „Zajmuję się” reguły; alarm testowy pokazuje ją jak niski cukier, którego jest przykładem */
+export const ackMinOf = (rule: AlertRule | 'test' | 'resolved') => (rule === 'test' || rule === 'resolved' ? RULE_DEFS.low.ackMin : RULE_DEFS[rule].ackMin);
+/**
+ * „Zajmuję się” jeszcze obowiązuje (AUD-007): wstrzymuje ponowienia i eskalację dyżuru tylko przez ackMin od potwierdzenia. Potwierdzenie bez
+ * czasu (acked_at NULL) liczy się jako wygasłe.
+ */
+export function ackActive(rule: AlertRule, st: { acked_by: string | null; acked_at: Date | null }, nowMs: number): boolean {
+  return !!st.acked_by && !!st.acked_at && nowMs - new Date(st.acked_at).getTime() < RULE_DEFS[rule].ackMin * MIN;
+}
 /** reguła ma jakikolwiek kanał (odbiorców albo e-mail): inaczej nie ma czego kolejkować */
 export const toFamily = (r: { telegram: boolean; email: boolean; sms?: boolean; push?: boolean }) => r.telegram || !!r.sms || !!r.push || r.email;
 /**
@@ -522,14 +540,18 @@ export async function updateAlerts(ctx: Ctx, accountId: string, subscriptionId: 
   });
   if (errors.length) throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors });
   for (const r of b.rules ?? []) {
-    await ctx.db.query(
+    const before = mergeRules((await ctx.db.query('SELECT * FROM alert_rules WHERE instance_id=$1 AND rule=$2', [p.instance_id, r.rule])).rows as RuleRow[]).find((x) => x.rule === r.rule)!;
+    const saved = (await ctx.db.query(
       `INSERT INTO alert_rules(instance_id, rule, enabled, threshold, telegram, email, sms, push, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
        ON CONFLICT (instance_id, rule) DO UPDATE SET enabled=EXCLUDED.enabled, threshold=COALESCE(EXCLUDED.threshold, alert_rules.threshold),
-         telegram=EXCLUDED.telegram, email=EXCLUDED.email, sms=COALESCE(EXCLUDED.sms, alert_rules.sms), push=COALESCE(EXCLUDED.push, alert_rules.push), updated_at=EXCLUDED.updated_at`,
+         telegram=EXCLUDED.telegram, email=EXCLUDED.email, sms=COALESCE(EXCLUDED.sms, alert_rules.sms), push=COALESCE(EXCLUDED.push, alert_rules.push), updated_at=EXCLUDED.updated_at
+       RETURNING *`,
       [p.instance_id, r.rule, r.enabled, r.threshold ?? null, r.telegram, r.email, r.sms ?? null, r.push ?? null, now],
-    );
-    // wyłączona reguła albo nowy próg: trwający epizod się kończy (nowy warunek zacznie od zera)
-    await ctx.db.query('DELETE FROM alert_state WHERE instance_id=$1 AND rule=$2', [p.instance_id, r.rule]);
+    )).rows as RuleRow[];
+    const after = mergeRules(saved).find((x) => x.rule === r.rule)!;
+    // wyłączona reguła albo nowy próg (po domyślnych i granicach): trwający epizod się kończy (nowy warunek zacznie od zera). Sama zmiana
+    // kanałów go nie rusza – „Zajmuję się” i rytm ponowień zostają, rodzina nie dostaje alarmu od nowa (AUD-066)
+    if (!after.enabled || after.threshold !== before.threshold) await ctx.db.query('DELETE FROM alert_state WHERE instance_id=$1 AND rule=$2', [p.instance_id, r.rule]);
   }
   if (b.quiet) {
     await ctx.db.query(
@@ -705,7 +727,7 @@ export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: stri
 // ------------------------------------------------------------------------------------------------ orchestrator
 
 interface InstRow { account_id: string; instance_id: string; subdomain: string; settings: Record<string, any> | null; account_tz: string | null; data: GlucoseSnapshot | null; sensor_life: number | null }
-interface StateRow { rule: AlertRule; since: Date; last_sent_at: Date | null; last_queued_at: Date | null; snooze_until: Date | null; acked_by: string | null; key: string | null; routed_to: string | null; escalated_at: Date | null }
+interface StateRow { rule: AlertRule; since: Date; last_sent_at: Date | null; last_queued_at: Date | null; snooze_until: Date | null; acked_by: string | null; acked_at: Date | null; key: string | null; routed_to: string | null; escalated_at: Date | null }
 /** reguły, które przy dyżurach (domyślnie) od razu idą do wszystkich */
 const URGENT = new Set<AlertRule>(['urgent_low', 'no_data']);
 
@@ -837,7 +859,7 @@ export async function evaluateAlerts(ctx: Ctx, opts: { tickId?: string } = {}): 
           continue;
         }
         // dyżur: bez „Zajmuję się” po escalateMin (albo alarm do niej nie doszedł) – ten sam alarm do wszystkich
-        if (st && st.routed_to && !st.escalated_at && !st.acked_by && !(st.snooze_until && new Date(st.snooze_until).getTime() > nowMs)) {
+        if (st && st.routed_to && !st.escalated_at && !ackActive(rule.rule, st, nowMs) && !(st.snooze_until && new Date(st.snooze_until).getTime() > nowMs)) {
           const lastRow = (await ctx.db.query(
             `SELECT id, status, value FROM alert_log WHERE instance_id=$1 AND rule=$2 AND at >= $3 AND only_recipient IS NOT NULL ORDER BY id DESC LIMIT 1`,
             [r.instance_id, rule.rule, st.since],
@@ -852,15 +874,15 @@ export async function evaluateAlerts(ctx: Ctx, opts: { tickId?: string } = {}): 
           const noAnswer = !!firstSent && nowMs - new Date(firstSent).getTime() >= waitMs;
           if (undelivered || noAnswer || (!route && lastRow)) {
             // „Zajmuję się” / drzemka mogą wejść między odczytem stanu a zapisem. Jedna transakcja: eskalacja
-            // tylko gdy nikt jeszcze nie zajął się alarmem i drzemka nie trwa. Inaczej wiersz eskalacji nie powstaje.
+            // tylko gdy nikt nie zajmuje się alarmem (albo potwierdzenie wygasło) i drzemka nie trwa. Inaczej wiersz eskalacji nie powstaje.
             const value = v.state === 'on' ? v.value : lastRow?.value ?? null;
             const won = await withTx(ctx.db, async (tx) => {
               const upd = await tx.query(
                 `UPDATE alert_state SET escalated_at=$3, last_queued_at=$3
-                  WHERE instance_id=$1 AND rule=$2 AND escalated_at IS NULL AND acked_by IS NULL
+                  WHERE instance_id=$1 AND rule=$2 AND escalated_at IS NULL AND (acked_by IS NULL OR acked_at IS NULL OR acked_at <= $4)
                     AND (snooze_until IS NULL OR snooze_until <= $3)
                   RETURNING instance_id`,
-                [r.instance_id, rule.rule, now],
+                [r.instance_id, rule.rule, now, new Date(nowMs - RULE_DEFS[rule.rule].ackMin * MIN)],
               );
               if (!upd.rowCount) return false;
               await tx.query(
@@ -889,7 +911,7 @@ export async function evaluateAlerts(ctx: Ctx, opts: { tickId?: string } = {}): 
           routedTo = await dutyFor(ctx, r.account_id, route, rule);
           await ctx.db.query(
             `INSERT INTO alert_state(instance_id, rule, since, key, routed_to) VALUES ($1,$2,$3,$4,(SELECT id FROM alert_recipients WHERE id = $5::uuid))
-             ON CONFLICT (instance_id, rule) DO UPDATE SET since=EXCLUDED.since, key=EXCLUDED.key, last_sent_at=NULL, last_queued_at=NULL, snooze_until=NULL, acked_by=NULL,
+             ON CONFLICT (instance_id, rule) DO UPDATE SET since=EXCLUDED.since, key=EXCLUDED.key, last_sent_at=NULL, last_queued_at=NULL, snooze_until=NULL, acked_by=NULL, acked_at=NULL,
                routed_to=EXCLUDED.routed_to, escalated_at=NULL`,
             [r.instance_id, rule.rule, now, v.key ?? null, routedTo],
           );
@@ -899,7 +921,8 @@ export async function evaluateAlerts(ctx: Ctx, opts: { tickId?: string } = {}): 
         // rytm ponowień od późniejszego z: zakolejkowania, dostarczenia (ponowiona wysyłka nie skraca przerwy do następnego alarmu)
         const lastQueued = fresh ? null : [st!.last_queued_at, st!.last_sent_at].reduce<Date | null>((m, x) => (x && (!m || new Date(x) > new Date(m)) ? x : m), null);
         const snoozed = !fresh && st!.snooze_until && new Date(st!.snooze_until).getTime() > nowMs;
-        const acked = !fresh && !!st!.acked_by;
+        // „Zajmuję się” wstrzymuje ponowienia tylko przez ackMin; potem, gdy warunek trwa, rytm ponowień wraca (AUD-007)
+        const acked = !fresh && ackActive(rule.rule, st!, nowMs);
         const due = !lastQueued || (d.repeatMin !== null && !acked && nowMs - new Date(lastQueued).getTime() >= d.repeatMin * MIN);
         const quietBlock = quietNow && !breaksQuiet(rule.rule, quiet);
         if (!due || snoozed || quietBlock || !toFamily(rule)) {
@@ -1032,10 +1055,13 @@ export function pushPayload(ctx: Ctx, r: { id: string | number; rule: ClaimedRow
     url: `${panel}/dashboard/today`,
     act: `${ctx.config.publicApiUrl}/v1/alerts/act`,
     token: actionToken(ctx.config.jwtSecret, r.id, channelId, now),
-    actions: hasButtons ? [{ action: 'ack', title: T(loc, '✋ Zajmuję się', '✋ On it') }, { action: 'snooze', title: T(loc, `😴 Drzemka ${snz} min`, `😴 Snooze ${snz} min`) }] : [],
+    actions: hasButtons ? [{ action: 'ack', title: ackLabel(loc, r.rule) }, { action: 'snooze', title: T(loc, `😴 Drzemka ${snz} min`, `😴 Snooze ${snz} min`) }] : [],
     renotify: r.rule !== 'resolved',
   };
 }
+
+/** przycisk „Zajmuję się” z ważnością potwierdzenia tej reguły (Telegram, push) */
+const ackLabel = (loc: 'pl' | 'en', rule: ClaimedRow['rule']) => T(loc, `✋ Zajmuję się (${ackMinOf(rule)} min)`, `✋ On it (${ackMinOf(rule)} min)`);
 
 function alarmButtons(ctx: Ctx, r: { id: string | number; rule: ClaimedRow['rule']; mode_snooze_min?: number | null }, loc: 'pl' | 'en'): TelegramButton[] {
   const snz = r.mode_snooze_min ?? DEFAULT_SNOOZE_MIN;
@@ -1043,7 +1069,7 @@ function alarmButtons(ctx: Ctx, r: { id: string | number; rule: ClaimedRow['rule
   const hasButtons = r.rule === 'test' || (r.rule !== 'resolved' && RULE_DEFS[r.rule].buttons);
   return [
     ...(hasButtons
-      ? [{ text: T(loc, '✋ Zajmuję się', '✋ On it'), data: `a:${r.id}` }, { text: T(loc, `😴 Drzemka ${snz} min`, `😴 Snooze ${snz} min`), data: `s:${r.id}` }]
+      ? [{ text: ackLabel(loc, r.rule), data: `a:${r.id}` }, { text: T(loc, `😴 Drzemka ${snz} min`, `😴 Snooze ${snz} min`), data: `s:${r.id}` }]
       : []),
     ...(panel && r.rule !== 'resolved' ? [{ text: T(loc, '📈 Otwórz wykres', '📈 Open the chart'), url: `${panel}/dashboard/today` }] : []),
   ];
@@ -1556,8 +1582,8 @@ async function handleTelegramUpdate(ctx: Ctx, u: TelegramUpdate, now: Date): Pro
     const who = ((await ctx.db.query(`SELECT subdomain FROM instances WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at`, [code.account_id])).rows as { subdomain: string }[]).map((x) => esc(personOf(x.subdomain))).join(', ');
     const first = esc(u.name.split(' ')[0] ?? '');
     await ctx.telegram!.send(u.chatId, loc.startsWith('pl')
-      ? [`👋 <b>Cześć${first ? ` ${first}` : ''}! Połączono z ${ctx.config.brand}.</b>`, who ? `Będziesz dostawać powiadomienia o: <b>${who}</b>.` : '', '', 'Pod alarmem są przyciski:', '✋ <b>Zajmuję się</b> – reszta rodziny zobaczy, że działasz, i alarm przestanie się powtarzać,', '😴 <b>Drzemka 15 min</b> – cisza na kwadrans.', 'Gdy wszystko wróci do normy, przyjdzie ✅ „koniec alarmu”.', '', '<i>To dodatek – alarmy aplikacji CGM zostaw włączone.</i> /stop – wyłącz powiadomienia.'].filter((x, i) => x !== '' || i > 1).join('\n')
-      : [`👋 <b>Hi${first ? ` ${first}` : ''}! Connected to ${ctx.config.brand}.</b>`, who ? `You will get notifications about: <b>${who}</b>.` : '', '', 'Under an alarm there are buttons:', '✋ <b>On it</b> – the rest of the family sees you are on it and the alarm stops repeating,', '😴 <b>Snooze 15 min</b> – quiet for a quarter of an hour.', 'When everything is back to normal, ✅ “alarm over” arrives.', '', '<i>This is an extra – keep your CGM app alarms on.</i> /stop – turn notifications off.'].filter((x, i) => x !== '' || i > 1).join('\n'), [], { html: true });
+      ? [`👋 <b>Cześć${first ? ` ${first}` : ''}! Połączono z ${ctx.config.brand}.</b>`, who ? `Będziesz dostawać powiadomienia o: <b>${who}</b>.` : '', '', 'Pod alarmem są przyciski:', `✋ <b>Zajmuję się</b> – reszta rodziny zobaczy, że działasz, a ponowienia ucichną na ${ACK_RANGE} min (zależnie od alarmu),`, '😴 <b>Drzemka 15 min</b> – cisza na kwadrans.', 'Gdy wszystko wróci do normy, przyjdzie ✅ „koniec alarmu”.', '', '<i>To dodatek – alarmy aplikacji CGM zostaw włączone.</i> /stop – wyłącz powiadomienia.'].filter((x, i) => x !== '' || i > 1).join('\n')
+      : [`👋 <b>Hi${first ? ` ${first}` : ''}! Connected to ${ctx.config.brand}.</b>`, who ? `You will get notifications about: <b>${who}</b>.` : '', '', 'Under an alarm there are buttons:', `✋ <b>On it</b> – the rest of the family sees you are on it and the repeats pause for ${ACK_RANGE} min (depending on the alarm),`, '😴 <b>Snooze 15 min</b> – quiet for a quarter of an hour.', 'When everything is back to normal, ✅ “alarm over” arrives.', '', '<i>This is an extra – keep your CGM app alarms on.</i> /stop – turn notifications off.'].filter((x, i) => x !== '' || i > 1).join('\n'), [], { html: true });
     return 1;
   } else if (/^\/stop(?:@\w+)?$/.test(text)) {
     // kanał Telegram tego czatu znika; odbiorca bez innych kanałów (i nie właściciel) znika razem z nim – jak dotąd
@@ -1787,13 +1813,15 @@ async function applyAction(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 
       [log.id],
     )).rows[0] as { acked_at: Date | null; only_recipient: string | null };
     const st = (await tx.query(
-      `SELECT since, escalated_at, acked_by, snooze_until FROM alert_state WHERE instance_id=$1 AND rule=$2 FOR UPDATE`,
+      `SELECT since, escalated_at, acked_by, acked_at, snooze_until FROM alert_state WHERE instance_id=$1 AND rule=$2 FOR UPDATE`,
       [log.instance_id, log.rule],
-    )).rows[0] as { since: Date; escalated_at: Date | null; acked_by: string | null; snooze_until: Date | null } | undefined;
+    )).rows[0] as { since: Date; escalated_at: Date | null; acked_by: string | null; acked_at: Date | null; snooze_until: Date | null } | undefined;
     await ctx.hooks?.afterAlertButtonLock?.({ action, alertId: String(log.id) });
+    // alarm z bieżącego epizodu (jak w Cofnij): przycisk / link / SMS spod alarmu, który już minął, nie wycisza nowego epizodu tej reguły (AUD-065)
+    const current = !!st && new Date(st.since).getTime() <= new Date(log.at).getTime();
     if (action === 'undo') {
       const cleared = await tx.query(
-        `UPDATE alert_state SET acked_by=NULL, snooze_until=NULL
+        `UPDATE alert_state SET acked_by=NULL, acked_at=NULL, snooze_until=NULL
           WHERE instance_id=$1 AND rule=$2 AND escalated_at IS NULL AND since <= $3
             AND (acked_by IS NOT NULL OR (snooze_until IS NOT NULL AND snooze_until > $4))
           RETURNING instance_id`,
@@ -1811,25 +1839,26 @@ async function applyAction(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 
       await edits.restored();
       return { result: 'ok', reason: 'undone', notify: !!undid.rowCount && !row.only_recipient } satisfies PressOut;
     }
+    if (!st || !current) return { result: 'rejected', reason: 'over' } satisfies PressOut;
     if (action === 'ack') {
-      if (st?.acked_by || (!st && row.acked_at)) return { result: 'rejected', reason: 'already' } satisfies PressOut;
-      if (st) {
-        const won = await tx.query(
-          `UPDATE alert_state SET acked_by=$3 WHERE instance_id=$1 AND rule=$2 AND acked_by IS NULL RETURNING acked_by`,
-          [log.instance_id, log.rule, who],
-        );
-        if (!won.rowCount) return { result: 'rejected', reason: 'already' } satisfies PressOut;
-      }
+      // potwierdzenie, które jeszcze obowiązuje, zostaje; wygasłe (AUD-007) można złożyć od nowa
+      const rule = log.rule as AlertRule; // nie 'test' (osobna ścieżka wyżej); 'resolved' nie ma alert_state, więc odpadł na `!st`
+      if (ackActive(rule, st, now.getTime())) return { result: 'rejected', reason: 'already' } satisfies PressOut;
+      const expired = new Date(now.getTime() - RULE_DEFS[rule].ackMin * MIN);
+      const won = await tx.query(
+        `UPDATE alert_state SET acked_by=$3, acked_at=$4 WHERE instance_id=$1 AND rule=$2 AND (acked_by IS NULL OR acked_at IS NULL OR acked_at <= $5) RETURNING acked_by`,
+        [log.instance_id, log.rule, who, now, expired],
+      );
+      if (!won.rowCount) return { result: 'rejected', reason: 'already' } satisfies PressOut;
       const first = await tx.query(
-        `UPDATE alert_log SET acked_at=$2, acked_by=$3 WHERE id=$1 AND acked_at IS NULL RETURNING id`,
-        [log.id, now, who],
+        `UPDATE alert_log SET acked_at=$2, acked_by=$3 WHERE id=$1 AND (acked_at IS NULL OR acked_at <= $4) RETURNING id`,
+        [log.id, now, who, expired],
       );
       await recordAlertEvent(tx, log.id, 'ack', who, now, via);
       await edits.claimAll();
       return { result: 'ok', reason: 'acked', notify: !!first.rowCount && !row.only_recipient } satisfies PressOut;
     }
-    if (st?.snooze_until && new Date(st.snooze_until).getTime() > now.getTime()) return { result: 'rejected', reason: 'already' } satisfies PressOut;
-    if (!st) return { result: 'rejected', reason: 'cannot' } satisfies PressOut;
+    if (st.snooze_until && new Date(st.snooze_until).getTime() > now.getTime()) return { result: 'rejected', reason: 'already' } satisfies PressOut;
     const until = new Date(now.getTime() + snoozeMin * 60_000);
     const won = await tx.query(
       `UPDATE alert_state SET snooze_until=$3 WHERE instance_id=$1 AND rule=$2 AND (snooze_until IS NULL OR snooze_until <= $4) RETURNING snooze_until`,
@@ -1859,9 +1888,10 @@ async function afterAction(ctx: Ctx, log: ButtonLog, out: PressOut, who: string,
   if ((out.reason === 'acked' && acked) || (out.reason === 'undone' && !acked)) await tellFamily(ctx, log, actor, out.reason === 'undone' ? undoNote : claimNote, now);
 }
 
-const toastOf = (out: PressOut, pl: boolean, snoozeMin: number) => out.result === 'rejected'
-  ? (out.reason === 'cannot' ? (pl ? 'Nie da się już cofnąć.' : 'This can no longer be undone.') : (pl ? 'To już zapisane' : 'Already saved'))
-  : out.reason === 'acked' ? (pl ? 'Zapisano: zajmujesz się tym.' : 'Saved: you are on it.')
+const toastOf = (out: PressOut, pl: boolean, snoozeMin: number, ackMin: number) => out.result === 'rejected'
+  ? (out.reason === 'cannot' ? (pl ? 'Nie da się już cofnąć.' : 'This can no longer be undone.')
+    : out.reason === 'over' ? (pl ? 'Ten alarm już minął.' : 'This alarm is already over.') : (pl ? 'To już zapisane' : 'Already saved'))
+  : out.reason === 'acked' ? (pl ? `Zapisano: zajmujesz się tym. Ponowienia wstrzymane na ${ackMin} min.` : `Saved: you are on it. Repeats paused for ${ackMin} min.`)
     : out.reason === 'undone' ? (pl ? 'Cofnięto.' : 'Undone.')
       : (pl ? `Drzemka ${snoozeMin} min.` : `Snoozed for ${snoozeMin} min.`);
 
@@ -1903,7 +1933,7 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
   logPress(ctx, { user: name, chatId, alertId: String(log.id), action, result: out.result, reason: out.reason });
   if (out.result === 'ok' && out.reason === 'acked') await confirmDelivery(ctx.db, log.id, ch?.id ?? null, 'telegram', now);
   await afterAction(ctx, log, out, who, { chatId, channelId: ch?.id ?? null, recipientId: ch?.recipient_id ?? null }, now);
-  await ctx.telegram!.answer(cb.id, toastOf(out, pl, snoozeMin));
+  await ctx.telegram!.answer(cb.id, toastOf(out, pl, snoozeMin, ackMinOf(log.rule)));
 }
 
 /**
@@ -1933,7 +1963,7 @@ export async function actOnAlert(ctx: Ctx, o: { alertId: string; channelId: stri
   } else {
     await afterAction(ctx, log, out, who, { channelId: ch.id, recipientId: ch.recipient_id }, now);
   }
-  return { result: out.result, reason: out.reason, toast: toastOf(out, pl, log.mode_snooze_min ?? DEFAULT_SNOOZE_MIN), by: who };
+  return { result: out.result, reason: out.reason, toast: toastOf(out, pl, log.mode_snooze_min ?? DEFAULT_SNOOZE_MIN, ackMinOf(log.rule)), by: who };
 }
 
 /** ten proces może wysyłać (bot, Twilio, Web Push): orchestrator i testy; API nie (runtime.ts) */
@@ -2010,7 +2040,7 @@ const SMS_REPLY_WINDOW_MS = 12 * 3_600_000;
 /** wiersz `pending` starszy niż to to obsługa przerwana awarią procesu: ponowienie webhooka może ją przejąć (świeży `pending` = ktoś właśnie ją obsługuje) */
 const SMS_PENDING_STALE_MS = 60_000;
 
-export async function handleSmsInbound(ctx: Ctx, m: { sid: string; from: string; body: string }): Promise<{ handled: string }> {
+export async function handleSmsInbound(ctx: Ctx, m: { sid: string; from: string; body: string }): Promise<{ handled: string; reply?: string }> {
   const now = ctx.clock.now();
   const from = m.from.trim();
   const body = m.body.trim().toLowerCase();
@@ -2034,7 +2064,7 @@ export async function handleSmsInbound(ctx: Ctx, m: { sid: string; from: string;
   }
 }
 
-async function processSmsReply(ctx: Ctx, m: { sid: string; from: string; body: string; now: Date }): Promise<{ handled: string }> {
+async function processSmsReply(ctx: Ctx, m: { sid: string; from: string; body: string; now: Date }): Promise<{ handled: string; reply?: string }> {
   const { sid, from, body, now } = m;
   // dedupe starszy niż 30 dni nie jest już potrzebny (Twilio ponawia webhooki godzinami, nie tygodniami)
   await ctx.db.query(`DELETE FROM sms_inbound WHERE at < $1`, [new Date(now.getTime() - 30 * 86_400_000)]);
@@ -2060,7 +2090,9 @@ async function processSmsReply(ctx: Ctx, m: { sid: string; from: string; body: s
   )).rows[0] as { alert_id: string; channel_id: string } | undefined;
   if (!last) return finish('no_recent_alert');
   const r = await actOnAlert(ctx, { alertId: String(last.alert_id), channelId: last.channel_id, action });
-  return finish(`${action}:${r.result}:${r.reason}`);
+  const out = await finish(`${action}:${r.result}:${r.reason}`);
+  // „1” / „2” do alarmu, który już minął (AUD-065): odpowiedź w treści webhooka (TwiML), inaczej odpowiadający myśli, że wyciszył bieżący
+  return r.reason === 'over' ? { ...out, reply: `${ctx.config.brand}: ${r.toast}` } : out;
 }
 
 /** Webhook Twilio (status doręczenia): delivered / undelivered / failed, z ceną gdy znana – do historii i kosztu per konto */

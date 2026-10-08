@@ -2385,13 +2385,18 @@ export class MockApi implements GlucoApi {
     if (!h) fail('invalid_token', 401, 'The link has expired or is invalid');
     const at = new Date().toISOString();
     const pl = (this.db.account?.locale ?? 'pl').startsWith('pl');
+    // like the server: "On it" / snooze only for the current episode – a newer alarm of the rule or its "alarm over" means this one has passed
+    const over = h.rule !== 'test' && h.rule !== 'resolved' && this.alertsDb().history.some((x) => x.subscriptionId === h.subscriptionId && x.at > h.at && (x.rule === h.rule || (x.rule === 'resolved' && x.ofRule === h.rule)));
+    if (over && body.action !== 'undo') return { ok: false, reason: 'over', message: pl ? 'Ten alarm już minął.' : 'This alarm is already over.' };
     if (body.action === 'ack') {
       if (h.ackedAt) return { ok: false, reason: 'already', message: pl ? 'To już zapisane' : 'Already saved' };
       h.ackedAt = at;
       h.ackedBy = this.ownerRecipient().name;
       h.events.push({ action: 'ack', by: h.ackedBy, at, via: 'email' });
       this.persist(this.db);
-      return { ok: true, reason: 'acked', message: pl ? 'Zapisano: zajmujesz się tym.' : 'Saved: you are on it.' };
+      // validity of "On it" as on the server (RULE_DEFS.ackMin): very low and no data 30 min, the rest (and the test, a low-glucose example) 60 min
+      const ackMin = h.rule === 'urgent_low' || h.rule === 'no_data' ? 30 : 60;
+      return { ok: true, reason: 'acked', message: pl ? `Zapisano: zajmujesz się tym. Ponowienia wstrzymane na ${ackMin} min.` : `Saved: you are on it. Repeats paused for ${ackMin} min.` };
     }
     if (body.action === 'undo') {
       if (!h.ackedAt) return { ok: false, reason: 'already', message: pl ? 'To już zapisane' : 'Already saved' };

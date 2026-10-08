@@ -573,7 +573,7 @@
   "la_p": "Progi są Twoje. Wiadomość dostają wszyscy, których zaprosisz; pierwsza osoba, która stuknie „Zajmuję się”, zatrzymuje powtórzenia u pozostałych.",
   "la_p_email": "Progi są Twoje. Alarm przychodzi mailem jako dodatkowe powiadomienie, z linkiem do ustawień powiadomień.",
   "la_snooze": "Drzemka 15 min",
-  "la_taken": "{{who}} zajmuje się – pozostali to widzą, a alarm przestaje się powtarzać.",
+  "la_taken": "{{who}} zajmuje się – pozostali to widzą, a ponowienia milkną na 30–60 min (jeśli problem trwa, alarm wraca).",
   "lang_menu_hint": "Wybierz język",
   "language": "Język",
   "last_data": "Ostatni odczyt",
