@@ -48,7 +48,7 @@ export interface MockAlerts {
   smsMisconfigured?: boolean;
   /** SMS sent this month (the plan limit in the demo is 100) */
   smsUsed?: number;
-  /** the SMS sender takes replies "1" / "2" (a phone number); false = a named sender like "GlucareHub"; missing = yes */
+  /** the SMS sender takes replies "1" / "2" (a phone number); missing / false = a named sender "GlucareHub", like production (PR-12) */
   smsReplies?: boolean;
 }
 
