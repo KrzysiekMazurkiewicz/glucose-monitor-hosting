@@ -154,10 +154,68 @@ Wykonuje QA albo wykonawca po kroku 7, w przeglądarce na `http://192.168.68.140
 
 ## Cofnięcie
 
-Gdy cokolwiek z kroku 6 nie jest w porządku: zatrzymaj się, zbierz surowe logi i wróć na obrazy rollback. Bazy nie ruszaj ręcznie.
+Gdy cokolwiek z kroku 6 nie jest w porządku: zatrzymaj się, zbierz surowe logi i wróć na obrazy rollback. Schematu bazy nie cofasz: migracje nowego kodu zostają, a stary kod działa na nich.
 
 ```
 ssh -o ServerAliveInterval=30 $Q sh -s < $R/09-rollback.sh
+```
+
+Zanim 09 przestawi tagi, porównuje migracje w bazie (`schema_migrations`, ten sam odczyt co w 01 i 06) z migracjami obu obrazów rollback (`dist/migrations`, przez `docker run --rm --network none`). Każdą migrację z bazy, której któryś obraz rollback nie zna, ocenia według tabeli `ZGODNOSC_MIGRACJI` na początku skryptu (ta sama klasyfikacja z uzasadnieniem jest niżej, w „Zgodność wstecz migracji”).
+
+- Wszystkie zgodne: cofa jak dotąd i wypisuje, czego w czasie cofnięcia brakuje i co zrobić po powrocie.
+- Choć jedna niezgodna albo bez wpisu: STOP bez `docker tag` i bez `up`, z opisem, co zrobi stary kod, i z krokami ręcznymi (zapytania przed cofnięciem i po powrocie na nowy kod).
+- Błąd odczytu bazy albo obrazu: STOP. Skrypt nie cofa na ślepo, a zmienna niżej tu nie pomaga.
+
+Kroki ręczne to jedyny przypadek, w którym przy cofnięciu zmieniasz dane w bazie. Wykonujesz je w psql bazy stosu i zapisujesz id wypisane przez SELECT: po powrocie na nowy kod włączasz dokładnie te.
+
+```
+ssh -t $Q DOCKER_CONFIG=/share/Container/glucohost-test/deploy-state/dockercfg \
+  /share/CACHEDEV1_DATA/.qpkg/container-station/bin/docker exec -it \
+  glucohost-staging-postgres-1 psql -U glucohost -d glucohost
+```
+
+Dopiero potem świadomie obchodzisz STOP, wymieniając numer każdej blokującej migracji. Brak któregoś numeru albo inny format niż `NNN,NNN` daje STOP.
+
+```
+ssh -o ServerAliveInterval=30 $Q "ROLLBACK_UNSAFE_ACK=043,056 sh -s" < $R/09-rollback.sh
+```
+
+Kroki dla migracji niezgodnych (09 wypisuje te same zapytania, każde w jednej linii).
+
+043, przed cofnięciem: odbiorcy, którym stary kod nie dośle Telegrama (bez czatu albo z kanałem Telegram wyłączonym lub z błędem trwałym).
+
+```
+SELECT r.id FROM alert_recipients r WHERE r.enabled
+  AND (r.chat_id IS NULL OR EXISTS (SELECT 1 FROM alert_channels c
+  WHERE c.recipient_id = r.id AND c.kind = 'telegram' AND c.address = r.chat_id
+  AND (NOT c.enabled OR c.failed_at IS NOT NULL)));
+UPDATE alert_recipients r SET enabled = false WHERE r.enabled
+  AND (r.chat_id IS NULL OR EXISTS (SELECT 1 FROM alert_channels c
+  WHERE c.recipient_id = r.id AND c.kind = 'telegram' AND c.address = r.chat_id
+  AND (NOT c.enabled OR c.failed_at IS NOT NULL)));
+```
+
+043, po powrocie na nowy kod:
+
+```
+UPDATE alert_recipients SET enabled = true WHERE id IN (<zapisane id>);
+```
+
+056, przed cofnięciem: włączone kanały e-mail i SMS, na które nowy kod nie wysyła (niepotwierdzone i poza ważnym okresem przejściowym).
+
+```
+SELECT c.id FROM alert_channels c WHERE c.enabled AND c.kind IN ('sms', 'email')
+  AND c.verified_at IS NULL
+  AND NOT (c.verify_grace AND (c.verify_deadline IS NULL OR c.verify_deadline > now()));
+UPDATE alert_channels c SET enabled = false WHERE c.enabled AND c.kind IN ('sms', 'email')
+  AND c.verified_at IS NULL
+  AND NOT (c.verify_grace AND (c.verify_deadline IS NULL OR c.verify_deadline > now()));
+```
+
+056, po powrocie na nowy kod:
+
+```
+UPDATE alert_channels SET enabled = true WHERE id IN (<zapisane id>);
 ```
 
 Front cofasz kopią z kroku 7 (zastąp `ZNACZNIK` znacznikiem z nazwy kopii):
@@ -181,9 +239,38 @@ docker exec glucohost-backup bash -c '. /app/common.sh; manifest_set "del(.compo
 
 Drugi powód: healthcheck starego kontenera uznaje `last_restore_test` ze statusem `error` (np. nieudany drill) za chorobę, więc `MODE=rollback` kończy się wtedy w `wait_healthy` kodem 2 mimo poprawnego cofnięcia. Wyzerowanie `last_restore_test` to usuwa; stary kontener nie zna drilla, więc cofnij też drill (`MODE=rollback` kroku 10), żeby nie zapisał wyniku od nowa. Najprościej cofać kontener kopii razem z API (`09-rollback.sh`): stare API w ogóle nie czyta nowych kluczy.
 
+### Zgodność wstecz migracji (AUD-128)
+
+Niezgodna: obraz sprzed migracji, uruchomiony na bazie z nią i z danymi zapisanymi już przez nowy kod, łamie zasadę o najwyższym priorytecie (alarm nie dochodzi albo blokuje powtórzenia, dane rodziny trafiają na niepotwierdzony adres, wpłata bez usługi, której nic nie wykryje) albo psuje logowanie, a zapobiega temu krok ręczny na danych przed cofnięciem. Zgodna: stary kod działa tak jak przed wdrożeniem tej migracji, a jej poprawki i funkcje w czasie cofnięcia nie działają. Lista wymienia te ważne dla alarmów i płatności oraz kroki po powrocie.
+
+Ocena pochodzi z kodu obrazu sprzed migracji (wydania 4.10, 5.10 i 6.10), nie z testu starego obrazu. Punkt odniesienia: 8.10.2026 cofnięto obrazy z 9f5c552 na wydanie z 6.10 przy bazie z migracjami 045–057 i stare API oraz orchestrator wstały zdrowe. 056 wtedy nie zaszkodziła, bo tuż po migracji każdy kanał e-mail i SMS był potwierdzony albo w okresie przejściowym.
+
+Nową migrację dopisz tu i do `ZGODNOSC_MIGRACJI` w `09-rollback.sh` w tym samym PR-ze (pilnuje tego `test/unit/rollback-step.test.ts`).
+
+- `031_ice_card.sql` – zgodna: nowa tabela `ice_cards`, stary kod jej nie zna. Purge wydania 4.10 nie kasuje kart ICE (nowy kasuje), więc karta osoby usuniętej w czasie cofnięcia zostaje: po powrocie usuń karty instancji o statusie `deleted`.
+- `032_meds_readings.sql` – zgodna: nowe tabele leków, przyjęć i pomiarów. Jak przy 031: stary purge ich nie kasuje, więc po powrocie usuń wiersze subskrypcji o statusie `deleted`.
+- `033_modes.sql` – zgodna: nowe tabele i kolumny `alert_log.mode_*` (NULL). W czasie cofnięcia tryby (Sport, Choroba, Noc) nie działają: progi „niski” i „wysoki” wracają do ustawień osoby (tryb mógł niski tylko podnieść), „bardzo niski” i „brak danych” bez zmian. Stary purge nie kasuje trybów.
+- `035_payment_invoice_links.sql` – zgodna: kolumny NULL, a CHECK dotyczy tylko nich, więc zapisy starego kodu przechodzą. Płatności z czasu cofnięcia nie mają linku do faktury.
+- `036_onboarding.sql` – zgodna: nowa tabela; w czasie cofnięcia nie ma listy „Pierwsze kroki”.
+- `037_regions.sql` – zgodna: `instances.data_region` ma domyślną `eu-central`, a klucz obcy `(host_id, data_region)` wskazuje wiersz `servers` tego samego hosta (zasiany migracją, rejestrowany przy starcie API), więc instancje zakładane starym kodem na tym hoście przechodzą. `accounts.country` i `waitlist.country` zapisuje tylko nowy kod.
+- `041_locale_model.sql` – zgodna: nowe kolumny NULL albo z domyślną. CHECK `accounts.locale` przepuszcza wszystko, co zapisuje stary kod (`en`, `pl`, `de`), a tag z regionem od nowego kodu (`en-US`) stary kod czyta przez `startsWith('pl')`, czyli jak angielski.
+- `042_push_subscriptions.sql` – zgodna: nowa tabela.
+- `043_alert_channels.sql` – niezgodna: `chat_id` może być NULL. Kod sprzed 043 wysyła Telegram do każdego włączonego odbiorcy. Przy `chat_id` NULL (właściciel z push, osoba z samym SMS albo e-mailem) Telegram odpowiada błędem, a wiersz alarmu wisi 5 prób (ok. 7,5 min) z `telegram_send_failed` i blokuje powtórzenia tej reguły. Na 403 (bot zablokowany, kanał z błędem trwałym) stary kod wyłącza całego odbiorcę, więc po powrocie osoba nie dostałaby też SMS ani push. Push i SMS w czasie cofnięcia nie działają wcale. Odbiorców dopisanych starym kodem nowy kod po powrocie sam uzupełnia o kanał Telegram (`syncLegacyChats`). Kroki: wyżej.
+- `044_glucose_stream.sql` – zgodna: nowa tabela; stary kod pobiera odczyty odpytywaniem i nie zna `GLUCOSE_SOURCE`.
+- `045_alert_state_routed_fk.sql` – zgodna: klucz obcy `ON DELETE SET NULL` zeruje wskazanie usuniętego odbiorcy, więc stary kod nie trafia już na wiszące `routed_to` (awaria AUD-005). Nowej ścieżki błędu nie dodaje.
+- `046_previous_provider_sub.sql` – zgodna: kolumna NULL. W czasie cofnięcia nie działa poprawka AUD-003 (rozpoznawanie zdarzeń zastąpionej subskrypcji u dostawcy po przejściu na Plus płacony jednorazowo): po powrocie sprawdź subskrypcje zawieszone w tym czasie.
+- `047_payment_in_flight.sql` – zgodna: kolumny NULL. W czasie cofnięcia nie działa poprawka AUD-004: stary kod zamyka każde `pending_payment` starsze niż `CHECKOUT_TTL_HOURS` od `created_at`, także z wpłatą w drodze (SEPA), i nie anuluje subskrypcji u dostawcy z `pending_provider_sub_id`. Wpłata, która dojdzie później, trafia do przeglądu ręcznego (`manual_review`), więc nie ginie po cichu: po powrocie sprawdź takie wpłaty w panelu admina.
+- `048_email_verification.sql` – zgodna: kolumna NULL i nowa tabela. Nowy kod nie dopuszcza konta bez potwierdzenia do zamówienia, więc takie konto nie ma osób ani alarmów. W czasie cofnięcia logowanie hasłem bez potwierdzenia znowu działa (AUD-001), a konta założone w tym czasie po powrocie muszą potwierdzić adres (do tego czasu bez logowania hasłem i bez alarmów e-mailem na adres konta).
+- `049_glucose_stage_errors.sql` – zgodna: kolumny NULL.
+- `050_alert_ack_expiry.sql` – zgodna: kolumna NULL. W czasie cofnięcia „Zajmuję się” nie wygasa (AUD-007), więc potwierdzony epizod nie wraca z ponowieniami. Po powrocie potwierdzenia z tego czasu (bez `acked_at`) od razu wygasają i ponowienia wracają.
+- `052_alert_followups_resolved.sql` – zgodna: stary `flushFollowups` kończy wiersze `resolved` bez edycji i bez powiadomień (nowy kod wstawia je z `notify=false`). Kopie alarmów w Telegramie zostają z przyciskami po końcu epizodu.
+- `055_sms_limit_notices.sql` – zgodna: nowa tabela; w czasie cofnięcia nie wychodzi powiadomienie o wyczerpanym limicie SMS.
+- `056_alert_channel_verification.sql` – niezgodna: kod sprzed 056 wysyła alarm (imię osoby, wartość cukru) na każdy włączony kanał e-mail i SMS, także niepotwierdzony, a nowy kod czeka na potwierdzenie adresu (AUD-006). Kanał dodany po wdrożeniu 056 z literówką w adresie dostałby dane rodziny. Kroki: wyżej.
+- `057_email_verification_code.sql` – zgodna: kolumny NULL albo z domyślną; kod sprzed 048 tej tabeli nie używa.
+
 ## Wdrożenie 8.10.2026 (naprawione)
 
-- Nowe API odmówiło startu (`Refusing to start with NODE_ENV=production: MONGO_ADMIN_URI has no user and password`), bo reguła startu wymagała od API zmiennej, którą compose daje tylko orchestratorowi. Skrypt 05 czekał na zdrowie do 6 minut, potem 09 cofnął obrazy: strona zwracała 502 przez ok. 7 minut, migracje zostały w bazie (stare obrazy z nimi działają). Naprawa: reguła `MONGO_ADMIN_URI` tylko dla orchestratora, test, który składa env kontenerów tak jak compose stagingu, i sprawdzenie na sucho w kroku 05 przed zmianą tagów.
+- Nowe API odmówiło startu (`Refusing to start with NODE_ENV=production: MONGO_ADMIN_URI has no user and password`), bo reguła startu wymagała od API zmiennej, którą compose daje tylko orchestratorowi. Skrypt 05 czekał na zdrowie do 6 minut, potem 09 cofnął obrazy: strona zwracała 502 przez ok. 7 minut, migracje zostały w bazie (stare obrazy wstały na nich zdrowe; dziś 09 sam porównuje migracje bazy z obrazem rollback, patrz „Zgodność wstecz migracji”). Naprawa: reguła `MONGO_ADMIN_URI` tylko dla orchestratora, test, który składa env kontenerów tak jak compose stagingu, i sprawdzenie na sucho w kroku 05 przed zmianą tagów.
 
 ## Pułapki z wdrożenia 4.10.2026 (naprawione w skryptach)
 
