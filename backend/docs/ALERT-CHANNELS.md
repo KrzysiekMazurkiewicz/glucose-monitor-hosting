@@ -69,7 +69,8 @@ to reply.
 **Alphanumeric sender: no reply instruction** (owner's decision, 8 Oct 2026, PR-12). In production the sender is the name "GlucareHub"
 (`TWILIO_FROM=GlucareHub`, sending to Poland only), which cannot receive SMS, so "1" / "2" would never arrive. When the sender of a
 message is not an E.164 number (`smsSenderTakesReplies`), the alarm and test SMS leave out "Reply 1 = on it, 2 = snooze"; the panel link
-stays. With a number in `TWILIO_FROM` / `TWILIO_SENDERS` replies work as before. "On it" for an SMS-only person then needs another
+stays. `GET /v1/me/alerts` → `channels.sms.replies` is `true` only when every configured sender is a number (`smsRepliesWork`); the panel
+shows the hint "Reply "1" to the SMS = On it" at the phone field only then, otherwise a hint that an alarm SMS cannot be answered. With a number in `TWILIO_FROM` / `TWILIO_SENDERS` replies work as before. "On it" for an SMS-only person then needs another
 channel (the on-call escalation still fires after `escalateMin`); a tokenised "On it" link in the SMS is a separate topic (longer SMS,
 higher cost).
 
@@ -241,7 +242,7 @@ Ustalenia przeglądu QA (qa-p15) świadomie niepoprawiane przed scaleniem. Czę�
 ### SMS: treść i koszt (Q12)
 - Wszystkie szablony SMS idą w UCS-2 (półpauza „–” i polskie znaki), więc 112–131 znaków to 2 segmenty = dwukrotny koszt; tekst z samego ASCII mieści się w jednym segmencie.
 - Notki „X zajmuje się” wysyłane SMS-em nie mają `statusCallbackUrl`: ich koszt i status nigdy nie dopiszą się do `alert_deliveries`.
-- ~~„Odpowiedz 1 = zajmuję się, 2 = drzemka” jest w treści także przy nadawcy alfanumerycznym~~ – od PR-12 SMS z nadawcy alfanumerycznego jej nie ma (odpowiedzi działają tylko z numerem w `TWILIO_FROM` / `TWILIO_SENDERS`). Podpowiedź w panelu przy polu numeru („Odpowiedź „1” na SMS = „Zajmuję się”…”) nadal ją obiecuje – do poprawki we froncie (API nie mówi dziś, jakiego typu jest nadawca).
+- ~~„Odpowiedz 1 = zajmuję się, 2 = drzemka” jest w treści także przy nadawcy alfanumerycznym~~ – od PR-12 SMS z nadawcy alfanumerycznego jej nie ma (odpowiedzi działają tylko z numerem w `TWILIO_FROM` / `TWILIO_SENDERS`), a podpowiedź w panelu przy polu numeru obiecuje odpowiedź tylko przy `channels.sms.replies: true`.
 
 ### Push: urządzenia i klucze
 - **Limit 10 urządzeń (F3):** przy zapisie 11. wypada najdawniej ZAPISANE urządzenie. Front woła `PUT /v1/me/push-subscriptions` tylko przy ręcznym włączeniu, więc `last_seen_at` to czas zapisu,

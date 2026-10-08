@@ -64,6 +64,8 @@ export interface MockAlerts {
    * an e-mail channel is confirmed with the link token `demo-confirm.<channelId>` and unsubscribed with `demo-unsub.<channelId>`
    */
   codes?: Record<string, { attempts: number; sentAt: number }>;
+  /** the SMS sender takes replies "1" / "2" (a phone number); false = a named sender like "GlucareHub"; missing = yes */
+  smsReplies?: boolean;
 }
 
 export const emptyAlerts = (): MockAlerts => ({ rules: {}, quiet: {}, recipients: [], history: [] });

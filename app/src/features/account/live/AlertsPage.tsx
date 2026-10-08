@@ -304,7 +304,7 @@ function AddRecipient({ A, channels, onDone, onCancel }: { A: AlertsText; channe
       {kind !== 'none' ? (
         <label className="flex flex-col gap-1 text-[0.8rem] font-semibold">{kind === 'sms' ? A.addressSms : A.addressEmail}
           <Input value={address} onChange={(e) => setAddress(e.target.value)} type={kind === 'sms' ? 'tel' : 'email'} inputMode={kind === 'sms' ? 'tel' : 'email'} placeholder={kind === 'sms' ? A.addressSmsPh : 'name@example.com'} required data-testid="alerts-add-address" />
-          {kind === 'sms' ? <span className="text-[0.75rem] font-normal text-muted">{A.addressSmsHint}</span> : null}
+          {kind === 'sms' ? <span className="text-[0.75rem] font-normal text-muted" data-testid="alerts-add-sms-hint">{channels.sms?.replies ? A.addressSmsHint : A.addressSmsHintNoReplies}</span> : null}
           <span className="text-[0.75rem] font-normal text-muted" data-testid="alerts-add-verify-hint">{A.verify.addHint}</span>
         </label>
       ) : null}

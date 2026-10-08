@@ -14,7 +14,7 @@ import { applyModeToRules, closeStaleActivations, DEFAULT_SNOOZE_MIN, loadActive
 import { TelegramApiError, type TelegramButton, type TelegramUpdate } from '../ports.js';
 import {
   actBody, actionToken, CHANNEL_KINDS, channelBody, channelPatch, confirmDelivery, dropPushDevice, loadRecipients, monthStart, nextCreatedAt, normalizeAddress, parseActionToken, pushCanSend,
-  recipientBody, recordDelivery, SMS_OUTSIDE_LIMIT, smsAvailable, smsSenderFor, smsSenderTakesReplies, smsUsage, targetsOf, unsubscribeToken, updateDeliveryByProvider,
+  recipientBody, recordDelivery, SMS_OUTSIDE_LIMIT, smsAvailable, smsRepliesWork, smsSenderFor, smsSenderTakesReplies, smsUsage, targetsOf, unsubscribeToken, updateDeliveryByProvider,
   type ChannelKind, type ChannelRow, type RecipientRow, type Target, type Units,
 } from './alert-channels.js';
 import { requestNewChannelVerification } from './alert-verify.js';
@@ -510,7 +510,8 @@ export async function getAlerts(ctx: Ctx, accountId: string) {
       telegram: { available: !!ctx.config.telegram.bot, bot: ctx.config.telegram.bot },
       email: acc?.email ?? null,
       // `misconfigured`: zmienne kanału w env są niepełne albo błędne (QA Q14): kanał jest wtedy niedostępny, a panel mówi dlaczego
-      sms: { available: !!sms, misconfigured: !!ctx.config.channelIssues.sms, used: sms?.used ?? 0, limit: sms?.limit ?? 0, exhausted: !!sms && sms.used >= sms.limit, resetsAt: sms?.resetsAt ?? null },
+      // `replies`: nadawca odbiera odpowiedź „1” / „2” (numer, nie nazwa alfanumeryczna) – panel tylko wtedy ją obiecuje (PR-12)
+      sms: { available: !!sms, misconfigured: !!ctx.config.channelIssues.sms, used: sms?.used ?? 0, limit: sms?.limit ?? 0, exhausted: !!sms && sms.used >= sms.limit, resetsAt: sms?.resetsAt ?? null, replies: !!sms && smsRepliesWork(ctx.config) },
       push: { available: pushCanSend(ctx.config), misconfigured: !!ctx.config.channelIssues.push, publicKey: pushCanSend(ctx.config) ? ctx.config.push.publicKey : null, devices: await countPushDevices(ctx, accountId) },
     },
     recipients,

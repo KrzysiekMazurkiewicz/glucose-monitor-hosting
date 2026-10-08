@@ -70,6 +70,23 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     expect((await api.getAlerts()).recipients[0]!.channels.find((c) => c.kind === 'sms')!.enabled).toBe(false);
   });
 
+  it('the hint at the phone number: reply "1" / "2" only when the SMS sender takes replies (a number); a named sender gets a hint without that promise', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    for (const replies of [true, false]) {
+      const view = renderApp('/dashboard/alerts', makeApi((db) => { seedCustomer(db); if (!replies) db.alerts = { rules: {}, quiet: {}, history: [], recipients: [], smsReplies: false }; }));
+      const ch = await screen.findByTestId('alerts-channels');
+      await user.click(within(ch).getByTestId('alerts-add-recipient-open'));
+      const hint = within(within(ch).getByTestId('alerts-add-recipient')).getByTestId('alerts-add-sms-hint');
+      if (replies) expect(hint).toHaveTextContent('Odpowiedź „1” na SMS = „Zajmuję się”');
+      else {
+        expect(hint).not.toHaveTextContent('Odpowiedź „1”');
+        expect(hint).toHaveTextContent('nie da się odpowiedzieć');
+      }
+      view.unmount();
+    }
+  });
+
   it('shows push for this device (unsupported in jsdom), the SMS budget and the iPhone caveat; a rule has four channel chips', async () => {
     await setupI18n('pl');
     renderApp('/dashboard/alerts', makeApi((db) => { seedCustomer(db); db.alerts = { rules: {}, quiet: {}, history: [], recipients: [], smsUsed: 100 }; }));

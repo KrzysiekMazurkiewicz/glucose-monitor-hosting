@@ -83,6 +83,11 @@ export function smsSenderFor(config: Pick<AppConfig, 'sms'>, to: string): string
  * nie odbiera SMS-ów, więc alarm z takiego nadawcy nie obiecuje odpowiedzi (smsText `replies`).
  */
 export const smsSenderTakesReplies = (from: string) => /^\+[1-9]\d{6,14}$/.test(from);
+/** panel może obiecać odpowiedź „1” / „2” na SMS (GET /v1/me/alerts `channels.sms.replies`): każdy nadawca (domyślny i regionów) to numer; bez nadawcy – nie */
+export const smsRepliesWork = (config: Pick<AppConfig, 'sms'>) => {
+  const senders = Object.values(config.sms.senders);
+  return senders.length > 0 && senders.every(smsSenderTakesReplies);
+};
 
 export const smsAvailable = (config: Pick<AppConfig, 'sms'>) => !!config.sms.accountSid && !!config.sms.authToken && Object.keys(config.sms.senders).length > 0;
 /** alarm może wyjść push-em: komplet VAPID (klucz publiczny, prywatny i nadawca; loadConfig wyłącza kanał przy zestawie częściowym albo błędnym, `config.channelIssues.push`) */

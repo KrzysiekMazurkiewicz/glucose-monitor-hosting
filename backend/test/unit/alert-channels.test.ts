@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { parseKeyValues } from '../../src/config.js';
 import { HttpTwilioSms, parseForm, twilioSignature, twilioSignatureValid } from '../../src/infra/twilio.js';
 import { encryptPayload, generateVapidKeys, isP256Point, vapidJwt, WebPushSender } from '../../src/infra/web-push.js';
-import { actionToken, maskAddress, normalizePhone, parseActionToken, regionOfPhone, smsSenderFor, smsSenderTakesReplies } from '../../src/services/alert-channels.js';
+import { actionToken, maskAddress, normalizePhone, parseActionToken, regionOfPhone, smsRepliesWork, smsSenderFor, smsSenderTakesReplies } from '../../src/services/alert-channels.js';
 import { smsText, telegramUpdateErrorKind } from '../../src/services/alerts.js';
 
 /* Kanały alarmów (P15): czyste funkcje – numery, nadawcy per region, tokeny akcji, podpis Twilio, szyfrowanie Web Push, treść SMS-a bez glikemii. */
@@ -75,6 +75,12 @@ describe('SMS: treść bez wartości glikemii', () => {
     expect(smsSenderTakesReplies('+48500100200')).toBe(true);
     expect(smsSenderTakesReplies('+14155550100')).toBe(true);
     for (const name of ['GlucareHub', 'Gluca 2', 'G1']) expect(smsSenderTakesReplies(name), name).toBe(false);
+    // panel: odpowiedź obiecana tylko, gdy KAŻDY nadawca (domyślny i regionów) to numer; bez nadawcy – nie
+    const cfg = (senders: Record<string, string>) => ({ sms: { accountSid: 'AC', authToken: 't', senders, monthlyLimits: {} } });
+    expect(smsRepliesWork(cfg({ default: '+48500100200', 'us-east': '+14155550100' }))).toBe(true);
+    expect(smsRepliesWork(cfg({ default: 'GlucareHub' }))).toBe(false);
+    expect(smsRepliesWork(cfg({ default: '+48500100200', 'us-east': 'GlucareHub' }))).toBe(false);
+    expect(smsRepliesWork(cfg({}))).toBe(false);
     const o = { person: 'Zosia', value: 52, locale: 'pl', brand: 'GlucareHub', link: 'https://app.example/dashboard/today', replies: false };
     expect(smsText('urgent_low', o)).toBe('GlucareHub: Zosia – bardzo niski cukier. https://app.example/dashboard/today');
     expect(smsText('no_data', { ...o, value: 25, locale: 'en', link: null })).toBe('GlucareHub: Zosia – no readings for 25 min.');

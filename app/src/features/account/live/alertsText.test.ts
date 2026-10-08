@@ -22,4 +22,17 @@ describe('alertsText: SMS limit used up', () => {
     }
     expect(alertsText('de').smsExhausted).not.toBe(alertsText('en').smsExhausted);
   });
+
+  it('the hint at the phone number promises a reply "1" / "2" only in the variant for a sender that takes replies (pl, en, de)', () => {
+    for (const lang of ['pl', 'en', 'de']) {
+      const t = alertsText(lang);
+      expect(t.addressSmsHint, lang).toMatch(/[„“"]1[”“"]/);
+      expect(t.addressSmsHintNoReplies, lang).not.toMatch(/[„“"]1[”“"]|[„“"]2[”“"]/);
+      expect(t.addressSmsHintNoReplies, lang).toMatch(/Telegram/);
+      expect(t.addressSmsHintNoReplies, lang).toMatch(/push/i);
+      expect(t.addressSmsHintNoReplies, lang).toMatch(/e-?mail/i);
+    }
+    expect(alertsText('de').addressSmsHint).not.toBe(alertsText('en').addressSmsHint);
+    expect(alertsText('de').addressSmsHintNoReplies).not.toBe(alertsText('en').addressSmsHintNoReplies);
+  });
 });
