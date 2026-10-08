@@ -74,7 +74,7 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     await setupI18n('pl');
     const user = userEvent.setup();
     for (const replies of [true, false]) {
-      const view = renderApp('/dashboard/alerts', makeApi((db) => { seedCustomer(db); if (!replies) db.alerts = { rules: {}, quiet: {}, history: [], recipients: [], smsReplies: false }; }));
+      const view = renderApp('/dashboard/alerts', makeApi((db) => { seedCustomer(db); if (replies) db.alerts = { rules: {}, quiet: {}, history: [], recipients: [], smsReplies: true }; }));
       const ch = await screen.findByTestId('alerts-channels');
       await user.click(within(ch).getByTestId('alerts-add-recipient-open'));
       const hint = within(within(ch).getByTestId('alerts-add-recipient')).getByTestId('alerts-add-sms-hint');

@@ -64,7 +64,7 @@ export interface MockAlerts {
    * an e-mail channel is confirmed with the link token `demo-confirm.<channelId>` and unsubscribed with `demo-unsub.<channelId>`
    */
   codes?: Record<string, { attempts: number; sentAt: number }>;
-  /** the SMS sender takes replies "1" / "2" (a phone number); false = a named sender like "GlucareHub"; missing = yes */
+  /** the SMS sender takes replies "1" / "2" (a phone number); missing / false = a named sender "GlucareHub", like production (PR-12) */
   smsReplies?: boolean;
 }
 
