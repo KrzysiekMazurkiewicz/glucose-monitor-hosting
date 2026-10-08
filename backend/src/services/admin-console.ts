@@ -352,55 +352,63 @@ export async function adminRevenue(ctx: Ctx) {
   };
 }
 
+/**
+ * Aktywność klientów: wszystkie żywe subskrypcje (bez limitu, AUD-253), sumy liczy baza. `accounts`, `activeToday` (logowanie w ciągu doby) i `logins7d` to jedno zapytanie
+ * zagregowane, a logowania z 30 dni wracają pogrupowane po koncie i dniu UTC (z tego `daily` i `perSubscription`), nie jako wiersze audytu.
+ */
 export async function adminActivity(ctx: Ctx) {
   const now = ctx.clock.now();
   const from30 = new Date(now.getTime() - 30 * DAY);
   const from7 = new Date(now.getTime() - 7 * DAY);
   const from1 = new Date(now.getTime() - DAY);
-  const subs = (await ctx.db.query(
-    `SELECT id, account_id FROM subscriptions WHERE status <> 'deleted' ORDER BY created_at DESC LIMIT 500`,
-  )).rows as { id: string; account_id: string }[];
-  const logins = (await ctx.db.query(
-    `SELECT actor_id, at FROM audit_log WHERE action='customer.login' AND actor_type='customer' AND at >= $1`,
+  const live = `live AS (SELECT DISTINCT account_id::text AS id FROM subscriptions WHERE status <> 'deleted')`;
+  const subs = (await ctx.db.query(`SELECT id, account_id FROM subscriptions WHERE status <> 'deleted'`)).rows as { id: string; account_id: string }[];
+  const totals = (await ctx.db.query(
+    `WITH ${live}
+     SELECT (SELECT count(*)::int FROM live) AS accounts,
+            count(DISTINCT l.actor_id) FILTER (WHERE l.at >= $1)::int AS active_today,
+            count(*) FILTER (WHERE l.at >= $2)::int AS logins7d
+       FROM audit_log l JOIN live ON live.id = l.actor_id
+      WHERE l.action = 'customer.login' AND l.actor_type = 'customer' AND l.at >= $3`,
+    [from1, from7, from30],
+  )).rows[0] as { accounts: number; active_today: number; logins7d: number };
+  const perDay = (await ctx.db.query(
+    `WITH ${live}
+     SELECT l.actor_id, ((l.at AT TIME ZONE 'UTC')::date)::text AS day, count(*)::int AS n, max(l.at) AS last_at
+       FROM audit_log l JOIN live ON live.id = l.actor_id
+      WHERE l.action = 'customer.login' AND l.actor_type = 'customer' AND l.at >= $1
+      GROUP BY l.actor_id, (l.at AT TIME ZONE 'UTC')::date`,
     [from30],
-  )).rows as { actor_id: string; at: Date }[];
-  const byAccount = new Map<string, Date[]>();
-  for (const l of logins) {
-    const arr = byAccount.get(l.actor_id) ?? [];
-    arr.push(new Date(l.at));
-    byAccount.set(l.actor_id, arr);
+  )).rows as { actor_id: string; day: string; n: number; last_at: Date }[];
+  const byAccount = new Map<string, { last: Date; days: Map<string, number> }>();
+  const activeOnDay = new Map<string, number>(); // konta z logowaniem danego dnia: wiersz grupy to jedno konto w jednym dniu
+  for (const r of perDay) {
+    const a = byAccount.get(r.actor_id) ?? { last: r.last_at, days: new Map<string, number>() };
+    a.days.set(r.day, r.n);
+    if (r.last_at > a.last) a.last = r.last_at;
+    byAccount.set(r.actor_id, a);
+    activeOnDay.set(r.day, (activeOnDay.get(r.day) ?? 0) + 1);
   }
   const dayKey = (d: Date) => d.toISOString().slice(0, 10);
   const keys14: string[] = [];
   for (let i = 13; i >= 0; i--) keys14.push(dayKey(new Date(now.getTime() - i * DAY)));
   const perSubscription: Record<string, { lastSeenAt: string | null; logins7d: number; logins14: number[] }> = {};
-  const accounts = new Set(subs.map((s) => s.account_id));
-  let activeToday = 0;
-  const seenActive = new Set<string>();
   for (const s of subs) {
-    const times = byAccount.get(s.account_id) ?? [];
-    const last = times.reduce<Date | null>((a, t) => (!a || t > a ? t : a), null);
-    const counts = new Map<string, number>();
-    for (const t of times) counts.set(dayKey(t), (counts.get(dayKey(t)) ?? 0) + 1);
-    const logins14 = keys14.map((k) => counts.get(k) ?? 0);
-    const logins7d = logins14.slice(7).reduce((a, b) => a + b, 0);
-    perSubscription[s.id] = { lastSeenAt: last ? last.toISOString() : null, logins7d, logins14 };
-    if (last && last >= from1 && !seenActive.has(s.account_id)) { seenActive.add(s.account_id); activeToday++; }
+    const a = byAccount.get(s.account_id);
+    const logins14 = keys14.map((k) => a?.days.get(k) ?? 0);
+    perSubscription[s.id] = { lastSeenAt: a ? new Date(a.last).toISOString() : null, logins7d: logins14.slice(7).reduce((x, y) => x + y, 0), logins14 };
   }
   const daily: { date: string; active: number }[] = [];
   for (let i = 29; i >= 0; i--) {
     const date = dayKey(new Date(now.getTime() - i * DAY));
-    const who = new Set<string>();
-    for (const [acc, times] of byAccount) if (accounts.has(acc) && times.some((t) => dayKey(t) === date)) who.add(acc);
-    daily.push({ date, active: who.size });
+    daily.push({ date, active: activeOnDay.get(date) ?? 0 });
   }
-  const logins7d = logins.filter((l) => new Date(l.at) >= from7 && accounts.has(l.actor_id)).length;
   const linkOpens7d = Number((await ctx.db.query(`SELECT count(*)::int AS n FROM magic_links WHERE used_at >= $1`, [from7])).rows[0].n);
   const alertsSent7d = Number((await ctx.db.query(
     `SELECT count(*)::int AS n FROM email_outbox WHERE status='sent' AND sent_at >= $1 AND template <> 'magic_link'`,
     [from7],
   )).rows[0].n);
-  return { activeToday, accounts: accounts.size, logins7d, linkOpens7d, alertsSent7d, daily, perSubscription };
+  return { activeToday: totals.active_today, accounts: totals.accounts, logins7d: totals.logins7d, linkOpens7d, alertsSent7d, daily, perSubscription };
 }
 
 const LOG_TEXT: Record<string, string> = {

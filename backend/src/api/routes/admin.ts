@@ -8,7 +8,7 @@ import { adminActivity, adminBuildDetail, adminBuilds, adminCreateGrant, adminEx
 import { adminSetCountry } from '../../services/account-country.js';
 import { adminDeleteAccount } from '../../services/admin-account-deletion.js';
 import { previewAdminLimits, updateAdminLimits } from '../../services/admin-limits.js';
-import { adminDeleteAccountBody, adminGrantBody, adminGrantExtendBody, adminLogsQuery, adminNoteBody, adminSeatsBody, countryBody, pageQuery, resolveBody, webhookListQuery } from '../schemas.js';
+import { adminAccountsQuery, adminDeleteAccountBody, adminGrantBody, adminGrantExtendBody, adminLogsQuery, adminNoteBody, adminSeatsBody, countryBody, pageQuery, resolveBody, webhookListQuery } from '../schemas.js';
 import { principalOf } from '../app.js';
 import { z } from 'zod';
 
@@ -16,7 +16,7 @@ const idParam = z.object({ id: z.string().uuid() });
 const numId = z.object({ id: z.coerce.number().int().positive() });
 
 export async function registerAdminRoutes(app: FastifyInstance, ctx: Ctx) {
-  app.get('/v1/admin/accounts', async (req) => ({ items: await adminListAccounts(ctx, pageQuery.parse(req.query)) }));
+  app.get('/v1/admin/accounts', async (req) => adminListAccounts(ctx, adminAccountsQuery.parse(req.query)));
   app.get('/v1/admin/instances', async (req) => adminListInstances(ctx, pageQuery.parse(req.query)));
   app.get('/v1/admin/webhooks', async (req) => {
     const q = webhookListQuery.parse(req.query);
