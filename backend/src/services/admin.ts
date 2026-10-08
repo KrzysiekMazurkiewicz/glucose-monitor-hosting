@@ -40,7 +40,7 @@ const regionOk = (p: number) => `($${p}::text IS NULL OR region = $${p}::text)`;
  * Wiersze listy kont: konto × subskrypcja × instancja (bez usuniętych) z kolumnami potrzebnymi do filtrów. Parametry: $1 wzorzec `q` (albo NULL), $2 subskrypcja (albo NULL).
  * Wszystko, co zależy od tekstu z żądania, idzie parametrami: do SQL trafiają tylko stałe z kodu.
  */
-const ACCOUNT_ROWS = `
+export const ACCOUNT_ROWS = `
   refund_subs AS (
     SELECT DISTINCT pm.subscription_id
       FROM payments pm
@@ -179,12 +179,21 @@ export async function adminListWebhooks(ctx: Ctx, q: { status?: string; limit: n
   };
 }
 
-/** Ręczny review zdarzenia w `manual_review`: approve = zastosuj mimo niezgodności (force), reject = odnotuj bez skutku. */
+/**
+ * Ręczny review zdarzenia w `manual_review`: approve = zastosuj mimo niezgodności (force), reject = odnotuj bez skutku.
+ * Odpowiedź odtwarza zapisany wiersz zdarzenia (`status`, `resolution`, `lastError`). „Zatwierdzone” (`approved`) jest tylko zdarzenie, które po `force`
+ * przestało czekać: gdy wynik to dalej `manual_review` (np. spór, wpłata za subskrypcję usuniętą z RODO), `review_*` zostają puste, a admin dostaje wynik
+ * zamiast fałszywego „rozpatrzone”. Dwa równoległe zatwierdzenia: drugie widzi zmieniony status pod blokadą wiersza i dostaje 409 `not_in_review`.
+ */
 export async function adminResolveWebhook(ctx: Ctx, adminId: string, id: number, resolution: 'approve' | 'reject', reason: string) {
   const now = ctx.clock.now();
   const ev = (await ctx.db.query('SELECT id, status FROM webhook_events WHERE id=$1', [id])).rows[0];
   if (!ev) throw new ProblemError(404, 'webhook_event_not_found', 'No such event');
   if (ev.status !== 'manual_review') throw new ProblemError(409, 'not_in_review', 'Event is not awaiting manual review');
+  const stored = async () => {
+    const r = (await ctx.db.query('SELECT status, review_resolution, last_error FROM webhook_events WHERE id=$1', [id])).rows[0];
+    return { id, status: r.status as string, resolution: (r.review_resolution as 'approved' | 'rejected' | null) ?? null, lastError: (r.last_error as string | null) ?? null };
+  };
   if (resolution === 'reject') {
     const r = await ctx.db.query(
       `UPDATE webhook_events SET status='rejected', review_resolution='rejected', reviewed_by=$2, reviewed_at=$3, review_reason=$4 WHERE id=$1 AND status='manual_review'`,
@@ -192,12 +201,19 @@ export async function adminResolveWebhook(ctx: Ctx, adminId: string, id: number,
     );
     if (r.rowCount !== 1) throw new ProblemError(409, 'not_in_review', 'Event is not awaiting manual review');
     await audit(ctx.db, now, { actorType: 'admin', actorId: adminId, action: 'webhook.review_rejected', entityType: 'webhook_event', entityId: String(id), meta: { reason } });
-    return { id, status: 'rejected' };
+    return stored();
   }
   const out = await processWebhookEvent(ctx, id, { force: true });
+  // 'already_done' / 'not_found': ktoś rozstrzygnął zdarzenie między sprawdzeniem statusu a blokadą wiersza
+  if (out === 'already_done' || out === 'not_found') throw new ProblemError(409, 'not_in_review', 'Event is not awaiting manual review');
+  if (out === 'manual_review') {
+    const row = await stored();
+    await audit(ctx.db, now, { actorType: 'admin', actorId: adminId, action: 'webhook.review_approve_no_effect', entityType: 'webhook_event', entityId: String(id), meta: { reason, lastError: row.lastError } });
+    return row;
+  }
   await ctx.db.query(`UPDATE webhook_events SET review_resolution='approved', reviewed_by=$2, reviewed_at=$3, review_reason=$4 WHERE id=$1`, [id, adminId, now, reason]);
   await audit(ctx.db, now, { actorType: 'admin', actorId: adminId, action: 'webhook.review_approved', entityType: 'webhook_event', entityId: String(id), meta: { reason, outcome: out } });
-  return { id, status: out };
+  return stored();
 }
 
 /** Tylko właściciel panelu (role support i finance dostają 403), jak zapis ustawień i usunięcie konta; rola jest sprawdzana przed odczytem czegokolwiek. */
@@ -235,21 +251,22 @@ export async function adminRetryWebhook(ctx: Ctx, adminId: string, id: number) {
   return { id, status: out };
 }
 
-export async function adminSuspend(ctx: Ctx, adminId: string, subscriptionId: string) {
+/** Zawieszenie ręczne. `reason` (powód admina, już przycięty) trafia do audytu jako `meta.adminReason`; odpowiedź niesie termin usunięcia danych zapisany przez serwer. */
+export async function adminSuspend(ctx: Ctx, adminId: string, subscriptionId: string, reason: string) {
   return withTx(ctx.db, async (tx, after) => {
     const s = await lockSub(tx, subscriptionId);
     if (!s) throw new ProblemError(404, 'subscription_not_found', 'No such subscription');
-    const r = await applyEvent(ctx, tx, after, s, 'ADMIN_SUSPEND', { actor: { type: 'admin', id: adminId } });
+    const r = await applyEvent(ctx, tx, after, s, 'ADMIN_SUSPEND', { actor: { type: 'admin', id: adminId }, meta: { adminReason: reason } });
     if (!r.applied) throw new ProblemError(409, 'transition_not_allowed', `Cannot suspend from ${s.status}`);
-    return { id: s.id, status: toClientStatus(r.sub.status) };
+    return { id: s.id, status: toClientStatus(r.sub.status), deleteAfter: r.sub.delete_after ? r.sub.delete_after.toISOString() : null };
   });
 }
 
-export async function adminResume(ctx: Ctx, adminId: string, subscriptionId: string) {
+export async function adminResume(ctx: Ctx, adminId: string, subscriptionId: string, reason: string) {
   return withTx(ctx.db, async (tx, after) => {
     const s = await lockSub(tx, subscriptionId);
     if (!s) throw new ProblemError(404, 'subscription_not_found', 'No such subscription');
-    const r = await applyEvent(ctx, tx, after, s, 'ADMIN_RESUME', { actor: { type: 'admin', id: adminId } });
+    const r = await applyEvent(ctx, tx, after, s, 'ADMIN_RESUME', { actor: { type: 'admin', id: adminId }, meta: { adminReason: reason } });
     if (!r.applied) throw new ProblemError(409, 'transition_not_allowed', `Cannot resume from ${s.status}`);
     return { id: s.id, status: toClientStatus(r.sub.status) };
   });
@@ -260,12 +277,12 @@ export async function adminResume(ctx: Ctx, adminId: string, subscriptionId: str
  * Działa tylko na koncie zawieszonym przez admina (w przeciwnym razie 409 not_suspended_by_admin). Audyt: subscription.ADMIN_RESUME z reason=unsuspend.
  * 2FA: trasa leży w tym samym zakresie co reszta panelu admina (requireAdmin).
  */
-export async function adminUnsuspend(ctx: Ctx, adminId: string, subscriptionId: string) {
+export async function adminUnsuspend(ctx: Ctx, adminId: string, subscriptionId: string, reason: string) {
   return withTx(ctx.db, async (tx, after) => {
     const s = await lockSub(tx, subscriptionId);
     if (!s) throw new ProblemError(404, 'subscription_not_found', 'No such subscription');
     if (!s.suspended_by_admin) throw new ProblemError(409, 'not_suspended_by_admin', 'Subscription is not suspended by an administrator');
-    const r = await applyEvent(ctx, tx, after, s, 'ADMIN_RESUME', { actor: { type: 'admin', id: adminId }, reason: 'unsuspend' });
+    const r = await applyEvent(ctx, tx, after, s, 'ADMIN_RESUME', { actor: { type: 'admin', id: adminId }, reason: 'unsuspend', meta: { adminReason: reason } });
     if (!r.applied) throw new ProblemError(409, 'transition_not_allowed', `Cannot unsuspend from ${s.status}`);
     return { id: s.id, status: toClientStatus(r.sub.status) };
   });

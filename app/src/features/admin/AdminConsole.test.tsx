@@ -80,9 +80,11 @@ describe('admin console – delete account', () => {
     await user.click(within(drawer).getByTestId('adm-delete-account'));
     const dlg = await screen.findByTestId('adm-delete-dialog');
     expect(dlg).toHaveAccessibleName('Delete the account anna.k@example.de?');
-    expect(dlg).toHaveTextContent('This cannot be undone.');
     const confirm = within(dlg).getByTestId('adm-delete-confirm');
-    expect(confirm).toBeDisabled();
+    expect(confirm).toBeDisabled(); // nothing to delete blind: the people of the account are read from the server first
+    await within(dlg).findByTestId('adm-delete-people');
+    expect(dlg).toHaveTextContent('This cannot be undone.');
+    expect(confirm).toBeDisabled(); // the list is there, the e-mail is not typed yet
     await user.type(within(dlg).getByTestId('adm-delete-email'), 'anna.k@example.com');
     expect(confirm).toBeDisabled(); // a different e-mail
     await user.clear(within(dlg).getByTestId('adm-delete-email'));
@@ -104,6 +106,7 @@ describe('admin console – delete account', () => {
     await user.click(await screen.findByTestId('client-anna'));
     await user.click(within(await screen.findByTestId('admin-client')).getByTestId('adm-delete-account'));
     const dlg = await screen.findByTestId('adm-delete-dialog');
+    await within(dlg).findByTestId('adm-delete-people');
     await user.type(within(dlg).getByTestId('adm-delete-email'), 'anna.k@example.de');
     await user.click(within(dlg).getByTestId('adm-delete-confirm'));
     expect(await within(dlg).findByRole('alert')).toBeInTheDocument();
@@ -228,14 +231,19 @@ describe('admin console – settings and webhooks', () => {
     await waitFor(() => expect(api.getDb().capacity.total).toBe(start + 2));
   });
 
-  it('a webhook in manual review is approved from the payments screen', async () => {
+  it('a webhook in manual review is approved from the payments screen: a dialog with the amounts first, then the reason of the admin goes with the approval', async () => {
     const user = userEvent.setup();
     const api = adminApi();
     const resolve = vi.spyOn(api, 'resolveAdminWebhook');
     renderApp('/admin/payments', api);
     const box = await screen.findByTestId('admin-webhooks');
     await user.click(await within(box).findByRole('button', { name: 'Approve' }));
-    await waitFor(() => expect(resolve).toHaveBeenCalledWith(expect.any(Number), 'approve', expect.any(String)));
+    expect(resolve).not.toHaveBeenCalled(); // one click no longer approves
+    const dlg = await screen.findByTestId('adm-wh-dialog');
+    await within(dlg).findByTestId('adm-wh-amounts');
+    await user.type(within(dlg).getByTestId('adm-wh-note'), 'Customer paid after a discount');
+    await user.click(within(dlg).getByTestId('adm-wh-confirm'));
+    await waitFor(() => expect(resolve).toHaveBeenCalledWith(expect.any(Number), 'approve', 'Customer paid after a discount'));
     await waitFor(() => expect(within(box).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument());
   });
 

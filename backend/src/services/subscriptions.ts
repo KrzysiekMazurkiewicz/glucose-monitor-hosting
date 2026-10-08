@@ -57,6 +57,19 @@ export interface ApplyOpts {
   reason?: string;
   /** Dodatkowe pola do UPDATE (np. current_period_end) zapisywane atomowo z przejściem. */
   set?: Record<string, unknown>;
+  /** Dodatkowe pola audytu przejścia (np. powód wpisany przez admina); `reason` zostaje kodem maszynowym. */
+  meta?: Record<string, unknown>;
+}
+
+/**
+ * Terminy retencji po zawieszeniu liczone od `from`: ostrzeżenie po `dataAfterSuspendDays` (efektywny limit 30–90 z konsoli), a usunięcie danych
+ * najwcześniej `DELETION_WARNING_DAYS` później. Jedno miejsce dla skutku `set_retention` i dla podglądu w oknie zawieszenia w panelu admina.
+ */
+export async function retentionFrom(ctx: Ctx, from: Date) {
+  const dataAfterSuspendDays = (await effectiveAdminLimits(ctx)).dataAfterSuspendDays;
+  const warningDays = ctx.config.deletionWarningDays;
+  const warnAt = addDays(from, dataAfterSuspendDays);
+  return { dataAfterSuspendDays, warningDays, warnAt, deleteAfter: addDays(warnAt, warningDays) };
 }
 
 /**
@@ -92,10 +105,10 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
     // Termin kasowania liczy się TERAZ (wejście w suspended), nie w chwili purge.
     // warn_deletion_at = now + efektywne dataAfterSuspendDays; delete_after = to + DELETION_WARNING_DAYS.
     // Job później tylko porównuje zapisane znaczniki. Zmiana limitu nie rusza istniejących wierszy.
-    const warnAt = addDays(now, (await effectiveAdminLimits(ctx)).dataAfterSuspendDays);
+    const retention = await retentionFrom(ctx, now);
     u.suspended_at = now;
-    u.warn_deletion_at = warnAt;
-    u.delete_after = addDays(warnAt, cfg.deletionWarningDays); // najwcześniejszy możliwy moment usunięcia; widoczny jako dataRetainedUntil
+    u.warn_deletion_at = retention.warnAt;
+    u.delete_after = retention.deleteAfter; // najwcześniejszy możliwy moment usunięcia; widoczny jako dataRetainedUntil
     u.deletion_reason = 'retention';
     u.grace_until = null;
     mail = { template: 'suspended', payload: { dataRetainedUntil: u.delete_after }, key: `suspended:${sub.id}:${sub.version}` };
@@ -145,7 +158,7 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
     action: `subscription.${event}`,
     entityType: 'subscription',
     entityId: sub.id,
-    meta: { from: sub.status, to: res.to, version: next.version, ...(o.reason ? { reason: o.reason } : {}) },
+    meta: { ...(o.meta ?? {}), from: sub.status, to: res.to, version: next.version, ...(o.reason ? { reason: o.reason } : {}) }, // pola przejścia wygrywają z dodatkowymi
   });
 
   if (mail && !res.noop) {

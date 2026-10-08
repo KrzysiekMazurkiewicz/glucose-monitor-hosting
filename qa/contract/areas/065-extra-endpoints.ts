@@ -41,14 +41,14 @@ export async function run() {
     check('403', `${m} ${p.replace(/[0-9a-f-]{36}/, '{id}')} sesją klienta → 403 admin_2fa_required`, isProblem(r, 403, 'admin_2fa_required'), `${r.status} ${r.body?.code}`);
   }
   // admin 404
-  check('404', 'unsuspend nieistniejącej subskrypcji → 404 subscription_not_found', isProblem(await adm('admin unsuspend nieznane', 'POST', '/v1/admin/subscriptions/00000000-0000-4000-8000-000000000000/unsuspend'), 404, 'subscription_not_found'));
-  check('404', 'resume nieistniejącej subskrypcji → 404 subscription_not_found', isProblem(await adm('admin resume nieznane', 'POST', '/v1/admin/subscriptions/00000000-0000-4000-8000-000000000000/resume'), 404, 'subscription_not_found'));
+  check('404', 'unsuspend nieistniejącej subskrypcji → 404 subscription_not_found', isProblem(await adm('admin unsuspend nieznane', 'POST', '/v1/admin/subscriptions/00000000-0000-4000-8000-000000000000/unsuspend', { reason: 'qa: powód testowy' }), 404, 'subscription_not_found'));
+  check('404', 'resume nieistniejącej subskrypcji → 404 subscription_not_found', isProblem(await adm('admin resume nieznane', 'POST', '/v1/admin/subscriptions/00000000-0000-4000-8000-000000000000/resume', { reason: 'qa: powód testowy' }), 404, 'subscription_not_found'));
   // admin resume: B zawieszone z braku płatności → 200 active; potem 409
-  const rs = await adm('admin resume B (suspended payment)', 'POST', `/v1/admin/subscriptions/${B.sub}/resume`);
+  const rs = await adm('admin resume B (suspended payment)', 'POST', `/v1/admin/subscriptions/${B.sub}/resume`, { reason: 'qa: powód testowy' });
   check('admin', 'resume konta zawieszonego z braku płatności → 200 {id, status:"active"}', rs.status === 200 && rs.body?.status === 'active', show(rs.body));
   const bs = await pollSub(B.token, (s) => s.status === 'active');
   check('suspensionReason', 'B po admin resume: status active, suspensionReason null', !!bs && bs.suspensionReason === null, show(bs?.suspensionReason));
-  const rs2 = await adm('admin resume B ponownie', 'POST', `/v1/admin/subscriptions/${B.sub}/resume`);
+  const rs2 = await adm('admin resume B ponownie', 'POST', `/v1/admin/subscriptions/${B.sub}/resume`, { reason: 'qa: powód testowy' });
   check('409', 'resume konta aktywnego → 409 transition_not_allowed', isProblem(rs2, 409, 'transition_not_allowed'), show(rs2.body));
   const rp = await adm('admin retry-provisioning B (active)', 'POST', `/v1/admin/subscriptions/${B.sub}/retry-provisioning`);
   check('409', 'retry-provisioning na koncie aktywnym → 409', rp.status === 409 && rp.ctype.startsWith('application/problem+json'), `${rp.status} ${rp.body?.code}`);

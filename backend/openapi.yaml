@@ -2413,19 +2413,35 @@ paths:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminAttention' } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
+  /v1/admin/webhooks/{id}/review:
+    get:
+      tags: [admin]
+      summary: Dane do okna „Zatwierdź” zdarzenia w manual_review (klient, kwota otrzymana i oczekiwane, powód wstrzymania)
+      description: |
+        Tylko odczyt, z zapisanego (zminimalizowanego) payloadu zdarzenia, tymi samymi polami, które czyta handler webhooków. `received` ma tylko `invoice.paid` (`total_excluding_tax`, w razie braku `amount_paid`) i `payment_intent.succeeded` (`amount_received`, w razie braku `amount`), waluta wielkimi literami; inne zdarzenia (spór, nieudany zwrot) mają `received: null` i `expected: []`. `expected` to kwoty, które serwer uznałby za zgodne: cena z migawki zamówienia i, jeśli inna, kwota otwartej płatności (kod promocyjny), w walucie planu. `customer` to subskrypcja zdarzenia (wiersz wpłaty tego zdarzenia, `gh_subscription_id` w metadata, subskrypcja u dostawcy albo wpłata obciążenia) z e-mailem konta i subdomeną żywej instancji; null, gdy zdarzenia nie da się przypisać. `reason` to `last_error` (np. `amount_or_currency_mismatch`). Zdarzenie, które nie czeka już na decyzję, też wraca (pole `status`), bo okno ma to pokazać zamiast udawać. Każda rola panelu z 2FA.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminWebhookReview' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/webhooks/{id}/resolve:
     post:
       tags: [admin]
       summary: Ręczny review zdarzenia w manual_review (approve = zastosuj mimo niezgodności; reject = odrzuć)
+      description: |
+        `approve` przetwarza zdarzenie ponownie z `force` i **oznacza je jako zatwierdzone (`resolution: approved`) tylko wtedy, gdy przestało czekać** (`processed`, `ignored`, `skipped_stale`). Gdy wynik to dalej `manual_review` (np. spór `dispute_opened`, wpłata za subskrypcję usuniętą z RODO, `billing_mode_conflict`), odpowiedź to 200 z `status: manual_review`, `resolution: null` i `lastError` (powód, dla którego dalej czeka): pola `review_*` zostają puste, a w audycie jest `webhook.review_approve_no_effect` zamiast `webhook.review_approved`. Takie zdarzenie można odrzucić (`reject`). Dwa równoległe zatwierdzenia: drugie dostaje 409 `not_in_review`. `reason` (po przycięciu spacji 3–500 znaków, dla `approve` i `reject`) trafia do audytu.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
         content: { application/json: { schema: { type: object, required: [resolution, reason], additionalProperties: false, properties: { resolution: { enum: [approve, reject] }, reason: { type: string, minLength: 3, maxLength: 500 } } } } }
       responses:
-        '200': { description: Rozstrzygnięto, content: { application/json: { schema: { type: object, properties: { id: { type: integer }, status: { type: string } } } } } }
+        '200': { description: Rozstrzygnięto (albo zatwierdzenie nic nie zmieniło – patrz opis), content: { application/json: { schema: { $ref: '#/components/schemas/AdminWebhookResolution' } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
@@ -2457,8 +2473,13 @@ paths:
       summary: Zawieś ręcznie (kontener zatrzymany, dane zostają; ustawia suspended_by_admin – płatność nie wznowi konta do czasu `unsuspend`)
       description: |
         Zawieszenie przez admina NIE jest bezterminowe: ten sam zegar co brak płatności – `suspendedAt` + `RETENTION_DAYS` (domyślnie 60 dni) → mail ostrzegawczy i `scheduled_deletion` → po `DELETION_WARNING_DAYS` (domyślnie 14 dni) usunięcie danych (nigdy bezpośrednio suspended → deleted). Płatność w tym czasie niczego nie wznawia i nie przesuwa zegara. `unsuspend` zeruje zegar. Terminy widzi klient w `GET /v1/me` (`suspendedAt`, `dataDeletionAt`).
+        **Powód (AUD-174):** ciało `{ reason }` jest wymagane (po przycięciu spacji 3–500 znaków; brak ciała, pusty powód albo obce pole = 422 `validation_error`, `errors[0].field = reason`) i trafia do audytu jako `meta.adminReason` wpisu `subscription.ADMIN_SUSPEND`; klient go nie widzi. Odpowiedź niesie `deleteAfter`: najwcześniejszy termin usunięcia danych zapisany przez serwer, ten sam, który klient dostaje w mailu o zawieszeniu (podgląd przed zawieszeniem: `GET /v1/admin/clients/{subscriptionId}/impact`).
+        **Pobieranie opłat u dostawcy płatności nie jest wstrzymywane:** zawieszenie nie anuluje ani nie wstrzymuje subskrypcji cyklicznej, więc dostawca nadal obciąża kartę klienta. Wpłata odebrana w tym czasie jest zapisywana, nie wznawia konta i trafia do „Do zwrotu” (`paidWhileAdminSuspended`).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/SubId' }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubActionRequest' } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubAction' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -2472,8 +2493,13 @@ paths:
     post:
       tags: [admin]
       summary: Wznów (suspended → active)
+      description: >-
+        Ciało `{ reason }` jest wymagane i trafia do audytu jako `meta.adminReason` (jak przy `suspend`; 422 `validation_error` bez ważnego powodu). Wznowienie nie przedłuża okresu rozliczeniowego: odnowienie ręczne po końcu okresu, bez aktywnego grantu, scheduler zawiesi znowu (podgląd: `resume.periodEnded` w `GET /v1/admin/clients/{subscriptionId}/impact`).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/SubId' }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubActionRequest' } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubAction' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -2487,9 +2513,13 @@ paths:
     post:
       tags: [admin]
       summary: Zdejmij ręczne zawieszenie (suspended_by_admin=false, powrót do active; kontener wznowiony)
-      description: Tylko dla konta zawieszonego przez admina (`POST …/suspend`); inaczej 409 `not_suspended_by_admin`. Zeruje zegar retencji (`suspendedAt`, `dataDeletionAt` → null). Działa także po przejściu w `scheduled_deletion` z retencji (nie cofa żądania RODO). Wymaga sesji admina z 2FA, audytowane.
+      description: >-
+        Tylko dla konta zawieszonego przez admina (`POST …/suspend`); inaczej 409 `not_suspended_by_admin`. Zeruje zegar retencji (`suspendedAt`, `dataDeletionAt` → null). Działa także po przejściu w `scheduled_deletion` z retencji (nie cofa żądania RODO). Wymaga sesji admina z 2FA, audytowane; ciało `{ reason }` jest wymagane i trafia do audytu jako `meta.adminReason` (obok kodu `reason: unsuspend`).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/SubId' }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubActionRequest' } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubAction' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -2946,6 +2976,53 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/clients/{subscriptionId}/delete-person:
+    post:
+      tags: [admin]
+      summary: Usunięcie jednej osoby konta („Usuń tylko tę osobę”, tylko właściciel panelu)
+      description: |
+        Usuwa JEDNĄ osobę (subskrypcję i jej Nightscout) tą samą funkcją, którą klient usuwa swoją (`POST /v1/me/instance/remove`): subskrypcja przechodzi do `scheduled_deletion` (powód `gdpr`, audyt z powodem `instance_remove`) z `delete_after` = teraz + `GDPR_DELETE_DELAY_HOURS` (domyślnie 72 h), kontener zatrzymany od razu, dane kasuje dopiero purge po terminie, klient dostaje mail `instance_removal_scheduled`. Pozostałe osoby konta, login i sesje klienta zostają, a konto nie jest anonimizowane (także gdy to ostatnia osoba). Anulowanie subskrypcji u dostawcy płatności robi zdarzenie maszyny stanów (jak u klienta), nie ta trasa. Aktorem w audycie (`subscription.GDPR_DELETE_REQUESTED`) jest admin. Tylko rola `owner` panelu z 2FA (support i finance: 403 `forbidden`). Potwierdzenie: `confirmEmail` = e-mail konta (bez rozróżniania wielkości liter), inaczej 422 `confirm_mismatch`. Powtórka dla osoby już zgłoszonej do usunięcia to ten sam 202 bez zmian. Konto admina albo już usunięte: 409 `account_not_deletable` (`reason`).
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: subscriptionId, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [confirmEmail], additionalProperties: false, properties: { confirmEmail: { type: string, minLength: 3, maxLength: 320 } } } } }
+      responses:
+        '202':
+          description: Usunięcie przyjęte
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [subscriptionId, accountId, deleteAfter, peopleLeft]
+                properties:
+                  subscriptionId: { type: string, format: uuid }
+                  accountId: { type: string, format: uuid }
+                  deleteAfter: { type: [string, 'null'], format: date-time, description: 'Najwcześniejszy moment, w którym purge usunie dane tej osoby.' }
+                  peopleLeft: { type: integer, minimum: 0, description: 'Osoby konta, które zostają (żywe subskrypcje poza tą i poza zgłoszonymi do usunięcia).' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/clients/{subscriptionId}/impact:
+    get:
+      tags: [admin]
+      summary: Skutki akcji w karcie klienta liczone przez serwer (osoby konta, zawieszenie, wznowienie, usunięcie osoby)
+      description: |
+        Tylko odczyt, dla okien „Usuń konto”, „Zawieś” i „Wznów” (AUD-023, AUD-174): okno pokazuje to, co serwer zaraz zrobi, a nie liczbę z listy zawężonej wyszukiwarką ani datę zgadywaną w przeglądarce. `people` to wszystkie żywe osoby (subskrypcje poza `deleted`) konta tej subskrypcji, od najstarszej, z subdomeną żywej instancji (null bez instancji), planem, jednym stanem w słowach panelu (`status`: jak `display` listy kont) i znacznikiem `current` (osoba tej karty); tyle osób usunie „Usuń konto”. `suspend`: terminy liczone tą samą funkcją co skutek zawieszenia (`deleteAfter` = teraz + `dataAfterSuspendDays` (30–90, efektywny limit z konsoli) + `warningDays` (`DELETION_WARNING_DAYS`)) i `billingContinues` (subskrypcja cykliczna u dostawcy: zawieszenie jej nie wstrzymuje). `resume.periodEnded`: odnowienie ręczne (albo anulowane na koniec okresu) po końcu okresu i bez aktywnego grantu, więc scheduler zawiesi konto znowu. `removePerson`: okno RODO jak u klienta (`windowHours`, `deleteAfter`). Każda rola panelu z 2FA.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: subscriptionId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminClientImpact' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/clients/{subscriptionId}/note:
     put:
       tags: [admin]
@@ -3266,7 +3343,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu dla osoby, której dotyczy żądanie – `?subscriptionId=`, osoba zasobu z `{id}`, a bez wskazania osoba domyślna trasy; trasa konta i lista wszystkich osób – wystarczy jedna osoba z ekranem; tabela trasa → ekran w `src/api/screen-gate.ts`, AUD-027). Plan nie blokuje wyłączania i usuwania alarmów, odbiorców i kanałów, odwołania linku, eksportu CSV, usunięcia danych i konta, płatności ani ustawień konta. Leki i pomiary – 404 `medication_not_found`, `intake_not_found`, `measurement_not_found`; 409 `medication_archived`, `medication_in_use`, `too_many_medications`, `intake_duplicate`, `measurement_duplicate`; 422 `meds_at_out_of_range`, `meds_range_too_long`. 404 `mode_not_found` = nieznany albo cudzy tryb alarmów, 409 `mode_name_taken` (nazwa trybu zajęta), 409 `mode_limit_reached` (limit trybów osoby), 409 `mode_conflict` (równoległe włączenie innego trybu). 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`trial_already_used`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 409 `grant_not_allowed` (grant albo przedłużenie dla zamówienia bez wpłaty, nieudanego zakładania albo usuwania na żądanie klienta – RODO; nic się nie zapisuje), 409 `grant_recurring_not_supported` (grant albo przedłużenie dla subskrypcji cyklicznej u dostawcy – karta; grant nie wstrzymuje pobierania, nic się nie zapisuje); usunięcie konta klienta (`POST /v1/admin/clients/{subscriptionId}/delete-account`) – 422 `confirm_mismatch` (e-mail nie zgadza się z kontem), 409 `account_not_deletable` (konto admina albo już usunięte, pole `reason`); 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found` / `channel_not_found` / `alert_not_found`, 409 `recipient_limit_reached` (20 odbiorców) / `channel_limit_reached` (6 kanałów osoby), 429 `test_throttled` (test częściej niż raz na minutę) / `test_daily_limit` (ponad ALERT_TEST_DAILY_LIMIT testów na dobę na konto; `retryAfterSeconds`), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany), potwierdzenie kanału odbiorcy (AUD-006) – 422 `invalid_code` (błędny kod SMS; `attemptsLeft`), 409 `code_locked` (5 błędnych kodów) / `code_expired` (brak ważnego kodu), 429 `verification_resend_throttled` (prośba częściej niż raz na minutę na kanał, ponad 5 na dobę na adres albo 30 na konto; `retryAfterSeconds`), 503 `sms_unavailable` (prośba SMS na serwerze bez Twilio), 401 `token_used` / `token_expired` / `invalid_token` (link potwierdzający, `POST /v1/alerts/confirm`; `invalid_token` także dla tokenu wypisu), 401 `invalid_token` także dla tokenu akcji z push / e-maila (`POST /v1/alerts/act`), 400 `invalid_signature` także dla webhooków Twilio. Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` (z `pinLength`) / `pin_invalid` (z `triesLeft` i `pinLength`), 429 `pin_locked` (co piąty zły PIN w dobie, 15 min, `retryAfterSeconds`; po trzeciej blokadzie `blocked` = true do odblokowania w panelu). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia). 409 `not_recurring` = zmiana metody płatności (`POST /v1/me/payment-method`) dla subskrypcji płaconej ręcznie. 409 `push_not_configured` = subskrypcja push (`PUT /v1/me/push-subscriptions`) na serwerze bez kluczy VAPID; 409 `push_endpoint_conflict` = ten endpoint jest zapisany na inne konto, a klucze `p256dh` / `auth` się nie zgadzają. Potwierdzenie adresu (AUD-001) – 409 `email_not_verified` (`POST /v1/checkout` i `POST /v1/me/upgrade`, adres konta niepotwierdzony; nic nie jest tworzone), 403 `email_not_verified` (`POST /v1/auth/login` po poprawnym haśle), 429 `verification_resend_throttled` (`POST /v1/auth/verify-email/resend` częściej niż co 60 s albo ponad 5 na godzinę; `retryAfterSeconds`), 422 `verification_code_invalid` (`POST /v1/auth/verify-email/code` – zły, wygasły albo nie z ostatniego maila kod; `triesLeft`), 429 `verification_code_locked` (5 złych kodów na konto – zostaje link). Hasło konta (`PUT /v1/me/password`) – 403 `invalid_current_password`, 403 `reauth_required` (bez obecnego hasła, a sesja nie pochodzi z linku albo kodu z maila sprzed najwyżej 15 min), 409 `email_not_verified`. Kraj konta – 409 `region_not_open` (`POST /v1/signup`, `POST /v1/checkout`, `PUT /v1/me/country`; region kraju jeszcze nie przyjmuje osób, dziś USA i Kanada; pola `country` i `region`; nic nie jest tworzone ani zapisywane), 409 `country_locked` (`PUT /v1/me/country`; konto ma kraj i już osobę; zmienia wsparcie). Język konta – 409 `recipients_follow_account` (`PUT /v1/me/locale`; zmiana języka konta zmieniłaby też język odbiorców alarmów bez własnego; pole `recipientsFollowing`; nic nie jest zapisane, odpowiedź na pytanie to `followers` w ponowionym żądaniu). Region danych osoby – 403 `feature_not_in_region` (każda trasa `/v1/me/aaps*`; region danych osoby nie oferuje funkcji `aaps_build`; pola `feature` i `region`; niczego nie zmienia, a odpowiedź nie dotyczy planu). Sprawy płatnicze w panelu (PR-19) – 409 `not_failed` (`POST /v1/admin/webhooks/{id}/retry`; zdarzenie nie jest w stanie `failed`, także gdy ktoś był pierwszy), 502 `webhook_retry_failed` (to samo żądanie; przetwarzanie znów rzuciło, błąd zostaje na zdarzeniu).
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu dla osoby, której dotyczy żądanie – `?subscriptionId=`, osoba zasobu z `{id}`, a bez wskazania osoba domyślna trasy; trasa konta i lista wszystkich osób – wystarczy jedna osoba z ekranem; tabela trasa → ekran w `src/api/screen-gate.ts`, AUD-027). Plan nie blokuje wyłączania i usuwania alarmów, odbiorców i kanałów, odwołania linku, eksportu CSV, usunięcia danych i konta, płatności ani ustawień konta. Leki i pomiary – 404 `medication_not_found`, `intake_not_found`, `measurement_not_found`; 409 `medication_archived`, `medication_in_use`, `too_many_medications`, `intake_duplicate`, `measurement_duplicate`; 422 `meds_at_out_of_range`, `meds_range_too_long`. 404 `mode_not_found` = nieznany albo cudzy tryb alarmów, 409 `mode_name_taken` (nazwa trybu zajęta), 409 `mode_limit_reached` (limit trybów osoby), 409 `mode_conflict` (równoległe włączenie innego trybu). 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`trial_already_used`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 409 `grant_not_allowed` (grant albo przedłużenie dla zamówienia bez wpłaty, nieudanego zakładania albo usuwania na żądanie klienta – RODO; nic się nie zapisuje), 409 `grant_recurring_not_supported` (grant albo przedłużenie dla subskrypcji cyklicznej u dostawcy – karta; grant nie wstrzymuje pobierania, nic się nie zapisuje); usunięcie konta klienta (`POST /v1/admin/clients/{subscriptionId}/delete-account`) – 422 `confirm_mismatch` (e-mail nie zgadza się z kontem), 409 `account_not_deletable` (konto admina albo już usunięte, pole `reason`; te same kody ma `POST /v1/admin/clients/{subscriptionId}/delete-person`); zawieszenie i wznowienie (`POST /v1/admin/subscriptions/{id}/suspend|resume|unsuspend`) bez ważnego `reason` – 422 `validation_error` (`errors[0].field = reason`); 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found` / `channel_not_found` / `alert_not_found`, 409 `recipient_limit_reached` (20 odbiorców) / `channel_limit_reached` (6 kanałów osoby), 429 `test_throttled` (test częściej niż raz na minutę) / `test_daily_limit` (ponad ALERT_TEST_DAILY_LIMIT testów na dobę na konto; `retryAfterSeconds`), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany), potwierdzenie kanału odbiorcy (AUD-006) – 422 `invalid_code` (błędny kod SMS; `attemptsLeft`), 409 `code_locked` (5 błędnych kodów) / `code_expired` (brak ważnego kodu), 429 `verification_resend_throttled` (prośba częściej niż raz na minutę na kanał, ponad 5 na dobę na adres albo 30 na konto; `retryAfterSeconds`), 503 `sms_unavailable` (prośba SMS na serwerze bez Twilio), 401 `token_used` / `token_expired` / `invalid_token` (link potwierdzający, `POST /v1/alerts/confirm`; `invalid_token` także dla tokenu wypisu), 401 `invalid_token` także dla tokenu akcji z push / e-maila (`POST /v1/alerts/act`), 400 `invalid_signature` także dla webhooków Twilio. Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` (z `pinLength`) / `pin_invalid` (z `triesLeft` i `pinLength`), 429 `pin_locked` (co piąty zły PIN w dobie, 15 min, `retryAfterSeconds`; po trzeciej blokadzie `blocked` = true do odblokowania w panelu). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia). 409 `not_recurring` = zmiana metody płatności (`POST /v1/me/payment-method`) dla subskrypcji płaconej ręcznie. 409 `push_not_configured` = subskrypcja push (`PUT /v1/me/push-subscriptions`) na serwerze bez kluczy VAPID; 409 `push_endpoint_conflict` = ten endpoint jest zapisany na inne konto, a klucze `p256dh` / `auth` się nie zgadzają. Potwierdzenie adresu (AUD-001) – 409 `email_not_verified` (`POST /v1/checkout` i `POST /v1/me/upgrade`, adres konta niepotwierdzony; nic nie jest tworzone), 403 `email_not_verified` (`POST /v1/auth/login` po poprawnym haśle), 429 `verification_resend_throttled` (`POST /v1/auth/verify-email/resend` częściej niż co 60 s albo ponad 5 na godzinę; `retryAfterSeconds`), 422 `verification_code_invalid` (`POST /v1/auth/verify-email/code` – zły, wygasły albo nie z ostatniego maila kod; `triesLeft`), 429 `verification_code_locked` (5 złych kodów na konto – zostaje link). Hasło konta (`PUT /v1/me/password`) – 403 `invalid_current_password`, 403 `reauth_required` (bez obecnego hasła, a sesja nie pochodzi z linku albo kodu z maila sprzed najwyżej 15 min), 409 `email_not_verified`. Kraj konta – 409 `region_not_open` (`POST /v1/signup`, `POST /v1/checkout`, `PUT /v1/me/country`; region kraju jeszcze nie przyjmuje osób, dziś USA i Kanada; pola `country` i `region`; nic nie jest tworzone ani zapisywane), 409 `country_locked` (`PUT /v1/me/country`; konto ma kraj i już osobę; zmienia wsparcie). Język konta – 409 `recipients_follow_account` (`PUT /v1/me/locale`; zmiana języka konta zmieniłaby też język odbiorców alarmów bez własnego; pole `recipientsFollowing`; nic nie jest zapisane, odpowiedź na pytanie to `followers` w ponowionym żądaniu). Region danych osoby – 403 `feature_not_in_region` (każda trasa `/v1/me/aaps*`; region danych osoby nie oferuje funkcji `aaps_build`; pola `feature` i `region`; niczego nie zmienia, a odpowiedź nie dotyczy planu). Sprawy płatnicze w panelu (PR-19) – 409 `not_failed` (`POST /v1/admin/webhooks/{id}/retry`; zdarzenie nie jest w stanie `failed`, także gdy ktoś był pierwszy), 502 `webhook_retry_failed` (to samo żądanie; przetwarzanie znów rzuciło, błąd zostaje na zdarzeniu).
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -5040,7 +5117,85 @@ components:
         alreadyMarked: { type: boolean }
     AdminSubAction:
       type: object
-      properties: { id: { type: string, format: uuid }, status: { enum: [pending, active, past_due, suspended, deleted] } }
+      properties:
+        id: { type: string, format: uuid }
+        status: { enum: [pending, active, past_due, suspended, deleted] }
+        deleteAfter: { type: [string, 'null'], format: date-time, description: 'Tylko odpowiedź na `suspend`: najwcześniejszy termin usunięcia danych zapisany przez serwer (ten z maila dla klienta).' }
+    AdminSubActionRequest:
+      type: object
+      required: [reason]
+      additionalProperties: false
+      properties:
+        reason: { type: string, minLength: 3, maxLength: 500, description: 'Powód wpisany przez admina (po przycięciu spacji). Trafia do audytu (`meta.adminReason`), nie do klienta; bez danych zdrowotnych.' }
+    AdminWebhookResolution:
+      type: object
+      required: [id, status, resolution, lastError]
+      properties:
+        id: { type: integer }
+        status: { type: string, description: 'Zapisany status zdarzenia po rozstrzygnięciu: `processed`, `ignored`, `skipped_stale` (zatwierdzone), `rejected`, albo `manual_review` (zatwierdzenie nic nie zmieniło, zdarzenie dalej czeka).' }
+        resolution: { type: [string, 'null'], enum: [approved, rejected, null], description: 'null = zdarzenie nie zostało rozstrzygnięte (zatwierdzenie bez skutku).' }
+        lastError: { type: [string, 'null'], description: 'Kod powodu zapisany przy zdarzeniu (dla `manual_review`: dlaczego dalej czeka).' }
+    AdminWebhookReview:
+      type: object
+      required: [id, type, status, receivedAt, reason, customer, received, expected]
+      properties:
+        id: { type: integer }
+        type: { type: string }
+        status: { type: string }
+        receivedAt: { type: string, format: date-time }
+        reason: { type: [string, 'null'], description: 'Kod powodu wstrzymania (`last_error`), np. amount_or_currency_mismatch.' }
+        customer:
+          type: [object, 'null']
+          required: [subscriptionId, email, subdomain]
+          properties:
+            subscriptionId: { type: string, format: uuid }
+            email: { type: string }
+            subdomain: { type: [string, 'null'] }
+        received:
+          type: [object, 'null']
+          required: [amountMinor, currency]
+          properties: { amountMinor: { type: integer }, currency: { type: string } }
+        expected:
+          type: array
+          description: 'Kwoty, które serwer uznaje za zgodne (cena z migawki zamówienia i, jeśli inna, kwota otwartej płatności).'
+          items: { type: object, required: [amountMinor, currency], properties: { amountMinor: { type: integer }, currency: { type: string } } }
+    AdminClientImpact:
+      type: object
+      required: [subscriptionId, people, suspend, resume, removePerson]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        people:
+          type: array
+          items:
+            type: object
+            required: [subscriptionId, subdomain, planId, tier, status, current]
+            properties:
+              subscriptionId: { type: string, format: uuid }
+              subdomain: { type: [string, 'null'] }
+              planId: { type: string }
+              tier: { enum: [trial, standard, plus] }
+              status: { enum: [active, trial, granted, unpaid, payment_failed, suspended, failed, pending], description: 'Jeden stan osoby w słowach panelu (jak `display` listy kont).' }
+              current: { type: boolean }
+        suspend:
+          type: object
+          required: [dataAfterSuspendDays, warningDays, deleteAfter, billingContinues]
+          properties:
+            dataAfterSuspendDays: { type: integer }
+            warningDays: { type: integer }
+            deleteAfter: { type: string, format: date-time }
+            billingContinues: { type: boolean }
+        resume:
+          type: object
+          required: [periodEnded, currentPeriodEnd]
+          properties:
+            periodEnded: { type: boolean }
+            currentPeriodEnd: { type: [string, 'null'], format: date-time }
+        removePerson:
+          type: object
+          required: [windowHours, deleteAfter]
+          properties:
+            windowHours: { type: integer }
+            deleteAfter: { type: string, format: date-time }
     AdminServers:
       type: object
       required: [nodes, registry, cpu24h, storage]

@@ -416,7 +416,7 @@ describe('grant z panelu przywraca usługę i chroni przed zawieszeniem i usuni�
   it('konto zawieszone przez admina + grant → active (ADMIN_RESUME zdejmuje ręczne zawieszenie), kontener wznowiony', async () => {
     const o = await trial();
     const admin = await adminId();
-    await adminSuspend(h.ctx, admin, o.subscriptionId);
+    await adminSuspend(h.ctx, admin, o.subscriptionId, 'test: zawieszenie przed grantem'); // od PR-21 powód jest wymagany i trafia do audytu
     await h.queue.drain();
     expect(await subRow(h, o.subscriptionId)).toMatchObject({ status: 'suspended', suspended_by_admin: true });
     expect(running(o.subdomain)).toBe(false);

@@ -166,8 +166,12 @@ describe('payments – the queues of events (AUD-020, AUD-061)', () => {
     expect(within(box).getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
     expect(within(within(box).getByTestId('admin-webhooks-latest')).queryAllByRole('button')).toHaveLength(0);
     expect(within(box).getByTestId('admin-webhooks-latest')).toHaveTextContent('Latest events');
+    // since PR-21 (AUD-179) Approve opens a dialog with the amounts and the admin's own reason; the queue empties once the approval took effect
     await user.click(within(review).getByRole('button', { name: 'Approve' }));
-    await waitFor(() => expect(resolve).toHaveBeenCalledWith(39, 'approve', expect.any(String)));
+    const dlg = await screen.findByTestId('adm-wh-dialog');
+    await user.type(within(dlg).getByTestId('adm-wh-note'), 'Checked at the provider');
+    await user.click(within(dlg).getByTestId('adm-wh-confirm'));
+    await waitFor(() => expect(resolve).toHaveBeenCalledWith(39, 'approve', 'Checked at the provider'));
     await waitFor(() => expect(within(box).queryByTestId('admin-webhooks-review')).not.toBeInTheDocument());
   });
 

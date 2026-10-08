@@ -233,7 +233,7 @@ describe('cookie session + CSRF (double submit)', () => {
     expect((await ab.call('GET', '/v1/admin/accounts')).status).toBe(200);
     const id = randomUUID();
     expect((await ab.call('POST', `/v1/admin/subscriptions/${id}/suspend`)).json.code).toBe('csrf_invalid');
-    expect((await ab.call('POST', `/v1/admin/subscriptions/${id}/suspend`, { csrf: csrfToken })).status).toBe(404);
+    expect((await ab.call('POST', `/v1/admin/subscriptions/${id}/suspend`, { csrf: csrfToken, body: { reason: 'Powód testowy' } })).status).toBe(404);
   });
   it('public endpoints without a session (login, signup, webhooks, waitlist) need no CSRF; Stripe webhook is verified by signature only', async () => {
     h = await createHarness();

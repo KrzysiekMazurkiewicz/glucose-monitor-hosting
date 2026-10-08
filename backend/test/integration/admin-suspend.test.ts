@@ -35,7 +35,7 @@ async function activeOrder(): Promise<OrderResult> {
 async function adminSuspended(): Promise<{ o: OrderResult; admin: Awaited<ReturnType<typeof makeAdmin>> }> {
   const o = await activeOrder();
   const admin = await makeAdmin();
-  const r = await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin.token });
+  const r = await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin.token, body: { reason: 'Powód testowy' } });
   expect(r.status).toBe(200);
   await h.queue.drain();
   expect(h.runtime.containers.get(`ns-${o.subdomain}`)!.running).toBe(false);
@@ -114,7 +114,7 @@ describe('ADMIN_SUSPEND sets the flag; payments cannot lift it', () => {
     await deliver(stripeEvent('payment_intent.succeeded', StripeFixtures.paymentIntentSucceeded({ piId: 'pi_first', subscriptionId: o.subscriptionId, amount: 1499, currency: 'pln' }), { created: h.clock.now() }));
     expect((await subRow(h, o.subscriptionId)).status).toBe('active');
     const admin = await makeAdmin();
-    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin.token });
+    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin.token, body: { reason: 'Powód testowy' } });
     await h.queue.drain();
     const before = await subRow(h, o.subscriptionId);
     h.clock.advanceDays(2);
@@ -157,7 +157,7 @@ describe('ADMIN_SUSPEND sets the flag; payments cannot lift it', () => {
 describe('unsuspend (admin, 2FA, audited)', () => {
   it('unsuspend => active, suspended_by_admin=false, dunning cleared, container running again, audit entry, then payments work normally', async () => {
     const { o, admin } = await adminSuspended();
-    const r = await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: admin.token });
+    const r = await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: admin.token, body: { reason: 'Powód testowy' } });
     expect(r.status).toBe(200);
     expect(r.json).toEqual({ id: o.subscriptionId, status: 'active' });
     await h.queue.drain();
@@ -174,11 +174,11 @@ describe('unsuspend (admin, 2FA, audited)', () => {
   it('unsuspend on a subscription that is not suspended by admin => 409 problem+json, nothing changes', async () => {
     const o = await activeOrder();
     const admin = await makeAdmin();
-    const r = await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: admin.token });
+    const r = await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: admin.token, body: { reason: 'Powód testowy' } });
     expect(r.status).toBe(409);
     expect(r.json.code).toBe('not_suspended_by_admin');
     expect((await subRow(h, o.subscriptionId)).status).toBe('active');
-    expect((await h.api('POST', `/v1/admin/subscriptions/${randomUUID()}/unsuspend`, { token: admin.token })).status).toBe(404);
+    expect((await h.api('POST', `/v1/admin/subscriptions/${randomUUID()}/unsuspend`, { token: admin.token, body: { reason: 'Powód testowy' } })).status).toBe(404);
   });
   it('requires an admin session WITH 2FA: anonymous 401, customer 403, password-only admin token 403', async () => {
     const { o, admin } = await adminSuspended();
@@ -194,7 +194,7 @@ describe('unsuspend (admin, 2FA, audited)', () => {
   });
   it('legacy POST …/resume also lifts an admin suspension (same ADMIN_RESUME event) and clears the flag', async () => {
     const { o, admin } = await adminSuspended();
-    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/resume`, { token: admin.token })).json.status).toBe('active');
+    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/resume`, { token: admin.token, body: { reason: 'Powód testowy' } })).json.status).toBe('active');
     expect((await subRow(h, o.subscriptionId)).suspended_by_admin).toBe(false);
   });
 });
@@ -266,7 +266,7 @@ describe('scheduler vs admin suspension (retention logic preserved)', () => {
     expect((await subRow(h, o.subscriptionId)).status).toBe('scheduled_deletion');
     expect(h.runtime.containers.get(`ns-${o.subdomain}`)!.running).toBe(false);
     const admin = await makeAdmin(); // JWT z poprzedniego logowania wygasł po przesunięciu zegara
-    const un = await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: admin.token });
+    const un = await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: admin.token, body: { reason: 'Powód testowy' } });
     expect(un.json.status).toBe('active');
     await h.queue.drain();
     expect(h.runtime.containers.get(`ns-${o.subdomain}`)!.running).toBe(true);
@@ -284,14 +284,14 @@ describe('customer API: suspensionReason, renew/checkout refused for admin suspe
     expect(active.status).toBe('active');
     expect(active.suspensionReason).toBeNull();
     const admin = await makeAdmin();
-    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin.token });
+    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin.token, body: { reason: 'Powód testowy' } });
     const v = await get();
     expect(v.status).toBe('suspended');
     expect(v.suspensionReason).toBe('admin');
     expect(Object.keys(v).sort()).toEqual([...Object.keys(active)].sort()); // to samo pole istnieje w każdym stanie
     // /v1/me niesie ten sam widok
     expect((await h.api('GET', '/v1/me', { token: await tok() })).json.subscription.suspensionReason).toBe('admin');
-    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: admin.token });
+    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: admin.token, body: { reason: 'Powód testowy' } });
     expect((await get()).suspensionReason).toBeNull();
     // zawieszenie z braku płatności
     await h.postWebhook(stripeEvent('invoice.payment_failed', StripeFixtures.invoiceFailed({ invoiceId: 'in_f_sr', subscriptionId: o.subscriptionId, providerSubId: PROVIDER_SUB(o), amount: 349, currency: 'eur' }), { created: h.clock.now() }));
@@ -312,7 +312,7 @@ describe('customer API: suspensionReason, renew/checkout refused for admin suspe
     const o = await placeOrder(h, { method: 'blik', planId: 'standard-month-pln' });
     await deliver(stripeEvent('payment_intent.succeeded', StripeFixtures.paymentIntentSucceeded({ piId: 'pi_a', subscriptionId: o.subscriptionId, amount: 1499, currency: 'pln' }), { created: h.clock.now() }));
     const admin = await makeAdmin();
-    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin.token });
+    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin.token, body: { reason: 'Powód testowy' } });
     const r = await h.api('POST', '/v1/me/renew', { token: await h.tokenFor(o.accountId), headers: { 'idempotency-key': 'renew-admin-0001' }, body: { method: 'blik' } });
     expect(r.status).toBe(409);
     expect(r.headers['content-type']).toContain(PROBLEM);
@@ -430,7 +430,7 @@ describe('payment.received_on_admin_suspended (audit do ręcznego zwrotu) + paid
     const o = await placeOrder(h, { method: 'blik', planId: 'standard-month-pln' });
     await deliver(stripeEvent('payment_intent.succeeded', StripeFixtures.paymentIntentSucceeded({ piId: 'pi_ras_first', subscriptionId: o.subscriptionId, amount: 1499, currency: 'pln' }), { created: h.clock.now() }));
     const admin = await makeAdmin();
-    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin.token });
+    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin.token, body: { reason: 'Powód testowy' } });
     await h.queue.drain();
     expect(await audits(o.subscriptionId)).toHaveLength(0); // wpłata sprzed zawieszenia nie jest śladem
     h.clock.advanceDays(2);
@@ -485,7 +485,7 @@ describe('payment.received_on_admin_suspended (audit do ręcznego zwrotu) + paid
     const before = await subRow(h, o.subscriptionId);
     const end = new Date(before.current_period_end.getTime() + 31 * DAY_MS);
     await deliver(paid(o, 'in_ras_hist', new Date(h.clock.now().getTime() + 1000), end, 'evt_ras_hist'));
-    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: admin.token })).status).toBe(200);
+    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: admin.token, body: { reason: 'Powód testowy' } })).status).toBe(200);
     expect(await audits(o.subscriptionId)).toHaveLength(1);
     expect(await flag(admin, o.accountId)).toBe(true);
   });
@@ -614,7 +614,7 @@ describe('mark-refunded: paidWhileAdminSuspended shows only UNREFUNDED payments'
 
   it('after unsuspend: account active, received_on_admin_suspended audit stays; flag still true until marked, false after', async () => {
     const { o, admin, pid } = await heldPayment('in_mr_unsusp');
-    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: admin.token })).status).toBe(200);
+    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: admin.token, body: { reason: 'Powód testowy' } })).status).toBe(200);
     await h.queue.drain();
     expect((await subRow(h, o.subscriptionId)).status).toBe('active');
     expect(await audits(o.subscriptionId)).toHaveLength(1);

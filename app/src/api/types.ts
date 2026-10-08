@@ -1900,6 +1900,62 @@ export interface AdminSettingsDto {
 /** POST /v1/admin/clients/{subscriptionId}/delete-account – 202. `erased` = an account without people, anonymised at once */
 export interface AdminAccountDeletionDto { accountId: string; result: 'scheduled' | 'erased'; deleteAfter: string | null; people: number }
 
+/** POST /v1/admin/clients/{subscriptionId}/delete-person – 202: one person of the account goes (the customer's own removal path), the rest of the account stays */
+export interface AdminPersonDeletionDto { subscriptionId: string; accountId: string; deleteAfter: Iso | null; peopleLeft: number }
+
+/** POST /v1/admin/subscriptions/{id}/suspend – `deleteAfter` is the earliest day the data can be deleted, as the server stored it (the date in the customer's e-mail) */
+export interface AdminSuspendResultDto { id: string; status: string; deleteAfter: Iso | null }
+
+/** the one status of a person in the words of the panel (the backend's `display` of the list of accounts) */
+export type AdminPersonStatus = 'active' | 'trial' | 'granted' | 'unpaid' | 'payment_failed' | 'suspended' | 'failed' | 'pending';
+
+/**
+ * GET /v1/admin/clients/{subscriptionId}/impact – what the actions of the client drawer will do, counted by the server when the dialog opens (AUD-023, AUD-174):
+ * every person of the account (not the rows a search left on the list), the date the data can be deleted after a suspension, the removal window of one person.
+ */
+export interface AdminClientImpactDto {
+  subscriptionId: string;
+  /** every live person (subscription) of the account, oldest first; `current` = the person of this drawer */
+  people: { subscriptionId: string; subdomain: string | null; planId: string; tier: PlanTier; status: AdminPersonStatus; current: boolean }[];
+  suspend: {
+    dataAfterSuspendDays: number;
+    warningDays: number;
+    /** earliest day the data can be deleted if the person is suspended now */
+    deleteAfter: Iso;
+    /** a subscription at the payment provider keeps charging while the person is suspended (the suspension does not pause it) */
+    billingContinues: boolean;
+  };
+  resume: {
+    /** a hand-renewed (or cancelled) period that has ended and has no grant: resuming does not extend it and the scheduler suspends the person again */
+    periodEnded: boolean;
+    currentPeriodEnd: Iso | null;
+  };
+  removePerson: { windowHours: number; deleteAfter: Iso };
+}
+
+/** POST /v1/admin/webhooks/{id}/resolve – the stored event after the decision. `status: 'manual_review'` with `resolution: null` = an approval that changed nothing: the event still waits */
+export interface AdminWebhookResolutionDto {
+  id: number;
+  status: string;
+  resolution: 'approved' | 'rejected' | null;
+  lastError: string | null;
+}
+
+/** GET /v1/admin/webhooks/{id}/review – what the "Approve" dialog shows, read from the stored event the way the handler reads it */
+export interface AdminWebhookReviewDto {
+  id: number;
+  type: string;
+  status: string;
+  receivedAt: Iso;
+  /** the code of the reason the event waits (`last_error`), e.g. amount_or_currency_mismatch */
+  reason: string | null;
+  customer: { subscriptionId: string; email: string; subdomain: string | null } | null;
+  /** the amount the payment event carries; null for events that are not a payment (a dispute, a failed refund) */
+  received: { amountMinor: number; currency: string } | null;
+  /** the amounts the server would accept (the price of the order and, when different, the open amount of a promo code) */
+  expected: { amountMinor: number; currency: string }[];
+}
+
 export interface AdminClientDto {
   subscriptionId: string;
   createdAt: Iso;

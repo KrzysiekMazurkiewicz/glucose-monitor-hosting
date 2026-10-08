@@ -6,7 +6,7 @@ import type { CallOptions, GlucoApi } from './ports';
 import type {
   AdminActivityDto,
   AdminBuildsDto,
-  AdminAccountDeletionDto, AdminClientDto,
+  AdminAccountDeletionDto, AdminClientDto, AdminClientImpactDto, AdminPersonDeletionDto, AdminSuspendResultDto, AdminWebhookResolutionDto, AdminWebhookReviewDto,
   AdminGrantDto,
   AdminGrantRequest,
   AdminInstanceDto,
@@ -650,9 +650,8 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       const r = await get<{ items: AdminWebhookDto[]; total?: number }>(`/admin/webhooks?status=${enc(q.status)}&limit=${q.limit ?? 50}&offset=${q.offset ?? 0}`, o);
       return { items: r.items, total: r.total ?? r.items.length } satisfies AdminWebhookPageDto;
     },
-    resolveAdminWebhook: async (id, resolution, reason) => {
-      await post(`/admin/webhooks/${id}/resolve`, { resolution, reason });
-    },
+    resolveAdminWebhook: (id, resolution, reason) => post<AdminWebhookResolutionDto>(`/admin/webhooks/${id}/resolve`, { resolution, reason }),
+    getAdminWebhookReview: (id, o) => get<AdminWebhookReviewDto>(`/admin/webhooks/${id}/review`, o),
     retryAdminWebhook: (id) => post<AdminWebhookRetryDto>(`/admin/webhooks/${id}/retry`, undefined),
     retryAdminProvisioning: async (sid) => {
       await post(`/admin/subscriptions/${enc(sid)}/retry-provisioning`, undefined);
@@ -702,12 +701,12 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       return rows;
     },
     markPaymentRefunded: (paymentId) => post<MarkRefundedResultDto>(`/admin/payments/${enc(paymentId)}/mark-refunded`, undefined),
-    suspendCustomer: async (sid) => {
-      await post(`/admin/subscriptions/${enc(sid)}/suspend`, undefined);
-    },
+    suspendCustomer: (sid, reason) => post<AdminSuspendResultDto>(`/admin/subscriptions/${enc(sid)}/suspend`, { reason }),
     deleteCustomerAccount: (sid, confirmEmail) => post<AdminAccountDeletionDto>(`/admin/clients/${enc(sid)}/delete-account`, { confirmEmail }),
-    resumeCustomer: async (sid, byAdmin) => {
-      await post(`/admin/subscriptions/${enc(sid)}/${byAdmin ? 'unsuspend' : 'resume'}`, undefined);
+    deleteCustomerPerson: (sid, confirmEmail) => post<AdminPersonDeletionDto>(`/admin/clients/${enc(sid)}/delete-person`, { confirmEmail }),
+    getAdminClientImpact: (sid, o) => get<AdminClientImpactDto>(`/admin/clients/${enc(sid)}/impact`, o),
+    resumeCustomer: async (sid, byAdmin, reason) => {
+      await post(`/admin/subscriptions/${enc(sid)}/${byAdmin ? 'unsuspend' : 'resume'}`, { reason });
     },
   };
 }

@@ -7,9 +7,11 @@ import { attentionCounts } from '../../services/admin-attention.js';
 import { adminRegions } from '../../services/admin-regions.js';
 import { adminActivity, adminBuildDetail, adminBuilds, adminCreateGrant, adminExtendGrant, adminGetClient, adminListGrants, adminListPayments, adminLogs, adminRevenue, adminRevokeGrant, adminServers, adminSetNote, adminSettings, adminUpdateSeats } from '../../services/admin-console.js';
 import { adminSetCountry } from '../../services/account-country.js';
-import { adminDeleteAccount } from '../../services/admin-account-deletion.js';
+import { adminDeleteAccount, adminDeletePerson } from '../../services/admin-account-deletion.js';
+import { adminClientImpact } from '../../services/admin-impact.js';
+import { adminWebhookReview } from '../../services/admin-webhook-review.js';
 import { previewAdminLimits, updateAdminLimits } from '../../services/admin-limits.js';
-import { adminAccountsQuery, adminDeleteAccountBody, adminGrantBody, adminGrantExtendBody, adminLogsQuery, adminNoteBody, adminSeatsBody, countryBody, pageQuery, resolveBody, webhookListQuery } from '../schemas.js';
+import { adminAccountsQuery, adminDeleteAccountBody, adminGrantBody, adminGrantExtendBody, adminLogsQuery, adminNoteBody, adminSeatsBody, adminSubActionBody, countryBody, pageQuery, resolveBody, webhookListQuery } from '../schemas.js';
 import { principalOf } from '../app.js';
 import { z } from 'zod';
 
@@ -25,6 +27,8 @@ export async function registerAdminRoutes(app: FastifyInstance, ctx: Ctx) {
   });
   // sprawy płatnicze czekające na człowieka, policzone po stronie serwera z jednej listy źródeł (panel „Wymaga uwagi” i dzienny mail)
   app.get('/v1/admin/attention', async () => attentionCounts(ctx.db));
+  // dane do okna „Zatwierdź”: klient, kwota otrzymana i oczekiwane, powód wstrzymania (tylko odczyt)
+  app.get('/v1/admin/webhooks/:id/review', async (req) => adminWebhookReview(ctx, numId.parse(req.params).id));
   app.post('/v1/admin/webhooks/:id/resolve', async (req) => {
     const { id } = numId.parse(req.params);
     const b = resolveBody.parse(req.body);
@@ -32,9 +36,10 @@ export async function registerAdminRoutes(app: FastifyInstance, ctx: Ctx) {
   });
   // ponowienie zdarzenia `failed` (kolejka wyczerpała próby): tylko właściciel panelu, bez `force`, jedno przetworzenie na zdarzenie
   app.post('/v1/admin/webhooks/:id/retry', async (req) => adminRetryWebhook(ctx, principalOf(req).accountId, numId.parse(req.params).id));
-  app.post('/v1/admin/subscriptions/:id/suspend', async (req) => adminSuspend(ctx, principalOf(req).accountId, idParam.parse(req.params).id));
-  app.post('/v1/admin/subscriptions/:id/resume', async (req) => adminResume(ctx, principalOf(req).accountId, idParam.parse(req.params).id));
-  app.post('/v1/admin/subscriptions/:id/unsuspend', async (req) => adminUnsuspend(ctx, principalOf(req).accountId, idParam.parse(req.params).id));
+  // zawieszenie i wznowienie wymagają powodu (ciało `{ reason }`), który trafia do audytu
+  app.post('/v1/admin/subscriptions/:id/suspend', async (req) => adminSuspend(ctx, principalOf(req).accountId, idParam.parse(req.params).id, adminSubActionBody.parse(req.body).reason));
+  app.post('/v1/admin/subscriptions/:id/resume', async (req) => adminResume(ctx, principalOf(req).accountId, idParam.parse(req.params).id, adminSubActionBody.parse(req.body).reason));
+  app.post('/v1/admin/subscriptions/:id/unsuspend', async (req) => adminUnsuspend(ctx, principalOf(req).accountId, idParam.parse(req.params).id, adminSubActionBody.parse(req.body).reason));
   app.post('/v1/admin/payments/:id/mark-refunded', async (req) => adminMarkPaymentRefunded(ctx, principalOf(req).accountId, idParam.parse(req.params).id));
   app.post('/v1/admin/subscriptions/:id/retry-provisioning', async (req) => adminRetryProvisioning(ctx, principalOf(req).accountId, idParam.parse(req.params).id));
 
@@ -84,6 +89,13 @@ export async function registerAdminRoutes(app: FastifyInstance, ctx: Ctx) {
     const { subscriptionId } = z.object({ subscriptionId: z.string().uuid() }).parse(req.params);
     return reply.status(202).send(await adminDeleteAccount(ctx, principalOf(req).accountId, subscriptionId, adminDeleteAccountBody.parse(req.body).confirmEmail));
   });
+  // „Usuń tylko tę osobę”: jedna osoba konta, ta sama ścieżka co usunięcie przez klienta (okno RODO, mail do klienta); tylko właściciel panelu, potwierdzenie e-mailem konta
+  app.post('/v1/admin/clients/:subscriptionId/delete-person', async (req, reply) => {
+    const { subscriptionId } = z.object({ subscriptionId: z.string().uuid() }).parse(req.params);
+    return reply.status(202).send(await adminDeletePerson(ctx, principalOf(req).accountId, subscriptionId, adminDeleteAccountBody.parse(req.body).confirmEmail));
+  });
+  // skutki akcji w karcie klienta liczone przez serwer: osoby całego konta, termin usunięcia po zawieszeniu, okno usunięcia osoby (tylko odczyt)
+  app.get('/v1/admin/clients/:subscriptionId/impact', async (req) => adminClientImpact(ctx, z.object({ subscriptionId: z.string().uuid() }).parse(req.params).subscriptionId));
   app.put('/v1/admin/clients/:subscriptionId/note', async (req, reply) => {
     const { subscriptionId } = z.object({ subscriptionId: z.string().uuid() }).parse(req.params);
     await adminSetNote(ctx, principalOf(req).accountId, subscriptionId, adminNoteBody.parse(req.body).note);

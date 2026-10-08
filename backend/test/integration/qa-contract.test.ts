@@ -120,7 +120,7 @@ describe('QA R2: statuses 403/422 declared in openapi match real behaviour', () 
     expect(rw.json.code).toBe('validation_error');
     for (const [m, p] of ops((p) => p.startsWith('/v1/admin/') && (p.includes('{id}') || m_get(p)))) expect(Object.keys(spec.paths[p][m].responses), `${m} ${p}`).toContain('422');
     // poprawny uuid, którego nie ma => nadal 404 (nie 422)
-    expect((await h.api('POST', `/v1/admin/subscriptions/${randomUUID()}/suspend`, { token: a.token })).status).toBe(404);
+    expect((await h.api('POST', `/v1/admin/subscriptions/${randomUUID()}/suspend`, { token: a.token, body: { reason: 'Powód testowy' } })).status).toBe(404);
     expect((await h.api('POST', `/v1/admin/payments/${randomUUID()}/mark-refunded`, { token: a.token })).status).toBe(404);
   });
   it('every declared non-2xx response is problem+json ($ref Problem) – new codes included', () => {

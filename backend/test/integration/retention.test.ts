@@ -29,7 +29,7 @@ async function activeOrder(): Promise<OrderResult> {
 }
 const suspend = async (o: OrderResult) => {
   const a = await makeAdmin();
-  expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: a.token })).status).toBe(200);
+  expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: a.token, body: { reason: 'Powód testowy' } })).status).toBe(200);
   await h.queue.drain();
 };
 const me = async (o: OrderResult) => (await h.api('GET', '/v1/me', { token: await h.tokenFor(o.accountId) })).json;
@@ -46,7 +46,7 @@ describe('retencja: zawieszenie przez admina ma ten sam zegar co brak płatnośc
     expect(m.dataDeletionAt).toBe(new Date(t0.getTime() + 74 * DAY_MS).toISOString());
     expect(m.dataDeletionAt).toBe(m.subscription.dataRetainedUntil);
     const a = await makeAdmin();
-    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: a.token })).status).toBe(200);
+    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: a.token, body: { reason: 'Powód testowy' } })).status).toBe(200);
     expect(await me(o)).toMatchObject({ status: 'active', suspendedAt: null, dataDeletionAt: null });
     expect(spec.components.schemas.Me.required).toEqual(expect.arrayContaining(['suspendedAt', 'dataDeletionAt']));
     expect(spec.components.schemas.Me.properties.suspendedAt.nullable ?? spec.components.schemas.Me.properties.suspendedAt.type).toBeTruthy();
@@ -71,7 +71,7 @@ describe('retencja: zawieszenie przez admina ma ten sam zegar co brak płatnośc
     await suspend(o);
     h.clock.advanceDays(30);
     const a = await makeAdmin();
-    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: a.token });
+    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/unsuspend`, { token: a.token, body: { reason: 'Powód testowy' } });
     await h.queue.drain();
     const s = await subRow(h, o.subscriptionId);
     expect(s).toMatchObject({ status: 'active', suspended_by_admin: false, suspended_at: null, warn_deletion_at: null, delete_after: null });

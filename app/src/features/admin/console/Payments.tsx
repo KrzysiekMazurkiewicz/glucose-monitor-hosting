@@ -15,6 +15,8 @@ import { ConfirmDialog } from '@/features/dashboard/dialogs';
 import { fill } from '@/features/account/live/text';
 import { QUEUE_PAGE } from './attention';
 import { btnGhost, card, Kpi, money, mono, PageTitle, Pill, Section, useConsole } from './shared';
+import { useFocusReturn } from './dialogParts';
+import { WebhookApproveDialog } from './WebhookApproveDialog';
 
 /* Płatności – revenue KPIs, MRR 6 months, refunds to do (mark refunded), recent payments and the billing webhooks */
 
@@ -224,6 +226,9 @@ function Webhooks() {
   // because a retried event can come back in the other one (manual_review when the amount still does not match)
   const [handled, setHandled] = useState<Record<AdminWebhookQueueStatus, ReadonlySet<number>>>(() => ({ manual_review: new Set(), failed: new Set() }));
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
+  // "Approve" opens a dialog with the customer, the amounts and a reason (AUD-179); "Reject" stays one click
+  const [approving, setApproving] = useState<AdminWebhookDto | null>(null);
+  const focus = useFocusReturn();
   const dt = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
   async function run(w: AdminWebhookDto, from: AdminWebhookQueueStatus, action: () => Promise<void>) {
@@ -244,7 +249,8 @@ function Webhooks() {
       latest.reload();
     }
   }
-  const resolve = (w: AdminWebhookDto, resolution: 'approve' | 'reject') => run(w, 'manual_review', async () => {
+  // "Approve" goes through its dialog (WebhookApproveDialog, AUD-179); "Reject" stays one click
+  const resolve = (w: AdminWebhookDto, resolution: 'reject') => run(w, 'manual_review', async () => {
     await api.resolveAdminWebhook(w.id, resolution, T.whReason);
     toast(T.whResolved);
   });
@@ -271,7 +277,7 @@ function Webhooks() {
         a={attention.review} status="manual_review" hidden={handled.manual_review} testId="admin-webhooks-review" heading={T.whReviewH} hint={T.whReviewP}
         row={(w) => row(w, (
           <span className="flex gap-1.5">
-            <button type="button" disabled={busy === w.id} onClick={() => void resolve(w, 'approve')} className={btnGhost}>{T.approve}</button>
+            <button type="button" disabled={busy === w.id} onClick={(ev) => { focus.remember(ev.currentTarget); setApproving(w); }} className={btnGhost}>{T.approve}</button>
             <button type="button" disabled={busy === w.id} onClick={() => void resolve(w, 'reject')} className={cn(btnGhost, 'text-[#B42A2A] dark:text-[#FF8A7A]')}>{T.reject}</button>
           </span>
         ))}
@@ -291,6 +297,19 @@ function Webhooks() {
           )}
         </Section>
       </div>
+      {approving ? (
+        <WebhookApproveDialog
+          key={approving.id}
+          event={approving}
+          onClose={() => { setApproving(null); focus.restore(); }}
+          // an approval that took effect leaves the queue at once (the stale row cannot be approved twice); one that left the event in review keeps it there
+          onChanged={(r) => {
+            if (r?.resolution) setHandled((h) => ({ ...h, manual_review: new Set(h.manual_review).add(r.id) }));
+            attention.reload();
+            latest.reload();
+          }}
+        />
+      ) : null}
     </section>
   );
 }

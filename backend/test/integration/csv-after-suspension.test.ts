@@ -73,7 +73,7 @@ describe('AUD-184: pliki CSV z panelu po zawieszeniu i przed usunięciem danych'
 
     // zawieszenie (admin): kontener stoi, status suspended
     const admin = await makeAdmin(h);
-    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin })).status).toBe(200);
+    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin, body: { reason: 'test: zawieszenie przed eksportem CSV' } })).status).toBe(200); // od PR-21 powód jest wymagany
     await h.queue.drain();
     expect((await subRow(h, o.subscriptionId)).status).toBe('suspended');
     expect(h.runtime.containers.get(`ns-${o.subdomain}`)!.running).toBe(false);
