@@ -84,6 +84,15 @@ describe('GET /v1/status: stan z heartbeatów orchestratora i sond instancji', (
     expect(comp(await status(h))).toMatchObject({ alerts: 'degraded', background: 'operational' });
   });
 
+  it('ocena i wysyłka alarmów jako osobne zadania (AUD-014): błąd każdego z nich ⇒ alarmy pogorszone', async () => {
+    h = await createHarness();
+    await beat(h, 'maintenance', 0);
+    for (const task of ['alertsEvaluate', 'alertsFlush']) {
+      await beat(h, 'care', 0, [task]);
+      expect(comp(await status(h))).toMatchObject({ alerts: 'degraded', background: 'operational' });
+    }
+  });
+
   it('proces API (klient bota tylko w orchestratorze), TELEGRAM_BOT_TOKEN ustawiony: bot stoi albo z błędem ⇒ alarmy pogorszone', async () => {
     h = await createHarness({ env: { TELEGRAM_BOT_TOKEN: `123456789:${'A'.repeat(35)}` } });
     h.ctx.telegram = undefined;

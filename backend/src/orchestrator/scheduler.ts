@@ -142,12 +142,21 @@ export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): 
   await safe('glucose', async () => { rep.glucose = await pollGlucose(ctx); });
   await safe('sources', async () => { rep.sources = await checkStaleSources(ctx); });
   await safe('supplies', async () => { rep.supplies = await syncSupplies(ctx); });
-  await safe('alerts', async () => {
-    const tg = opts.telegram ? await runTelegramTick(ctx) : undefined;
-    if (tg?.errors.length) rep.errors.push(...tg.errors);
-    const ev = await withAdvisoryLock(ctx.db, ALERTS_LOCK, () => evaluateAlerts(ctx));
+  const tg = opts.telegram ? await runTelegramTick(ctx) : undefined;
+  if (tg?.errors.length) rep.errors.push(...tg.errors);
+  const ev = { queued: 0, standby: false };
+  await safe('alertsEvaluate', async () => {
+    const r = await withAdvisoryLock(ctx.db, ALERTS_LOCK, () => evaluateAlerts(ctx));
+    ev.queued = r.value?.queued ?? 0;
+    ev.standby = !r.acquired;
+    // błąd pojedynczej instancji: reszta oceniona, w heartbeat zadanie z błędem (failed_tasks)
+    for (const e of r.value?.errors ?? []) rep.errors.push(`alertsEvaluate: ${e}`);
+  });
+  // wysyłka zawsze, także po błędzie oceny: alarmy już w kolejce (ponowienia, inne konta) nie mogą czekać na naprawę oceny (AUD-014)
+  await safe('alertsFlush', async () => {
     const fl = await flushAlerts(ctx);
-    rep.alerts = { telegram: tg?.updates ?? 0, queued: ev.value?.queued ?? 0, sent: fl.sent, failed: fl.failed, retrying: fl.retrying, ...(ev.acquired ? {} : { standby: true as const }) };
+    for (const e of fl.errors ?? []) rep.errors.push(`alertsFlush: ${e}`);
+    rep.alerts = { telegram: tg?.updates ?? 0, queued: ev.queued, sent: fl.sent, failed: fl.failed, retrying: fl.retrying, ...(ev.standby ? { standby: true as const } : {}) };
     // e-mail alarmu od razu, także gdy Telegram czeka na ponowienie – wtedy e-mail jest jedynym kanałem, który doszedł
     if (fl.emails) {
       const e = await flushOutbox(ctx);
