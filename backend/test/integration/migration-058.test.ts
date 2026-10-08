@@ -76,6 +76,34 @@ const enqueue = (sub: string, action: string, providerSubId = 'sub_pre_058', sta
 );
 const up058 = () => migrate(db, migrationsUpTo(58));
 
+/*
+ * Kroki ręczne cofnięcia za 058 (AUD-128, tabela ZGODNOSC_MIGRACJI w 09-rollback.sh: 058 niezgodna). Te same zapytania są w opisie PR-u (sekcja
+ * „Wdrożenie”). Stary kod nie wykonuje kolejki provider_cancellations: przed cofnięciem otwarte zlecenia wykonuje się ręcznie w Stripe i zamyka;
+ * po powrocie nowy kod dostaje zlecenia za to, co w czasie cofnięcia zrobił stary kod (wznowienie po udanym ponowieniu zakładania, wstrzymanie po
+ * nieudanym, anulowanie po purge, wygaśnięciu zamówienia i zastąpieniu subskrypcji). Wywołania u dostawcy są idempotentne, więc powtórka niczego nie psuje.
+ */
+const BEFORE_ROLLBACK = [
+  `SELECT id, subscription_id, provider_sub_id, action, reason, attempts, last_error FROM provider_cancellations WHERE status <> 'done' ORDER BY id;`,
+  `UPDATE provider_cancellations SET status = 'done', done_at = now(), last_error = 'recznie w Stripe przed cofnieciem' WHERE status <> 'done';`,
+];
+const AFTER_RETURN = [
+  `INSERT INTO provider_cancellations (subscription_id, provider_sub_id, action, reason, next_attempt_at, created_at) SELECT s.id, s.provider_sub_id, 'resume', 'after_rollback', now(), now() FROM subscriptions s WHERE s.status IN ('active', 'past_due') AND s.provider_sub_id IS NOT NULL AND (SELECT c.action FROM provider_cancellations c WHERE c.provider_sub_id = s.provider_sub_id ORDER BY (c.action = 'cancel') DESC, c.id DESC LIMIT 1) = 'pause';`,
+  `INSERT INTO provider_cancellations (subscription_id, provider_sub_id, action, reason, next_attempt_at, created_at) SELECT s.id, s.provider_sub_id, 'pause', 'after_rollback', now(), now() FROM subscriptions s WHERE s.status = 'failed' AND s.provider_sub_id IS NOT NULL AND COALESCE((SELECT c.action FROM provider_cancellations c WHERE c.provider_sub_id = s.provider_sub_id ORDER BY (c.action = 'cancel') DESC, c.id DESC LIMIT 1), 'resume') = 'resume';`,
+  `INSERT INTO provider_cancellations (subscription_id, provider_sub_id, action, reason, next_attempt_at, created_at) SELECT DISTINCT s.id, p.id, 'cancel', 'after_rollback', now(), now() FROM subscriptions s CROSS JOIN LATERAL (VALUES (s.provider_sub_id), (s.pending_provider_sub_id), (s.previous_provider_sub_id)) AS p(id) WHERE s.status = 'deleted' AND p.id IS NOT NULL ON CONFLICT (provider_sub_id) WHERE action = 'cancel' DO NOTHING;`,
+  `INSERT INTO provider_cancellations (subscription_id, provider_sub_id, action, reason, next_attempt_at, created_at) SELECT DISTINCT a.entity_id::uuid, a.meta->>'old', 'cancel', 'after_rollback', now(), now() FROM audit_log a WHERE a.action = 'subscription.provider_replaced' AND a.entity_type = 'subscription' AND a.meta->>'old' IS NOT NULL ON CONFLICT (provider_sub_id) WHERE action = 'cancel' DO NOTHING;`,
+];
+
+/** subskrypcja w danym stanie z subskrypcjami u dostawcy (przypiętą, oczekującą, odpiętą) */
+async function subIn(status: string, ids: { provider?: string; pending?: string; previous?: string } = {}): Promise<string> {
+  const acc = (await db.query(`INSERT INTO accounts(email) VALUES ('owner-${randomUUID()}@example.test') RETURNING id`)).rows[0].id as string;
+  return (await db.query(
+    `INSERT INTO subscriptions(account_id, plan_id, status, billing_mode, provider_sub_id, pending_provider_sub_id, previous_provider_sub_id)
+     VALUES ($1, (SELECT id FROM plans ORDER BY id LIMIT 1), $2, 'recurring', $3, $4, $5) RETURNING id`,
+    [acc, status, ids.provider ?? null, ids.pending ?? null, ids.previous ?? null],
+  )).rows[0].id as string;
+}
+const queue = async () => (await db.query(`SELECT provider_sub_id, action, reason, status FROM provider_cancellations ORDER BY id`)).rows;
+
 describe('migracja 058 z 057', () => {
   it('tworzy pustą tabelę: jedno anulowanie na subskrypcję u dostawcy, kilka wstrzymań i wznowień, akcje i statusy tylko z listy', async () => {
     const sub = await subscription();
@@ -114,5 +142,41 @@ describe('migracja 058 z 057', () => {
     await db.query(`DELETE FROM schema_migrations WHERE name=$1`, [FILE]);
     expect(await up058()).toEqual([FILE]);
     expect(await tableExists()).toBe(true);
+  });
+});
+
+describe('kroki ręczne cofnięcia za 058 (AUD-128: 058 niezgodna wstecz)', () => {
+  it('przed cofnięciem: SELECT wypisuje otwarte zlecenia (do wykonania w Stripe), UPDATE z tym samym warunkiem je zamyka', async () => {
+    await up058();
+    const sub = await subIn('active', { provider: 'sub_open' });
+    await enqueue(sub, 'cancel', 'sub_open');
+    await enqueue(sub, 'pause', 'sub_done', 'done');
+    expect((await db.query(BEFORE_ROLLBACK[0]!)).rows.map((r) => [r.provider_sub_id, r.action])).toEqual([['sub_open', 'cancel']]);
+    await db.query(BEFORE_ROLLBACK[1]!);
+    expect((await db.query(BEFORE_ROLLBACK[0]!)).rows).toEqual([]);
+    expect((await queue()).map((r) => r.status)).toEqual(['done', 'done']);
+  });
+
+  it('po powrocie: zlecenia za to, co zrobił stary kod; ponowne wykonanie niczego nie dubluje', async () => {
+    await up058();
+    const resumed = await subIn('active', { provider: 'sub_resumed_by_old_code' });
+    await enqueue(resumed, 'pause', 'sub_resumed_by_old_code', 'done'); // wstrzymane przez nowy kod, stary kod zakończył ponowienie bez wznowienia
+    await subIn('failed', { provider: 'sub_failed_under_old_code' });
+    const stillPaused = await subIn('failed', { provider: 'sub_still_paused' });
+    await enqueue(stillPaused, 'pause', 'sub_still_paused', 'done');
+    await subIn('deleted', { provider: 'sub_purged', pending: 'sub_purged_pending', previous: 'sub_purged' });
+    const replaced = await subIn('active', { provider: 'sub_new' });
+    await db.query(`INSERT INTO audit_log(at, actor_type, action, entity_type, entity_id, meta) VALUES (now(), 'provider', 'subscription.provider_replaced', 'subscription', $1, $2)`,
+      [replaced, JSON.stringify({ old: 'sub_replaced_old', new: 'sub_new', reason: 'plus_switch' })]);
+    await subIn('active', { provider: 'sub_untouched' });
+    await subIn('pending_payment');
+
+    for (const q of AFTER_RETURN) await db.query(q);
+    const added = (await queue()).filter((r) => r.reason === 'after_rollback').map((r) => `${r.action}:${r.provider_sub_id}`).sort();
+    expect(added).toEqual([
+      'cancel:sub_purged', 'cancel:sub_purged_pending', 'cancel:sub_replaced_old', 'pause:sub_failed_under_old_code', 'resume:sub_resumed_by_old_code',
+    ]);
+    for (const q of AFTER_RETURN) await db.query(q);
+    expect((await queue()).filter((r) => r.reason === 'after_rollback')).toHaveLength(added.length);
   });
 });
