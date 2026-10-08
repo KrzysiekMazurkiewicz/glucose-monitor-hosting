@@ -7,9 +7,10 @@ import { pollGlucose } from '../../src/services/glucose.js';
 import { CHANNELS_ENV, createHarness, type Harness } from '../helpers/harness.js';
 
 /*
- * "No readings" (no_data) repeats every hour until someone taps "On it". Owner's decision (6 Oct 2026): after the first day of an
- * episode, SMS at most once a day (the plan's monthly SMS limit must not run out before a later "very low"); Telegram and push keep
- * repeating every hour; the first day stays as it was.
+ * "No readings" (no_data) repeats every hour until someone taps "On it". Owner's decisions: after the first day of an episode, SMS at
+ * most once a day (6 Oct 2026); on the first day, SMS at most every 3 hours instead of every hour (8 Oct 2026, PR-12 / AUD-073) – the plan's
+ * monthly SMS limit must not run out on one broken sensor. Telegram and push keep repeating every hour; the first alarm of an episode
+ * always goes by SMS.
  */
 
 let h: Harness | undefined;
@@ -71,29 +72,44 @@ const noDataRows = async (hh: Harness, instanceId: string) =>
   (await hh.ctx.db.query(`SELECT id, value, sms, telegram, push, status FROM alert_log WHERE instance_id=$1 AND rule='no_data' ORDER BY id`, [instanceId])).rows as
     { id: string; value: number; sms: boolean; telegram: boolean; push: boolean; status: string }[];
 
-describe('no_data: after the first day of an episode, SMS at most once a day', () => {
-  it('50 h without readings: SMS every hour on day 1, then once per 24 h; Telegram and push every hour; the age grows; "1" pauses the repeats for 30 min; "alarm over" without SMS', async () => {
+describe('no_data: SMS every 3 h on the first day of an episode, then at most once a day', () => {
+  it('first day: SMS every 3 h (the first alarm, then hours 4 and 7), Telegram and push every hour', async () => {
+    const { hh, instanceId } = await setup();
+    const perHour: { sms: number; tg: number; push: number }[] = [];
+    for (let k = 1; k <= 7; k++) {
+      const out = await hour(hh);
+      perHour.push({ sms: out.sms.length, tg: out.tg, push: out.push });
+    }
+    expect(perHour.map((x) => x.sms)).toEqual([1, 0, 0, 1, 0, 0, 1]);
+    expect(perHour.map((x) => x.tg)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    expect(perHour.map((x) => x.push)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    expect((await noDataRows(hh, instanceId)).map((x) => x.sms)).toEqual([true, false, false, true, false, false, true]);
+  }, 60_000);
+
+  // CHANGE (PR-12, owner's decision 8 Oct 2026): on day 1 SMS went every hour (hours 1–24, then 48); now every 3 h (1, 4, …, 22), then 24 h after the last one (46)
+  it('50 h without readings: SMS every 3 h on day 1, then once per 24 h; Telegram and push every hour; the age grows; "1" pauses the repeats for 30 min; "alarm over" without SMS', async () => {
     const { hh, instanceId, resume } = await setup();
     const perHour: { sms: number; tg: number; push: number; smsText: string | null }[] = [];
     for (let k = 1; k <= 50; k++) {
       const out = await hour(hh);
       perHour.push({ sms: out.sms.length, tg: out.tg, push: out.push, smsText: out.sms[0]?.text ?? null });
     }
-    // the episode starts in hour 1 (no reading for 61 min); SMS in hours 1–24, then 24 h after the last SMS (hour 48)
+    // the episode starts in hour 1 (no reading for 61 min); SMS every 3 h on day 1 (hours 1, 4, …, 22), then 24 h after the last SMS (hour 46)
     const smsHours = perHour.flatMap((x, i) => (x.sms ? [i + 1] : []));
-    expect(smsHours).toEqual([...Array.from({ length: 24 }, (_, i) => i + 1), 48]);
+    const day1 = Array.from({ length: 8 }, (_, i) => 1 + 3 * i);
+    expect(smsHours).toEqual([...day1, 46]);
     expect(perHour.every((x) => x.sms <= 1)).toBe(true);
     expect(perHour.map((x) => x.tg)).toEqual(Array.from({ length: 50 }, () => 1));
     expect(perHour.map((x) => x.push)).toEqual(Array.from({ length: 50 }, () => 1));
     const rows = await noDataRows(hh, instanceId);
     expect(rows).toHaveLength(50);
     expect(rows.every((x) => x.telegram && x.push && x.status === 'sent')).toBe(true);
-    expect(rows.map((x) => x.sms)).toEqual(Array.from({ length: 50 }, (_, i) => i < 24 || i === 47));
+    expect(rows.map((x) => x.sms)).toEqual(Array.from({ length: 50 }, (_, i) => day1.includes(i + 1) || i + 1 === 46));
     // the age in the alarm keeps growing (minutes since the last reading), also in the daily SMS
     expect(rows.every((x, i) => i === 0 || x.value === rows[i - 1]!.value + 60)).toBe(true);
     const age = (t: string | null) => Number(/(\d+) min/.exec(t ?? '')?.[1]);
-    expect(age(perHour[47]!.smsText)).toBe(rows[47]!.value);
-    expect(age(perHour[47]!.smsText)).toBeGreaterThan(age(perHour[23]!.smsText) + 23 * 60);
+    expect(age(perHour[45]!.smsText)).toBe(rows[45]!.value);
+    expect(age(perHour[45]!.smsText)).toBe(age(perHour[21]!.smsText) + 24 * 60);
 
     // "1" in reply to the daily SMS: the repeats pause for 30 min (AUD-007 – the acknowledgement expires while the condition lasts), so the
     // next hourly check sends again on Telegram and push; SMS stays at once a day
@@ -117,13 +133,13 @@ describe('no_data: after the first day of an episode, SMS at most once a day', (
     for (let k = 1; k <= 52; k++) {
       const out = await hour(hh);
       if (out.sms.length) smsHours.push(k);
-      // Twilio's status callback reports the hour-48 SMS as undelivered
-      if (k === 48) {
+      // Twilio's status callback reports the hour-46 SMS (the first daily one) as undelivered
+      if (k === 46) {
         expect(out.sms).toHaveLength(1);
         expect(await updateDeliveryByProvider(hh.ctx.db, out.sms[0]!.providerRef, { status: 'failed', error: 'undelivered' }, hh.clock.now())).toBe(true);
       }
     }
-    expect(smsHours).toEqual([...Array.from({ length: 24 }, (_, i) => i + 1), 48, 49]);
-    expect((await noDataRows(hh, instanceId)).map((x) => x.sms).slice(47)).toEqual([true, true, false, false, false]);
+    expect(smsHours).toEqual([...Array.from({ length: 8 }, (_, i) => 1 + 3 * i), 46, 47]);
+    expect((await noDataRows(hh, instanceId)).map((x) => x.sms).slice(45)).toEqual([true, true, false, false, false, false, false]);
   }, 180_000);
 });

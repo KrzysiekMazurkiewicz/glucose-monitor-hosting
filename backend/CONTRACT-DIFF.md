@@ -662,3 +662,11 @@ Migracja 050 (`alert_state.acked_at`; potwierdzenia trwające w chwili migracji 
 - `PUT /v1/me/alerts`: trwający epizod reguły kończy się tylko przy wyłączeniu reguły albo zmianie progu (po domyślnych i granicach); sama zmiana kanałów (`telegram`, `email`, `sms`, `push`) go nie rusza.
 - Treść: przycisk w Telegramie i push „✋ Zajmuję się (30 min)” / „✋ On it (30 min)” (ważność reguły; alarm testowy jak niski cukier – 60 min).
 - Front: `AlertActResult.reason` z `over`; strona `/alerts/act` z tekstami w `alertActText.ts` (pl/en/de), bez przycisków po `over`; mock z tym samym kontraktem.
+
+### 6.53 Alarmy: priorytet kolejki, bardzo niski poza limitem SMS, zapis wyniku po każdym kanale (PR-12: AUD-029, AUD-064, AUD-073, audyt 2026-10-07)
+Migracja 055 (`sms_limit_notices`). Bez nowych tras i pól; w openapi tylko opisy `channels.sms.used` i `exhausted`. Testy: `test/integration/alerts-queue-sms-limit.test.ts`, `alerts-no-data-sms-daily.test.ts`, `migration-055.test.ts`.
+- `GET /v1/me/alerts` → `channels.sms.used` nie liczy SMS-ów bardzo niskiego cukru (`urgent_low`, także notki „X zajmuje się” po nim): idą zawsze, poza limitem planu (decyzja właściciela 8.10.2026). `exhausted` = limit pozostałych reguł wyczerpany. W historii `deliveries` SMS bardzo niskiego ma `sent` także po wyczerpaniu limitu.
+- Historia: wiersze `no_data` w pierwszej dobie epizodu mają `sms: true` najwyżej co 3 h (pierwszy alarm zawsze), potem jak w 6.46 raz na dobę.
+- Po pierwszym SMS-ie pominiętym z powodu limitu w miesiącu właściciel konta dostaje jedno powiadomienie: Telegram / push (`kind: 'note'`) odbiorcy-właściciela, a bez nich e-mail `sms_limit_reached` (payload `{ locale, limit, resetsAt, link }`, bez danych osoby).
+- Kolejność wysyłki kolejki i zapis wyniku po każdym kanale nie zmieniają kształtu odpowiedzi; `deliveries[].recipientId` może być `null` także wtedy, gdy kanał albo odbiorca został usunięty w trakcie wysyłki.
+- Front: komunikat `smsExhausted` (`alertsText.ts`, pl/en/de – niemiecki dotąd brał angielski) mówi, że bardzo niski cukier dalej idzie SMS-em, a pozostałe alarmy kanałami bezpłatnymi.

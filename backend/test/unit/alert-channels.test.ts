@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { parseKeyValues } from '../../src/config.js';
 import { HttpTwilioSms, parseForm, twilioSignature, twilioSignatureValid } from '../../src/infra/twilio.js';
 import { encryptPayload, generateVapidKeys, isP256Point, vapidJwt, WebPushSender } from '../../src/infra/web-push.js';
-import { actionToken, maskAddress, normalizePhone, parseActionToken, regionOfPhone, smsSenderFor } from '../../src/services/alert-channels.js';
+import { actionToken, maskAddress, normalizePhone, parseActionToken, regionOfPhone, smsSenderFor, smsSenderTakesReplies } from '../../src/services/alert-channels.js';
 import { smsText, telegramUpdateErrorKind } from '../../src/services/alerts.js';
 
 /* Kanały alarmów (P15): czyste funkcje – numery, nadawcy per region, tokeny akcji, podpis Twilio, szyfrowanie Web Push, treść SMS-a bez glikemii. */
@@ -69,6 +69,19 @@ describe('SMS: treść bez wartości glikemii', () => {
     expect(smsText('low', { ...o, escalated: true, link: null })).toContain('Bez reakcji dyżuru');
     expect(smsText('test', o)).toMatch(/^GlucareHub TEST: Zosia – niski cukier \(przykład\)\. Odpowiedz 1/);
     expect(smsText('resolved', { ...o, ofRule: 'urgent_low' })).toBe('GlucareHub: Zosia – koniec alarmu: bardzo niski cukier.');
+  });
+
+  it('nadawca alfanumeryczny (np. „GlucareHub”) nie odbiera odpowiedzi: bez „Odpowiedz 1 / 2”, link zostaje; numer E.164 – instrukcja jest', () => {
+    expect(smsSenderTakesReplies('+48500100200')).toBe(true);
+    expect(smsSenderTakesReplies('+14155550100')).toBe(true);
+    for (const name of ['GlucareHub', 'Gluca 2', 'G1']) expect(smsSenderTakesReplies(name), name).toBe(false);
+    const o = { person: 'Zosia', value: 52, locale: 'pl', brand: 'GlucareHub', link: 'https://app.example/dashboard/today', replies: false };
+    expect(smsText('urgent_low', o)).toBe('GlucareHub: Zosia – bardzo niski cukier. https://app.example/dashboard/today');
+    expect(smsText('no_data', { ...o, value: 25, locale: 'en', link: null })).toBe('GlucareHub: Zosia – no readings for 25 min.');
+    expect(smsText('low', { ...o, onCall: true })).toBe('GlucareHub: Zosia – niski cukier. Masz dyżur. https://app.example/dashboard/today');
+    expect(smsText('test', o)).toBe('GlucareHub TEST: Zosia – niski cukier (przykład).');
+    expect(smsText('test', { ...o, locale: 'en' })).toBe('GlucareHub TEST: Zosia – low glucose (example).');
+    expect(smsText('urgent_low', { ...o, replies: true })).toContain('Odpowiedz 1 = zajmuję się, 2 = drzemka.');
   });
 });
 

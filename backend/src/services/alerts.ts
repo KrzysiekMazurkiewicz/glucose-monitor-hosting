@@ -13,8 +13,8 @@ import { alertRouting } from './shifts.js';
 import { applyModeToRules, closeStaleActivations, DEFAULT_SNOOZE_MIN, loadActiveMode, MODE_TUNABLE_RULES } from './mode-rules.js';
 import { TelegramApiError, type TelegramButton, type TelegramUpdate } from '../ports.js';
 import {
-  actBody, actionToken, CHANNEL_KINDS, channelBody, channelPatch, confirmDelivery, dropPushDevice, loadRecipients, nextCreatedAt, normalizeAddress, parseActionToken, pushCanSend,
-  recipientBody, recordDelivery, smsAvailable, smsSenderFor, smsUsage, targetsOf, updateDeliveryByProvider,
+  actBody, actionToken, CHANNEL_KINDS, channelBody, channelPatch, confirmDelivery, dropPushDevice, loadRecipients, monthStart, nextCreatedAt, normalizeAddress, parseActionToken, pushCanSend,
+  recipientBody, recordDelivery, SMS_OUTSIDE_LIMIT, smsAvailable, smsSenderFor, smsSenderTakesReplies, smsUsage, targetsOf, updateDeliveryByProvider,
   type ChannelKind, type ChannelRow, type RecipientRow, type Target, type Units,
 } from './alert-channels.js';
 import { countPushDevices } from './push.js';
@@ -37,7 +37,8 @@ import { liveSubscriptionSql } from './live-subscriptions.js';
  *   potwierdzenie zatrzymuje ponowienia na wszystkich kanałach. E-mail właściciela konta zostaje osobnym, dotychczasowym kanałem.
  *   Z włączonymi dyżurami (shifts.ts) alarm idzie najpierw do osoby na dyżurze (`only_recipient`), bez reakcji – do wszystkich.
  * - SMS: koszt per konto w alert_deliveries; limit miesięczny z planu (SMS_MONTHLY_LIMITS) – po wyczerpaniu alarm idzie kanałami
- *   bezpłatnymi, a panel pokazuje komunikat. SMS nie niesie wartości glikemii (treść nieszyfrowana) – tylko osobę i rodzaj alarmu.
+ *   bezpłatnymi, panel pokazuje komunikat, a właściciel konta dostaje jedno powiadomienie; bardzo niski cukier idzie SMS-em zawsze, poza limitem
+ *   (SMS_OUTSIDE_LIMIT). SMS nie niesie wartości glikemii (treść nieszyfrowana) – tylko osobę i rodzaj alarmu.
  */
 
 export const ALERT_RULES = ['no_data', 'urgent_low', 'low', 'high', 'fast_drop', 'loop_stale', 'sensor_ending', 'phone_battery'] as const;
@@ -731,26 +732,29 @@ interface StateRow { rule: AlertRule; since: Date; last_sent_at: Date | null; la
 /** reguły, które przy dyżurach (domyślnie) od razu idą do wszystkich */
 const URGENT = new Set<AlertRule>(['urgent_low', 'no_data']);
 
+/** „brak danych” w pierwszej dobie epizodu: SMS najwyżej co tyle (decyzja właściciela 8.10.2026, PR-12); Telegram, push i e-mail dalej co repeatMin (60 min) */
+const NO_DATA_SMS_FIRST_DAY_MS = 3 * 60 * MIN;
+
 /**
- * „Brak danych” po pierwszej dobie epizodu: SMS najwyżej raz na dobę (decyzja właściciela 6.10.2026). Długa awaria sensora
- * ponawia się co godzinę (repeatMin 60) także w nocy, aż ktoś kliknie „Zajmuję się”, a co godzinę SMS wyczerpywał miesięczny
- * limit planu przed późniejszym „bardzo niskim cukrem”. Pierwsza doba bez zmian; Telegram, push i e-mail dalej co repeatMin;
- * pierwszy alarm epizodu i eskalacja dyżuru bez zmian.
+ * Ponowienie „brak danych” niesie SMS najwyżej co NO_DATA_SMS_FIRST_DAY_MS w pierwszej dobie epizodu, a potem najwyżej raz na dobę
+ * (decyzje właściciela 6.10 i 8.10.2026). Długa awaria sensora ponawia się co godzinę (repeatMin 60) także w nocy, aż ktoś kliknie
+ * „Zajmuję się”, a co godzinę SMS wyczerpywał miesięczny limit planu przed późniejszym „bardzo niskim cukrem”. Telegram, push i e-mail
+ * dalej co repeatMin; pierwszy alarm epizodu i eskalacja dyżuru bez zmian (zawsze z SMS-em, jeśli reguła go ma).
  *
- * Doba liczona od ostatniego wiersza tego epizodu, z którego SMS faktycznie wyszedł: doręczenie `sms` ze statusem `sent`,
+ * Odstęp liczony od ostatniego wiersza tego epizodu, z którego SMS faktycznie wyszedł: doręczenie `sms` ze statusem `sent`,
  * `delivered` albo `confirmed`. Nie liczą się `skipped` (limit planu, brak nadawcy – nic nie wyszło i nic nie kosztowało) ani
  * `failed` (także „undelivered” ze statusu Twilio): przy awarii bramki albo numeru następne ponowienie znowu próbuje SMS, żeby
- * rodzina, która ma tylko SMS, dostała w tej dobie choć jeden.
+ * rodzina, która ma tylko SMS, dostała go choć raz w odstępie.
  */
 async function noDataSmsDue(ctx: Ctx, instanceId: string, since: Date, nowMs: number): Promise<boolean> {
-  if (nowMs - new Date(since).getTime() < DAY) return true;
+  const gap = nowMs - new Date(since).getTime() < DAY ? NO_DATA_SMS_FIRST_DAY_MS : DAY;
   const last = (await ctx.db.query(
     `SELECT max(l.at) AS at FROM alert_log l
       WHERE l.instance_id=$1 AND l.rule='no_data' AND l.at >= $2
         AND EXISTS (SELECT 1 FROM alert_deliveries d WHERE d.alert_id = l.id AND d.kind = 'sms' AND d.status IN ('sent','delivered','confirmed'))`,
     [instanceId, since],
   )).rows[0]?.at as Date | null | undefined;
-  return !last || nowMs - new Date(last).getTime() >= DAY;
+  return !last || nowMs - new Date(last).getTime() >= gap;
 }
 
 /**
@@ -946,7 +950,7 @@ export async function evaluateAlerts(ctx: Ctx, opts: { tickId?: string } = {}): 
         // epizod zostaje przy osobie z dyżuru, w którym się zaczął (do eskalacji); nowy epizod – nowy routing. Osoba usunięta w trakcie
         // (routed_to wyzerowany kluczem obcym albo usunięta w tym ticku) = do wszystkich: INSERT bierze only_recipient tylko z istniejącego odbiorcy
         const only = fresh ? routedTo : (st!.escalated_at ? null : st!.routed_to);
-        // ponowienie „brak danych” po pierwszej dobie: SMS najwyżej raz na dobę (noDataSmsDue); reszta kanałów bez zmian
+        // ponowienie „brak danych”: SMS najwyżej co 3 h w pierwszej dobie, potem raz na dobę (noDataSmsDue); reszta kanałów bez zmian
         const sms = rule.sms && (fresh || rule.rule !== 'no_data' || (await noDataSmsDue(ctx, r.instance_id, st!.since, nowMs)));
         await ctx.db.query(
           `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, sms, push, status, only_recipient, mode_name, mode_until, mode_snooze_min) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued',(SELECT id FROM alert_recipients WHERE id = $9::uuid),$10,$11,$12)`,
@@ -1032,19 +1036,20 @@ async function shiftNote(ctx: Ctx, accountId: string, instanceId: string, rule: 
 
 /**
  * SMS: krótko, bez wartości glikemii (treść nieszyfrowana, u operatora i na ekranie blokady) – osoba, rodzaj alarmu, jak odpowiedzieć.
- * `1` = Zajmuję się, `2` = Drzemka (odpowiedź trafia webhookiem Twilio do handleSmsInbound).
+ * `1` = Zajmuję się, `2` = Drzemka (odpowiedź trafia webhookiem Twilio do handleSmsInbound). `replies: false` – nadawca alfanumeryczny, który
+ * odpowiedzi nie odbiera (smsSenderTakesReplies): bez instrukcji odpowiedzi, link do panelu zostaje.
  */
-export function smsText(rule: AlertRule | 'test' | 'resolved', o: { person: string; value: number | null; locale: string; brand: string; ofRule?: AlertRule | null; onCall?: boolean; escalated?: boolean; link?: string | null; fetchFailed?: boolean }): string {
+export function smsText(rule: AlertRule | 'test' | 'resolved', o: { person: string; value: number | null; locale: string; brand: string; ofRule?: AlertRule | null; onCall?: boolean; escalated?: boolean; link?: string | null; fetchFailed?: boolean; replies?: boolean }): string {
   const loc: 'pl' | 'en' = o.locale?.startsWith('pl') ? 'pl' : 'en';
-  const reply = T(loc, 'Odpowiedz 1 = zajmuję się, 2 = drzemka.', 'Reply 1 = on it, 2 = snooze.');
-  const link = o.link ? ` ${o.link}` : '';
-  if (rule === 'test') return T(loc, `${o.brand} TEST: ${o.person} – niski cukier (przykład). ${reply}`, `${o.brand} TEST: ${o.person} – low glucose (example). ${reply}`);
+  const reply = o.replies === false ? '' : T(loc, 'Odpowiedz 1 = zajmuję się, 2 = drzemka.', 'Reply 1 = on it, 2 = snooze.');
+  const tail = [reply, o.link].filter(Boolean).join(' ');
+  if (rule === 'test') return T(loc, `${o.brand} TEST: ${o.person} – niski cukier (przykład).`, `${o.brand} TEST: ${o.person} – low glucose (example).`) + (reply ? ` ${reply}` : '');
   if (rule === 'resolved') return T(loc, `${o.brand}: ${o.person} – koniec alarmu: ${ruleLabel(o.ofRule ?? 'low', loc)}.`, `${o.brand}: ${o.person} – alarm over: ${ruleLabel(o.ofRule ?? 'low', loc)}.`);
   const what = rule !== 'no_data' ? ruleLabel(rule, loc)
     : o.fetchFailed ? T(loc, `brak odczytów od ${o.value ?? 0} min – nie możemy pobrać danych z Nightscouta`, `no readings for ${o.value ?? 0} min – we can't fetch data from Nightscout`)
       : T(loc, `brak odczytów od ${o.value ?? 0} min`, `no readings for ${o.value ?? 0} min`);
   const note = o.escalated ? T(loc, ' Bez reakcji dyżuru – alarm do wszystkich.', ' No answer from on-call – alarm to everyone.') : o.onCall ? T(loc, ' Masz dyżur.', ' You are on call.') : '';
-  return `${o.brand}: ${o.person} – ${what}.${note} ${reply}${link}`;
+  return `${o.brand}: ${o.person} – ${what}.${note}${tail ? ` ${tail}` : ''}`;
 }
 
 /** payload Web Push (JSON): tytuł i treść jak w e-mailu (w jednostce i języku odbiorcy), przyciski akcji, token do /v1/alerts/act */
@@ -1083,14 +1088,22 @@ function alarmButtons(ctx: Ctx, r: { id: string | number; rule: ClaimedRow['rule
 }
 
 /**
- * Zajmuje najstarszy gotowy wiersz kolejki na CLAIM_MS. SKIP LOCKED + warunek na claimed_until: drugi orchestrator (albo
- * równoległy przebieg) nigdy nie dostanie tego samego wiersza, a po awarii procesu wiersz wraca do kolejki po dzierżawie.
+ * Kolejność wysyłki (AUD-029, decyzja właściciela 8.10.2026): bardzo niski cukier nie czeka za falą „brak danych” (awaria chmury CGM), potem
+ * brak danych, pętla, niski, wysoki, reszta (w tym „koniec alarmu”), test z panelu na końcu; w obrębie priorytetu – kolejność zakolejkowania.
+ * CASE zamiast kolumny: kolejka `queued` jest mała (indeks częściowy alert_log_queued_idx), sortowanie jej wierszy nic nie kosztuje.
+ */
+const CLAIM_ORDER = `CASE rule WHEN 'urgent_low' THEN 0 WHEN 'no_data' THEN 1 WHEN 'loop_stale' THEN 2 WHEN 'low' THEN 3 WHEN 'high' THEN 4 WHEN 'test' THEN 6 ELSE 5 END, id`;
+
+/**
+ * Zajmuje najpilniejszy gotowy wiersz kolejki (CLAIM_ORDER) na CLAIM_MS. SKIP LOCKED + warunek na claimed_until: drugi orchestrator (albo
+ * równoległy przebieg) nigdy nie dostanie tego samego wiersza, a po awarii procesu wiersz wraca do kolejki po dzierżawie. `attempts` rośnie
+ * już przy zajęciu (AUD-064): próba przerwana awarią procesu też się liczy, a po DELIVERY_ATTEMPTS wiersz kończy się statusem końcowym.
  */
 async function claimNext(ctx: Ctx, now: Date): Promise<ClaimedRow | undefined> {
   return (await ctx.db.query(
-    `UPDATE alert_log SET claimed_until = $2
+    `UPDATE alert_log SET claimed_until = $2, attempts = attempts + 1
       WHERE id = (SELECT id FROM alert_log WHERE status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= $1)
-                    AND (claimed_until IS NULL OR claimed_until <= $1) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+                    AND (claimed_until IS NULL OR claimed_until <= $1) ORDER BY ${CLAIM_ORDER} LIMIT 1 FOR UPDATE SKIP LOCKED)
       RETURNING ${CLAIM_COLUMNS}`,
     [now, new Date(now.getTime() + CLAIM_MS)],
   )).rows[0] as ClaimedRow | undefined;
@@ -1104,7 +1117,7 @@ async function claimNext(ctx: Ctx, now: Date): Promise<ClaimedRow | undefined> {
 async function deliverTestNow(ctx: Ctx, id: string): Promise<void> {
   const now = ctx.clock.now();
   const r = (await ctx.db.query(
-    `UPDATE alert_log SET claimed_until = $2
+    `UPDATE alert_log SET claimed_until = $2, attempts = attempts + 1
       WHERE id = $1 AND rule = 'test' AND status = 'queued'
         AND (next_attempt_at IS NULL OR next_attempt_at <= $3)
         AND (claimed_until IS NULL OR claimed_until <= $3)
@@ -1154,17 +1167,18 @@ export async function flushAlerts(ctx: Ctx, opts: { budgetMs?: number; tickId?: 
 }
 
 /**
- * Wyjątek w deliverOne: wiersz jak po chwilowym błędzie kanału – attempts+1, ten sam backoff, dzierżawa zwolniona; po DELIVERY_ATTEMPTS
- * status końcowy `failed` (eskalacja dyżuru widzi „nie doszło”, a wiersz nie blokuje kolejki w nieskończoność).
+ * Wyjątek w deliverOne: wiersz jak po chwilowym błędzie kanału – ten sam backoff, dzierżawa zwolniona (attempts podbite przy zajęciu); po
+ * DELIVERY_ATTEMPTS status końcowy `failed` (eskalacja dyżuru widzi „nie doszło”, a wiersz nie blokuje kolejki w nieskończoność). Kanały, które
+ * już dostały alarm, są zapisane w `delivery` (deliverOne zapisuje wynik po każdym kanale), więc ponowienie ich nie dubluje.
  */
 async function deliveryCrashed(ctx: Ctx, r: ClaimedRow, now: Date): Promise<'retry' | 'failed'> {
-  const attempt = r.attempts + 1;
+  const attempt = r.attempts;
   const retry = attempt < DELIVERY_ATTEMPTS;
   await ctx.db.query(
-    `UPDATE alert_log SET attempts=$2, next_attempt_at=$3, claimed_until=NULL, last_error='delivery_exception',
-            status = CASE WHEN $4::boolean THEN status ELSE 'failed' END, sent_at = CASE WHEN $4::boolean THEN sent_at ELSE $5 END
+    `UPDATE alert_log SET next_attempt_at=$2, claimed_until=NULL, last_error='delivery_exception',
+            status = CASE WHEN $3::boolean THEN status ELSE 'failed' END, sent_at = CASE WHEN $3::boolean THEN sent_at ELSE $4 END
       WHERE id=$1`,
-    [r.id, attempt, retry ? new Date(now.getTime() + RETRY_BASE_MS * 2 ** (attempt - 1)) : null, retry, now],
+    [r.id, retry ? new Date(now.getTime() + RETRY_BASE_MS * 2 ** (attempt - 1)) : null, retry, now],
   );
   return retry ? 'retry' : 'failed';
 }
@@ -1222,7 +1236,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
       WHERE i.id = $1`,
     [r.instance_id, r.rule],
   )).rows[0] as TargetRow | undefined;
-  const attempt = r.attempts + 1;
+  const attempt = r.attempts; // podbite przy zajęciu wiersza (claimNext)
   const d: Delivery & { tg: Record<string, TgOutcome>; ch: Record<string, ChOutcome>; kinds: Record<string, ChannelKind[]>; names: string[] } = {
     tg: { ...r.delivery?.tg },
     ch: { ...r.delivery?.ch },
@@ -1245,10 +1259,13 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
     return !s || ended(s.acked_at, s.since);
   };
   let over = !x || ended(r.acked_at, x.since);
-  const okBefore = Object.keys(d.kinds).length + (d.email ? 1 : 0);
+  const okCount = () => Object.keys(d.kinds).length + (d.email ? 1 : 0);
+  const okBefore = okCount();
   let emailQueued = false;
-  /** doręczenia tej próby (zdarzenia `delivered` i wiersze alert_deliveries zapisywane razem ze statusem) */
+  /** doręczenia ostatniego kanału (zdarzenia `delivered` i wiersze alert_deliveries zapisuje saveProgress zaraz po wysyłce) */
   const fresh: { recipient: RecipientRow | null; channel: ChannelRow | null; kind: ChannelKind; name: string; status: 'sent' | 'delivered' | 'failed' | 'skipped'; error?: string; providerRef?: string | null }[] = [];
+  /** SMS pominięty z powodu limitu planu – właściciel konta dostaje powiadomienie (smsLimitNotice) */
+  let limitHit = false;
   let pending = false;
   let lastError: string | null = null;
   /** token bota odrzucony przy wysyłce: błąd zadania alertsFlush (heartbeat, ping /fail), nie tylko nieudany kanał (AUD-008) */
@@ -1257,6 +1274,32 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
   let retryAfterMs = 0;
   let sends = 0;
   const order: string[] = [];
+  const deliveredNow = () => deliveredText(d, x?.locale?.startsWith('pl') ? 'pl' : 'en', order);
+  let sentMarked = false;
+  /**
+   * Wynik kanału zapisany zaraz po wysyłce, krótkimi zapytaniami poza transakcją (AUD-064): `delivery` – ponowienie (po wyjątku, awarii procesu
+   * albo chwilowym błędzie innego kanału) pomija kanały, które już dostały alarm; zdarzenie `delivered` i wiersz alert_deliveries – odporne na
+   * kanał albo odbiorcę usuniętego w trakcie (recordDelivery). Pierwsze nowe doręczenie tej próby przesuwa rytm ponowień epizodu (last_sent_at).
+   */
+  const saveProgress = async () => {
+    await ctx.db.query('UPDATE alert_log SET delivery=$2::jsonb, delivered=$3 WHERE id=$1', [r.id, JSON.stringify(d), deliveredNow()]);
+    for (const f of fresh.splice(0)) {
+      if (f.status === 'sent' || f.status === 'delivered') {
+        await ctx.db.query(
+          `INSERT INTO alert_events(alert_id, action, actor_name, channel, at) SELECT $1::bigint,'delivered',$2,$3,$4 WHERE EXISTS (SELECT 1 FROM alert_log WHERE id = $1::bigint)`,
+          [r.id, f.name, f.kind, now],
+        );
+      }
+      if (x) await recordDelivery(ctx.db, { alertId: r.id, accountId: x.account_id, recipientId: f.recipient?.id ?? null, channelId: f.channel?.id ?? null, kind: f.kind, recipientName: f.name, status: f.status, error: f.error ?? null, providerRef: f.providerRef ?? null, at: now });
+    }
+    if (isAlarm && !sentMarked && okCount() > okBefore) {
+      sentMarked = true;
+      await ctx.db.query(
+        'UPDATE alert_state SET last_sent_at=$3 WHERE instance_id=$1 AND rule=$2 AND since <= $4 AND (last_sent_at IS NULL OR last_sent_at < $3)',
+        [r.instance_id, r.rule, now, r.at],
+      );
+    }
+  };
   /** klucz wyniku w `delivery.ch`: kanał, a przy push także urządzenie (kanał push właściciela rozwija się na jego urządzenia) */
   const keyOf = (t: Target) => (t.device ? `${t.channel.id}:${t.device.id}` : t.channel.id);
   const done = (t: Target, kind: ChannelKind, chOutcome: ChOutcome) => {
@@ -1330,16 +1373,19 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
         }
         case 'sms': {
           const from = smsSenderFor(ctx.config, t.channel.address);
-          if (!from || smsLeft <= 0) {
+          // bardzo niski cukier idzie SMS-em także po wyczerpaniu limitu i nie zużywa go (SMS_OUTSIDE_LIMIT)
+          const outside = SMS_OUTSIDE_LIMIT.includes(r.rule);
+          if (!from || (smsLeft <= 0 && !outside)) {
             d.ch[keyOf(t)] = 'skipped';
+            if (from) limitHit = true;
             fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'sms', name: t.recipient.name, status: 'skipped', error: from ? 'sms_limit' : 'no_sender' });
             break;
           }
-          const text = smsText(r.rule, { person: personOf(x.subdomain), value: r.value, locale: xr.locale, brand: ctx.config.brand, ofRule: r.of_rule, onCall: !!r.only_recipient && isAlarm, escalated: r.escalated, link: isAlarm && panel ? `${panel}/dashboard/today` : null, fetchFailed: x.fetch_failed });
+          const text = smsText(r.rule, { person: personOf(x.subdomain), value: r.value, locale: xr.locale, brand: ctx.config.brand, ofRule: r.of_rule, onCall: !!r.only_recipient && isAlarm, escalated: r.escalated, link: isAlarm && panel ? `${panel}/dashboard/today` : null, fetchFailed: x.fetch_failed, replies: smsSenderTakesReplies(from) });
           const res = await ctx.sms!.send(t.channel.address, text, { from, statusCallbackUrl: `${ctx.config.publicApiUrl}/v1/webhooks/twilio/status` });
           if (res.ok) {
             done(t, 'sms', 'ok');
-            smsLeft--;
+            if (!outside) smsLeft--;
             fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'sms', name: t.recipient.name, status: 'sent', providerRef: res.providerRef });
           } else if (res.error === 'invalid_number') {
             d.ch[keyOf(t)] = 'invalid';
@@ -1388,6 +1434,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
       // wynik per kanał (AUD-032): kanał, odbiorca jako id, kod błędu; bez nazw, adresów i wartości glikemii. Nieudana wysyłka – `warn` (AUD-008)
       const chOut = d.ch[keyOf(t)];
       ctx.log[chOut === 'failed' || chOut === 'blocked' ? 'warn' : 'info']({ tick: tickId, alert_id: String(r.id), instance_id: r.instance_id, rule: r.rule, channel: t.channel.kind, channel_id: t.channel.id, outcome: chOut ?? null, ...(chOut === 'failed' ? { error: lastError } : chOut === 'skipped' ? { error: fresh.at(-1)?.error ?? null } : {}) }, 'alerts: delivery');
+      await saveProgress();
     }
     // ten sam adres co właściciela ma już list od odbiorcy (z linkiem „Zajmuję się”: właściciel dodaje siebie właśnie po to) – drugiego na ten adres nie wysyłamy (QA Q9)
     const ownerCovered = targets.some((t) => t.channel.kind === 'email' && sameMailbox(t.channel.address, x.account_email) && d.ch[keyOf(t)] === 'ok');
@@ -1403,49 +1450,67 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
       emailQueued = true;
       fresh.push({ recipient: null, channel: null, kind: 'email', name: x.account_email, status: 'sent' });
       ctx.log.info({ tick: tickId, alert_id: String(r.id), instance_id: r.instance_id, rule: r.rule, channel: 'email_account', outcome: 'ok' }, 'alerts: delivery');
+      await saveProgress();
     }
   }
-  const okNow = Object.keys(d.kinds).length + (d.email ? 1 : 0);
-  if (isAlarm && okNow > okBefore) {
-    await ctx.db.query(
-      'UPDATE alert_state SET last_sent_at=$3 WHERE instance_id=$1 AND rule=$2 AND since <= $4 AND (last_sent_at IS NULL OR last_sent_at < $3)',
-      [r.instance_id, r.rule, now, r.at],
-    );
-  }
-  const loc: 'pl' | 'en' = x?.locale?.startsWith('pl') ? 'pl' : 'en';
-  const delivered = deliveredText(d, loc, order);
-  // Tylko nowi odbiorcy tej próby – ponowienie nie dubluje zdarzeń osób już zapisanych w delivery.
-  const recordFresh = async (tx: Queryable) => {
-    for (const f of fresh) {
-      if (f.status === 'sent' || f.status === 'delivered') {
-        await tx.query(
-          `INSERT INTO alert_events(alert_id, action, actor_name, channel, at) VALUES ($1,'delivered',$2,$3,$4)`,
-          [r.id, f.name, f.kind, now],
-        );
-      }
-      if (x) await recordDelivery(tx, { alertId: r.id, accountId: x.account_id, recipientId: f.recipient?.id ?? null, channelId: f.channel?.id ?? null, kind: f.kind, recipientName: f.name, status: f.status, error: f.error ?? null, providerRef: f.providerRef ?? null, at: now });
-    }
-  };
+  const okNow = okCount();
+  const delivered = deliveredNow();
   if (pending && !over && attempt < DELIVERY_ATTEMPTS) {
-    await withTx(ctx.db, async (tx) => {
-      await tx.query(
-        `UPDATE alert_log SET attempts=$2, next_attempt_at=$3, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6 WHERE id=$1`,
-        [r.id, attempt, new Date(now.getTime() + Math.max(RETRY_BASE_MS * 2 ** (attempt - 1), retryAfterMs)), JSON.stringify(d), delivered, lastError],
-      );
-      await recordFresh(tx);
-    });
+    await ctx.db.query(
+      `UPDATE alert_log SET next_attempt_at=$2, claimed_until=NULL, delivery=$3::jsonb, delivered=$4, last_error=$5 WHERE id=$1`,
+      [r.id, new Date(now.getTime() + Math.max(RETRY_BASE_MS * 2 ** (attempt - 1), retryAfterMs)), JSON.stringify(d), delivered, lastError],
+    );
+    if (limitHit && x) await smsLimitNotice(ctx, x, now, tickId);
     return { outcome: 'retry', email: emailQueued, ...(botError ? { botError } : {}) };
   }
   const notOk = Object.values(d.ch).filter((s) => s !== 'ok' && s !== 'skipped').length + Object.entries(d.tg).filter(([id, s]) => s !== 'ok' && !Object.keys(d.ch).length && !d.kinds[id]).length;
   const status: Exclude<FlushOutcome, 'retry'> = okNow === 0 ? (notOk === 0 ? 'skipped' : 'failed') : notOk > 0 ? 'partial' : 'sent';
-  await withTx(ctx.db, async (tx) => {
-    await tx.query(
-      `UPDATE alert_log SET status=$2, attempts=$3, next_attempt_at=NULL, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6, sent_at=$7 WHERE id=$1`,
-      [r.id, status, attempt, JSON.stringify(d), delivered, over ? 'episode_over' : lastError, now],
-    );
-    await recordFresh(tx);
-  });
+  await ctx.db.query(
+    `UPDATE alert_log SET status=$2, next_attempt_at=NULL, claimed_until=NULL, delivery=$3::jsonb, delivered=$4, last_error=$5, sent_at=$6 WHERE id=$1`,
+    [r.id, status, JSON.stringify(d), delivered, over ? 'episode_over' : lastError, now],
+  );
+  if (limitHit && x) await smsLimitNotice(ctx, x, now, tickId);
   return { outcome: status, email: emailQueued, ...(botError ? { botError } : {}) };
+}
+
+/** powiadomienie o wyczerpanym limicie SMS (smsLimitNotice): bez danych osoby, z dniem odnowienia limitu */
+function smsLimitText(loc: 'pl' | 'en', limit: number, resetsAt: Date): { title: string; body: string } {
+  const date = resetsAt.toLocaleDateString(loc === 'pl' ? 'pl-PL' : 'en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+  return {
+    title: T(loc, '📵 Limit SMS na ten miesiąc wyczerpany', "📵 This month's SMS limit is used up"),
+    body: T(loc,
+      `Limit planu: ${limit} SMS na miesiąc. Do ${date} alarmy nie idą SMS-em, tylko Telegramem, push i e-mailem; bardzo niski cukier nadal idzie SMS-em. Kto ma tylko SMS, nie dostanie pozostałych alarmów – dodaj mu w panelu Telegram albo powiadomienia push.`,
+      `Plan limit: ${limit} SMS a month. Until ${date} alarms do not go by SMS, only by Telegram, push and e-mail; very low glucose still goes by SMS. Anyone with SMS only will miss the other alarms – add Telegram or push notifications for them in the panel.`),
+  };
+}
+
+/**
+ * Pierwszy SMS pominięty w miesiącu z powodu limitu planu: właściciel konta dostaje JEDNO powiadomienie bezpłatnym kanałem (decyzja właściciela
+ * 8.10.2026, AUD-073) – Telegramem i push, gdy jest odbiorcą z takim kanałem, inaczej e-mailem na potwierdzony adres konta. Raz na miesiąc limitu:
+ * wiersz sms_limit_notices (konto, miesiąc) zakłada tylko pierwszy; gdy nic nie wyszło (brak kanału, chwilowy błąd), wiersz znika i spróbuje
+ * następny pominięty SMS. Treść bez imion, numerów i wartości. Błąd nie przerywa wysyłki alarmów (tylko log).
+ */
+async function smsLimitNotice(ctx: Ctx, x: TargetRow, now: Date, tickId?: string): Promise<void> {
+  const period = monthStart(now);
+  try {
+    if (!(await ctx.db.query('INSERT INTO sms_limit_notices(account_id, period, at) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [x.account_id, period, now])).rowCount) return;
+    const { limit, resetsAt } = await smsUsage(ctx, x.account_id, now);
+    // wiersz z zapytania o dwie kolumny (pg zwraca `any`)
+    const owner = (await ctx.db.query('SELECT id, locale FROM alert_recipients WHERE account_id=$1 AND is_owner ORDER BY created_at LIMIT 1', [x.account_id])).rows[0] as { id: string; locale: string | null } | undefined;
+    const loc: 'pl' | 'en' = (owner?.locale ?? x.locale)?.startsWith('pl') ? 'pl' : 'en';
+    const msg = smsLimitText(loc, limit, resetsAt);
+    const link = `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`;
+    let via: 'telegram_push' | 'email' | null = null;
+    if (owner && (await notifyRecipients(ctx, x.account_id, [owner.id], { html: `<b>${esc(msg.title)}</b>\n${esc(msg.body)}`, title: msg.title, url: link })) > 0) via = 'telegram_push';
+    else if (x.account_verified && (await enqueueEmail(ctx.db, now, {
+      to: x.account_email, template: 'sms_limit_reached', payload: { locale: loc, limit, resetsAt: resetsAt.toISOString(), link },
+      dedupeKey: `sms_limit:${x.account_id}:${period.toISOString().slice(0, 7)}`,
+    }))) via = 'email';
+    if (!via) await ctx.db.query('DELETE FROM sms_limit_notices WHERE account_id=$1 AND period=$2', [x.account_id, period]);
+    ctx.log.info({ tick: tickId, account_id: x.account_id, via }, 'alerts: sms limit notice');
+  } catch (e) {
+    ctx.log.warn({ tick: tickId, account_id: x.account_id, err: (e as Error).message }, 'alerts: sms limit notice failed'); // wyjątek z pg albo nadawcy: Error
+  }
 }
 
 const sameMailbox = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -1694,7 +1759,7 @@ function familyLabel(log: ButtonLog): string {
  * Krótka notka „X zajmuje się” / „X cofa” do reszty rodziny – na każdym kanale, który NIE dostał kopii alarmu do edycji:
  *  - Telegram: czaty bez kopii (kto ma kopię w `delivery.chats`, widzi edycję oryginału – druga wiadomość tylko by ją dublowała),
  *  - push: wszystkie urządzenia (bez przycisków),
- *  - SMS: tylko odbiorcy, którzy dostali ten alarm SMS-em (koszt; liczy się do limitu),
+ *  - SMS: tylko odbiorcy, którzy dostali ten alarm SMS-em (koszt; liczy się do limitu, poza bardzo niskim – jak sam alarm, SMS_OUTSIDE_LIMIT),
  *  - e-mail: nie (alarm e-mailem ma link do panelu z historią).
  * Przy dyżurze (`only_recipient`) nikt jej nie dostaje – reszta rodziny alarmu nie widziała. `actor` = kanał, z którego przyszło kliknięcie.
  */
@@ -1724,10 +1789,11 @@ async function tellFamily(ctx: Ctx, log: ButtonLog, actor: { chatId?: string | n
           smsLeft = u.limit - u.used;
         }
         const from = smsSenderFor(ctx.config, t.channel.address);
-        if (smsLeft <= 0 || !from) continue;
+        const outside = SMS_OUTSIDE_LIMIT.includes(log.rule);
+        if ((smsLeft <= 0 && !outside) || !from) continue;
         const res = await ctx.sms.send(t.channel.address, `${ctx.config.brand}: ${plain}`, { from });
         if (res.ok) {
-          smsLeft--;
+          if (!outside) smsLeft--;
           await recordDelivery(ctx.db, { alertId: log.id, accountId: log.account_id, recipientId: t.recipient.id, channelId: t.channel.id, kind: 'sms', recipientName: t.recipient.name, status: 'sent', providerRef: res.providerRef, at: now });
         }
         break;

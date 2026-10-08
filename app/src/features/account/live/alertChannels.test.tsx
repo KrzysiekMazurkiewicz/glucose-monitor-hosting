@@ -77,6 +77,8 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     expect(within(ch).getByTestId('alerts-push-unsupported')).toHaveTextContent('nie obsługuje push');
     expect(within(ch).getByTestId('alerts-push-iphone')).toHaveTextContent('Nie przeszkadzać');
     expect(within(ch).getByTestId('alerts-sms-usage')).toHaveTextContent('Limit SMS-ów na ten miesiąc wyczerpany');
+    // PR-12: "very low" still goes by SMS after the limit is used up
+    expect(within(ch).getByTestId('alerts-sms-usage')).toHaveTextContent('Bardzo niski cukier dalej idzie SMS-em');
     const low = screen.getByTestId('alert-rule-low');
     for (const name of [/Push dla „Niski cukier”/, /Telegram dla „Niski cukier”/, /SMS dla „Niski cukier”/, /E-mail dla „Niski cukier”/]) expect(within(low).getByRole('button', { name })).toBeInTheDocument();
     expect(within(low).getByRole('button', { name: /SMS dla „Niski cukier”/ })).toHaveAttribute('aria-pressed', 'true');
