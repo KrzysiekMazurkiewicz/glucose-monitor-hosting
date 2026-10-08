@@ -25,7 +25,11 @@ import type {
   AdminLimitsPreviewRequest,
   AdminLimitsUpdate,
   AdminLimitsUpdateResult,
+  AdminAttentionDto,
   AdminWebhookDto,
+  AdminWebhookPageDto,
+  AdminWebhookQueueStatus,
+  AdminWebhookRetryDto,
   InstanceDto,
   AdminCustomersQuery,
   AdminLoginRequest,
@@ -3458,11 +3462,33 @@ export class MockApi implements GlucoApi {
     return structuredClone(instancesOf(this.db.adminCustomers, this.adminCapacity()));
   }
 
+  /** the billing events of the mock, newest first, with what the admin did to them in this session (approve / reject / retry take them out of manual_review and failed) */
+  private webhookRows(): AdminWebhookDto[] {
+    const done = new Map<string, string>();
+    for (const l of [...this.console().logs].reverse()) if (l.text.startsWith('webhook:')) done.set(l.target, l.text.slice('webhook:'.length));
+    const base = this.console().webhooks ?? webhooksOf(this.db.adminCustomers, Date.now());
+    return [...base]
+      .sort((a, b) => b.id - a.id)
+      .map((w) => {
+        const d = done.get(String(w.id));
+        if (!d) return w;
+        return d === 'reject' ? { ...w, status: 'rejected', resolution: 'rejected' } : { ...w, status: 'processed', lastError: null, resolution: d === 'approve' ? 'approve' : w.resolution };
+      });
+  }
+
+  /** the preview: the 50 latest events of any status (what waits for a human is read by status) */
   async listAdminWebhooks(o?: CallOptions): Promise<AdminWebhookDto[]> {
     await this.gate(o);
     this.requireAdmin();
-    const resolved = this.console().logs.filter((l) => l.text.startsWith('webhook:')).map((l) => l.target);
-    return webhooksOf(this.db.adminCustomers, Date.now()).map((w) => (resolved.includes(String(w.id)) ? { ...w, status: 'processed', resolution: 'approve' } : w));
+    return structuredClone(this.webhookRows().slice(0, 50));
+  }
+
+  async listAdminWebhooksByStatus(q: { status: AdminWebhookQueueStatus; limit?: number; offset?: number }, o?: CallOptions): Promise<AdminWebhookPageDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    const all = this.webhookRows().filter((w) => w.status === q.status);
+    const offset = q.offset ?? 0;
+    return structuredClone({ items: all.slice(offset, offset + (q.limit ?? 50)), total: all.length });
   }
 
   async resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<void> {
@@ -3473,6 +3499,48 @@ export class MockApi implements GlucoApi {
     void reason;
     this.console().logs.unshift({ id: `l_wh_${id}`, at: new Date().toISOString(), who: 'admin', text: `webhook:${resolution}`, target: String(id) });
     this.persist(this.db);
+  }
+
+  /** POST /admin/webhooks/{id}/retry: owner of the panel only; 404 webhook_event_not_found; 409 not_failed (also for a repeat); the event ends processed */
+  async retryAdminWebhook(id: number): Promise<AdminWebhookRetryDto> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    if ((this.db.adminStaffRole ?? 'owner') !== 'owner') fail('forbidden', 403, 'Only the owner of the panel can process a failed event again');
+    const ev = this.webhookRows().find((w) => w.id === id);
+    if (!ev) fail('webhook_event_not_found', 404, 'No such event');
+    if (ev.status !== 'failed') fail('not_failed', 409, 'Only an event that failed can be processed again');
+    this.console().logs.unshift({ id: `l_wh_${id}`, at: new Date().toISOString(), who: 'admin', text: 'webhook:retry', target: String(id) });
+    this.persist(this.db);
+    return { id, status: 'processed' };
+  }
+
+  /** POST /admin/subscriptions/{id}/retry-provisioning: only a failed set-up (409 transition_not_allowed otherwise); the customer goes back to "being created" */
+  async retryAdminProvisioning(subscriptionId: string): Promise<void> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    const row = this.adminRow(subscriptionId);
+    if (!row.provisioningFailed) fail('transition_not_allowed', 409, 'Only failed provisioning can be retried');
+    row.provisioningFailed = false;
+    row.accountStatus = 'pending';
+    row.instanceState = 'provisioning';
+    this.db.events.unshift({ id: nextId(this.db, 'evt'), type: 'admin.subscription.provisioning_retried', subject: row.subdomain, occurredAt: new Date().toISOString() });
+    this.persist(this.db);
+  }
+
+  /** GET /admin/attention: the same four sources as the server (events to review, failed events, failed set-ups, failed provider orders) */
+  async getAdminAttention(o?: CallOptions): Promise<AdminAttentionDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    const events = this.webhookRows();
+    const sources = [
+      { key: 'manualReview', count: events.filter((w) => w.status === 'manual_review').length },
+      { key: 'failedWebhooks', count: events.filter((w) => w.status === 'failed').length },
+      { key: 'failedProvisioning', count: this.db.adminCustomers.filter((c) => c.provisioningFailed).length },
+      { key: 'failedCancellations', count: this.console().failedCancellations ?? 0 },
+    ];
+    return { total: sources.reduce((a, s) => a + s.count, 0), sources };
   }
 
   async getAdminServers(o?: CallOptions): Promise<AdminServersDto> {

@@ -8,13 +8,14 @@ import { formatMoney, moneyCurrency } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
 import type { ConsoleText } from '../consoleText';
+import type { AttentionData } from './attention';
 
 /* the admin console's shared data and small building blocks (1:1 the "Panel admina" mock-up) */
 
 export type Screen = 'overview' | 'clients' | 'resources' | 'grants' | 'payments' | 'builds' | 'backups' | 'logs' | 'pricing' | 'settings';
 export const SCREENS: Screen[] = ['overview', 'clients', 'resources', 'grants', 'payments', 'builds', 'backups', 'logs', 'pricing', 'settings'];
 
-export type ClientStatus = 'active' | 'trial' | 'failed' | 'unpaid' | 'granted' | 'suspended';
+export type ClientStatus = 'active' | 'trial' | 'failed' | 'unpaid' | 'granted' | 'suspended' | 'provisionFailed';
 
 export interface ConsoleData {
   T: ConsoleText;
@@ -28,6 +29,8 @@ export interface ConsoleData {
   activity: Async<AdminActivityDto | null>;
   /** GET /v1/admin/backups: the "needs attention" list takes its `alerts[]` from here; null = the server has no backup panel (503 backup_not_configured) */
   backups: Async<HostBackupPanelDto | null>;
+  /** the cases that wait for a human (events by status, the server's counts): "needs attention", the top bar and Payments read them; an action reloads them */
+  attention: AttentionData;
   q: string;
   openClient: (subscriptionId: string) => void;
   openGrant: (subscriptionId?: string) => void;
@@ -60,6 +63,8 @@ export function useNarrow(maxPx = 767): boolean {
 /** the status pill of a client in the mock-up's words */
 export function statusOf(c: AdminCustomerDto, grants: AdminGrantDto[] | null | undefined): ClientStatus {
   if (c.accountStatus === 'suspended') return 'suspended';
+  // the client status of a failed set-up is only "pending" (backend client-status.ts), so the console reads the internal state (AUD-175)
+  if (c.provisioningFailed) return 'provisionFailed';
   if (c.accountStatus === 'past_due') return c.billingMode === 'manual_renewal' ? 'unpaid' : 'failed';
   if (grants?.some((g) => g.subscriptionId === c.id)) return 'granted';
   if (c.plan === 'trial') return 'trial';
@@ -73,6 +78,7 @@ export const STATUS_TONE: Record<ClientStatus, string> = {
   unpaid: 'bg-[#FBF0DE] text-[#9A5B10]',
   granted: 'bg-[#EEEAF6] text-[#5B4A8A]',
   suspended: 'bg-[#ECE8DF] text-[#4A5654]',
+  provisionFailed: 'bg-[#FBE4E4] text-[#B42A2A]',
 };
 
 /** tones of the region state and of the state of a server in the registry (same palette as the client status) */

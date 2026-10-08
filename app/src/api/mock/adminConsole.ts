@@ -44,6 +44,10 @@ export interface MockConsole {
   grants: AdminGrantDto[];
   notes: Record<string, string>;
   logs: AdminLogDto[];
+  /** billing events instead of the five demo ones (`webhooksOf`) – lets a scenario hold more than the 50 the preview shows */
+  webhooks?: AdminWebhookDto[];
+  /** provider orders that failed after several attempts (GET /v1/admin/attention → failedCancellations); the demo has none */
+  failedCancellations?: number;
 }
 
 /** a stable number 0..1 from a string */

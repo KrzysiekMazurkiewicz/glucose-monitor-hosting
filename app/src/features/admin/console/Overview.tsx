@@ -1,36 +1,76 @@
+import { useState } from 'react';
 import { Link } from 'react-router';
 import { useApi } from '@/api/context';
-import type { AdminRegionsDto, AdminRevenueDto, AdminServersDto, AdminWebhookDto } from '@/api/types';
+import type { AdminRegionsDto, AdminRevenueDto, AdminServersDto } from '@/api/types';
+import { ProblemAlert } from '@/components/ProblemAlert';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
 import { backupAttention, type BackupAttentionItem } from './backupAlerts';
-import { card, linePath, mono, money, PageTitle, pct, Pill, REGION_TONE, Kpi, Section, statusOf, useConsole } from './shared';
+import { card, linePath, mono, money, PageTitle, pct, Pill, REGION_TONE, Kpi, Section, statusOf, useConsole, type Screen } from './shared';
 
 /* Przegląd – KPIs, servers now, what needs attention, client activity, most CPU, beta seats */
 
-export interface AttentionItem { key: string; dot: string; t: string; d: string; act: string; go: () => void }
+/** `n` = how many cases the row stands for (a summary row counts the rest of a source); the counters add them up, a row without it is one case */
+export interface AttentionItem { key: string; dot: string; t: string; d: string; act: string; go: () => void; n?: number }
+
+/** the number of cases behind the rows (the counter in the top bar and the card of the overview) */
+export const attentionCount = (items: AttentionItem[]): number => items.reduce((a, i) => a + (i.n ?? 1), 0);
+
+/** where a summary row of a source of the server leads (the source's own screen; anything this console does not know yet goes to Payments) */
+const SOURCE_SCREEN: Record<string, Screen> = { manualReview: 'payments', failedWebhooks: 'payments', failedProvisioning: 'clients', failedCancellations: 'logs' };
+
+/** the first rows of the list are shown; "Show the other" opens the rest (an incident can bring dozens of cases) */
+const ATTENTION_ROWS = 8;
 
 /**
- * the "needs attention" list: failed / unpaid payments, refunds, unhealthy instances, webhooks to review, hot nodes, and the alerts of the backup manifest
- * (critical ones first of all, warnings last; a server without the backup panel, or one older than `alerts[]`, adds none)
+ * the "needs attention" list: failed / unpaid payments, clients whose set-up failed, refunds, unhealthy instances, billing events that wait for a human, hot nodes,
+ * and the alerts of the backup manifest (critical ones first of all, warnings last; a server without the backup panel, or one older than `alerts[]`, adds none).
+ * The billing events are read by status (manual_review, failed), never cut out of the latest 50 (AUD-020). Whatever the server counts beyond the rows listed here
+ * (a page that is not the whole queue, a client the loaded list does not hold, a source this console has no rows for, e.g. failed provider orders) is one summary
+ * row per source, so a case that waits for a human does not disappear from the list.
  */
-export function useAttention(servers: AdminServersDto | null | undefined, webhooks: AdminWebhookDto[] | null | undefined): AttentionItem[] {
-  const { T, lang, customers, refunds, instances, grants, backups, openClient, go } = useConsole();
+export function useAttention(servers: AdminServersDto | null | undefined): AttentionItem[] {
+  const { T, lang, customers, refunds, instances, grants, backups, attention, openClient, go } = useConsole();
   const out: AttentionItem[] = [];
+  /** rows listed per source of the server, to see what is left over */
+  const listed: Record<string, number> = { manualReview: 0, failedWebhooks: 0, failedProvisioning: 0 };
   for (const c of customers.data ?? []) {
     const st = statusOf(c, grants.data);
     if (st === 'failed') out.push({ key: `f${c.id}`, dot: '#B42A2A', t: T.att.failed, d: fill(T.att.failedD, { email: c.email }), act: T.open, go: () => openClient(c.id) });
     if (st === 'unpaid') out.push({ key: `u${c.id}`, dot: '#C77A12', t: T.att.unpaid, d: fill(T.att.unpaidD, { email: c.email }), act: T.open, go: () => openClient(c.id) });
+    if (st === 'provisionFailed') {
+      listed.failedProvisioning! += 1;
+      out.push({ key: `pf${c.id}`, dot: '#B42A2A', t: T.att.provisionFailed, d: fill(T.att.provisionFailedD, { email: c.email }), act: T.open, go: () => openClient(c.id) });
+    }
   }
   for (const c of refunds.data ?? []) {
     for (const p of c.unrefundedPayments) out.push({ key: `r${p.id}`, dot: '#C77A12', t: fill(T.att.refund, { amount: money(p.amountMinor, p.currency, lang) }), d: fill(T.att.refundD, { email: c.email }), act: T.nav.payments, go: () => go('payments') });
   }
+  const byId = new Map((customers.data ?? []).map((c) => [c.id, c]));
   for (const i of instances.data?.items ?? []) {
     if (i.status === 'running' && i.healthy === false) out.push({ key: `i${i.id}`, dot: '#B42A2A', t: T.att.down, d: fill(T.att.downD, { host: i.subdomain }), act: T.nav.resources, go: () => go('resources') });
+    // an instance that was not created while its subscription is not failed (a failed subscription has its own row above, and one the loaded list lacks is left to the summary row)
+    const owner = i.subscriptionId ? byId.get(i.subscriptionId) : undefined;
+    if (i.status === 'failed' && owner && !owner.provisioningFailed) out.push({ key: `if${i.id}`, dot: '#B42A2A', t: T.att.instanceFailed, d: fill(T.att.instanceFailedD, { host: i.subdomain }), act: T.nav.resources, go: () => go('resources') });
   }
-  for (const w of webhooks ?? []) {
-    if (w.status === 'manual_review' || w.status === 'failed') out.push({ key: `w${w.id}`, dot: '#C77A12', t: T.att.webhook, d: fill(T.att.webhookD, { type: w.type, error: w.lastError ?? w.status }), act: T.nav.payments, go: () => go('payments') });
+  const events = (page: typeof attention.review.data, failed: boolean, source: string) => {
+    for (const w of page?.items ?? []) {
+      listed[source]! += 1;
+      out.push({ key: `w${w.id}`, dot: failed ? '#B42A2A' : '#C77A12', t: failed ? T.att.webhookFailed : T.att.webhook, d: fill(T.att.webhookD, { type: w.type, error: w.lastError ?? w.status }), act: T.nav.payments, go: () => go('payments') });
+    }
+  };
+  events(attention.review.data, false, 'manualReview');
+  events(attention.failed.data, true, 'failedWebhooks');
+  // what the server counts beyond the rows above: the queues' totals first (they need no /attention), then the server's own counts, which win when larger
+  const counted = new Map<string, number>([['manualReview', attention.review.data?.total ?? 0], ['failedWebhooks', attention.failed.data?.total ?? 0]]);
+  for (const s of attention.counts.data?.sources ?? []) counted.set(s.key, Math.max(s.count, counted.get(s.key) ?? 0));
+  for (const [key, count] of counted) {
+    const rest = count - (listed[key] ?? 0);
+    if (rest <= 0) continue;
+    const src = T.att.source[key] ?? T.att.source.other!;
+    const screen = SOURCE_SCREEN[key] ?? 'payments';
+    out.push({ key: `s:${key}`, dot: key === 'manualReview' ? '#C77A12' : '#B42A2A', t: fill(src.t, { n: rest }), d: fill(src.d, { key, n: rest }), act: T.nav[screen], go: () => go(screen), n: rest });
   }
   for (const n of servers?.nodes ?? []) {
     if (n.status !== 'ok') out.push({ key: `n${n.name}`, dot: '#C77A12', t: fill(T.att.node, { node: n.name, pct: n.cpuPct }), d: T.att.nodeD, act: T.nav.resources, go: () => go('resources') });
@@ -43,13 +83,16 @@ export function useAttention(servers: AdminServersDto | null | undefined, webhoo
 }
 
 export function Overview() {
-  const { T, lang, customers, instances, grants, activity, openClient, go } = useConsole();
+  const { T, lang, customers, instances, grants, activity, attention, openClient, go } = useConsole();
   const api = useApi();
   const servers = useAsync<AdminServersDto>((signal) => api.getAdminServers({ signal }), [api]);
   const regions = useAsync<AdminRegionsDto>((signal) => api.getAdminRegions({ signal }), [api]);
   const revenue = useAsync<AdminRevenueDto>((signal) => api.getAdminRevenue({ signal }), [api]);
-  const webhooks = useAsync<AdminWebhookDto[]>((signal) => api.listAdminWebhooks({ signal }), [api]);
-  const att = useAttention(servers.data, webhooks.data);
+  const att = useAttention(servers.data);
+  const cases = attentionCount(att);
+  const [allRows, setAllRows] = useState(false);
+  // a read of the cases that failed is said aloud: the list may then miss a case that waits for a human
+  const attError = [attention.review, attention.failed, attention.counts].find((a) => a.status === 'error');
   const rows = customers.data ?? [];
   const items = instances.data?.items ?? [];
   const cap = instances.data?.capacity;
@@ -72,7 +115,7 @@ export function Overview() {
         <Kpi label={T.kpi.mrr} value={revenue.data ? money(revenue.data.mrrMinor, revenue.data.currency, lang) : '—'} sub={revenue.data ? fill(T.kpi.mrrSub, { v: nf.format(atRisk) }) : T.kpi.mrrNone} subClass={revenue.data && atRisk ? 'text-[#B42A2A]' : undefined} onClick={() => go('payments')} />
         <Kpi label={T.kpi.trial} value={String(trial)} sub={T.kpi.trialSub} subClass="text-[#2A5DA8]" onClick={() => go('clients')} />
         <Kpi label={T.kpi.grants} value={grants.data ? String(grants.data.length) : '—'} sub={grants.data ? fill(T.kpi.grantsSub, { v: money(grantValue, 'PLN', lang) }) : T.kpi.mrrNone} subClass="text-[#5B4A8A]" onClick={() => go('grants')} />
-        <Kpi label={T.kpi.attention} value={String(att.length)} sub={T.kpi.attentionSub} subClass="text-[#9A5B10]" />
+        <Kpi label={T.kpi.attention} value={String(cases)} sub={T.kpi.attentionSub} subClass="text-[#9A5B10]" />
       </div>
 
       <div className="flex flex-wrap items-stretch gap-4">
@@ -128,11 +171,12 @@ export function Overview() {
         <section className={cn(card, 'flex-[1_1_320px]')} aria-labelledby="adm-att-h" data-testid="admin-attention">
           <div className="flex items-center justify-between px-5 pb-2.5 pt-5">
             <h2 id="adm-att-h" className="m-0 text-[1rem] font-extrabold">{T.attentionH}</h2>
-            <span className="rounded-full bg-[#FBE4E4] px-[9px] py-0.5 text-[0.75rem] font-bold text-[#B42A2A]">{att.length}</span>
+            <span className="rounded-full bg-[#FBE4E4] px-[9px] py-0.5 text-[0.75rem] font-bold text-[#B42A2A]">{cases}</span>
           </div>
-          {!att.length ? <p className="m-0 border-t border-border px-5 py-4 text-[0.875rem] text-muted">{T.attentionNone}</p> : null}
+          {attError ? <div className="border-t border-border px-5 py-3" data-testid="admin-attention-error"><ProblemAlert problem={attError.error!} onRetry={attention.reload} title={T.att.error} className="mb-0!" /></div> : null}
+          {!att.length && !attError ? <p className="m-0 border-t border-border px-5 py-4 text-[0.875rem] text-muted">{T.attentionNone}</p> : null}
           <ul className="m-0 list-none p-0">
-            {att.slice(0, 8).map((a) => (
+            {att.slice(0, allRows ? att.length : ATTENTION_ROWS).map((a) => (
               <li key={a.key} className="flex items-center gap-3 border-t border-border px-5 py-3" data-testid="admin-attention-item" data-key={a.key}>
                 <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ background: a.dot }} />
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5"><span className="text-[0.875rem] font-bold">{a.t}</span><span className="truncate text-[0.75rem] text-muted">{a.d}</span></div>
@@ -140,6 +184,11 @@ export function Overview() {
               </li>
             ))}
           </ul>
+          {att.length > ATTENTION_ROWS ? (
+            <button type="button" onClick={() => setAllRows((v) => !v)} aria-expanded={allRows} className="border-t border-border px-5 py-3 text-left text-[0.8rem] font-semibold text-primary hover:underline" data-testid="admin-attention-more">
+              {allRows ? T.att.less : fill(T.att.more, { n: att.length - ATTENTION_ROWS })}
+            </button>
+          ) : null}
         </section>
       </div>
 

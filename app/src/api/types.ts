@@ -211,6 +211,10 @@ export type ProblemCode =
   | 'invalid_signature'
   | 'webhook_event_not_found'
   | 'not_in_review'
+  /** 409 POST /v1/admin/webhooks/{id}/retry: the event is not `failed` (any more) – also for the second of two clicks */
+  | 'not_failed'
+  /** 502 POST /v1/admin/webhooks/{id}/retry: the event threw again; the error is on the event (`attempts`, `lastError`) and it stays `failed` */
+  | 'webhook_retry_failed'
   /* generic Fastify errors (backend/src/api/problem.ts): 400 malformed request, 413, 415 */
   | 'bad_request'
   | 'payload_too_large'
@@ -1295,6 +1299,8 @@ export interface AdminCustomerDto {
   unrefundedPayments: UnrefundedPaymentDto[];
   /** true ⇔ unrefundedPayments is not empty (openapi: a boolean, not an array) */
   paidWhileAdminSuspended: boolean;
+  /** the set-up of the service failed (AdminAccount `subscription.status` = `failed`): the customer waits for a Nightscout that does not exist. Missing on a backend that does not send the internal status */
+  provisioningFailed?: boolean;
   /** the country of the account (AdminAccount `country`: ISO 3166-1 alpha-2, null = none yet) */
   country: string | null;
   /** the data region of the person of this subscription (AdminAccount `region`, e.g. `eu-central`; null = no person yet). Not the region of the country: a country never moves a person that exists */
@@ -1652,6 +1658,27 @@ export interface AdminWebhookDto {
   attempts: number;
   lastError: string | null;
   resolution: string | null;
+}
+
+/** the statuses of billing events that wait for a human (GET /v1/admin/webhooks?status=…) */
+export type AdminWebhookQueueStatus = 'manual_review' | 'failed';
+
+/** GET /v1/admin/webhooks?status=&limit=&offset=: one page, newest first, and how many events there are in all in that status (AUD-020) */
+export interface AdminWebhookPageDto {
+  items: AdminWebhookDto[];
+  total: number;
+}
+
+/** POST /v1/admin/webhooks/{id}/retry → 200: the status after the event was processed again (`manual_review` = the amount still does not match) */
+export interface AdminWebhookRetryDto {
+  id: number;
+  status: string;
+}
+
+/** GET /v1/admin/attention: the open cases the server counts from its own list of sources (PR-19); a client must cope with an unknown `key` */
+export interface AdminAttentionDto {
+  total: number;
+  sources: { key: string; count: number }[];
 }
 
 /** GET /v1/admin/aaps/builds */

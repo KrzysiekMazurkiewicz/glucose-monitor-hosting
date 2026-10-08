@@ -1,4 +1,4 @@
-import { Loader2, Mail, Pause, Play, Trash2 } from 'lucide-react';
+import { Loader2, Mail, Pause, Play, RotateCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
@@ -51,6 +51,23 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
       setProblem(toProblem(e));
     } finally {
       setBusy(false);
+    }
+  }
+
+  /** POST /v1/admin/subscriptions/{id}/retry-provisioning: a set-up that failed (after a payment) starts again; reloads also when the server refuses (somebody was first) */
+  async function retryProvisioning() {
+    if (busy) return;
+    setBusy(true);
+    setProblem(null);
+    try {
+      await api.retryAdminProvisioning(subscriptionId);
+      toast(T.retryProvDone);
+    } catch (e) {
+      setProblem(toProblem(e));
+    } finally {
+      setBusy(false);
+      reloadAll();
+      detail.reload();
     }
   }
 
@@ -110,6 +127,11 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
                   <b>{T.grantActive}</b> {fill(grant.until ? T.grantLine : T.grantLineForever, { plan: T.plans[grant.plan], people: plural(T.people, grant.people, lang), reason: T.reasons[grant.reason], until: grant.until ? formatDate(grant.until, lang) : '' })}
                 </p>
               ) : null}
+              {c.provisioningFailed ? (
+                <p className="m-0 rounded-xl border border-[#EBC3C3] bg-[#FDF1F1] px-4 py-3 text-[0.8rem] text-[#8A2020] dark:border-[#6b2f2f] dark:bg-[#2a1717] dark:text-[#FF8A7A]" data-testid="adm-prov-failed">
+                  <b>{T.status.provisionFailed}.</b> {T.provFailedP}
+                </p>
+              ) : null}
               {c.paidWhileAdminSuspended ? (
                 <p className="m-0 rounded-xl border border-[#EBD3A6] bg-[#FDF8EE] px-4 py-3 text-[0.8rem] text-[#7A4A0C] dark:border-[#6b5428] dark:bg-[#2a2416] dark:text-[#F0C987]">
                   <b>{t('a_refund_badge')}</b>{refundSum ? ` · ${money(refundSum, c.unrefundedPayments[0]!.currency, lang)}` : ''} — {t('a_refund_p')}
@@ -120,6 +142,12 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
               </dl>
               <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={() => openGrant(c.id)} className={cn(btnGhost, 'border-[#C9BEE3] text-[#5B4A8A] dark:text-[#C9BEE3]')}>{T.grant}</button>
+                {c.provisioningFailed ? (
+                  <Button size="sm" variant="primary" disabled={busy} onClick={() => void retryProvisioning()} data-testid="adm-retry-provisioning">
+                    <RotateCw aria-hidden="true" className="h-4 w-4" />
+                    {T.retryProv}
+                  </Button>
+                ) : null}
                 <a href={`mailto:${c.email}`} className={cn(btnGhost, 'inline-flex items-center gap-1.5 text-foreground no-underline')}><Mail aria-hidden="true" className="h-4 w-4" />{T.sendMail}</a>
                 <Button
                   size="sm"

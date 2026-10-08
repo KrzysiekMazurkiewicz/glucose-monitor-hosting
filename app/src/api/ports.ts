@@ -26,7 +26,11 @@ import type {
   AdminLimitsPreviewRequest,
   AdminLimitsUpdate,
   AdminLimitsUpdateResult,
+  AdminAttentionDto,
   AdminWebhookDto,
+  AdminWebhookPageDto,
+  AdminWebhookQueueStatus,
+  AdminWebhookRetryDto,
   AdminLoginRequest,
   MarkRefundedResultDto,
   AdminCustomersQuery,
@@ -466,8 +470,16 @@ export interface GlucoApi {
   /* admin console – contract: src/api/ADMIN-API.md */
   /** GET /v1/admin/instances (real; metrics only where measured) */
   listAdminInstances(o?: CallOptions): Promise<AdminInstancesDto>;
-  /** GET /v1/admin/webhooks (real) */
+  /** GET /v1/admin/webhooks?limit=50 (real): the 50 latest events of any status, a preview only – what waits for a human is read by status (`listAdminWebhooksByStatus`) */
   listAdminWebhooks(o?: CallOptions): Promise<AdminWebhookDto[]>;
+  /** GET /v1/admin/webhooks?status=&limit=&offset= (real): the events in one status, newest first, paged, with the total – so a case older than the latest 50 never falls out of view (AUD-020) */
+  listAdminWebhooksByStatus(q: { status: AdminWebhookQueueStatus; limit?: number; offset?: number }, o?: CallOptions): Promise<AdminWebhookPageDto>;
+  /** POST /v1/admin/webhooks/{id}/retry (real, owner of the panel only): a `failed` event is processed again, once (409 `not_failed` when it is not failed any more); 502 `webhook_retry_failed` when it throws again */
+  retryAdminWebhook(id: number): Promise<AdminWebhookRetryDto>;
+  /** POST /v1/admin/subscriptions/{id}/retry-provisioning (real): a failed set-up starts again (409 `transition_not_allowed` when the subscription is not failed) */
+  retryAdminProvisioning(subscriptionId: string): Promise<void>;
+  /** GET /v1/admin/attention (real): counts of the open cases from the server's own list of sources (events to review, failed events, failed set-ups, failed provider orders) */
+  getAdminAttention(o?: CallOptions): Promise<AdminAttentionDto>;
   /** POST /v1/admin/webhooks/{id}/resolve (real) – manual review: approve = apply, reject = record without effect */
   resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<void>;
   /** GET /v1/admin/servers (nodes with their region and the server registry, read-only) */

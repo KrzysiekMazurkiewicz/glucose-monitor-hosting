@@ -25,7 +25,8 @@ import { Backups } from './console/Backups';
 import { ClientDrawer } from './console/ClientDrawer';
 import { Clients } from './console/Clients';
 import { GrantDialog, Grants } from './console/Grants';
-import { Overview, useAttention } from './console/Overview';
+import { attentionCount, Overview, useAttention } from './console/Overview';
+import { useAttentionData } from './console/attention';
 import { Payments } from './console/Payments';
 import { Resources } from './console/Resources';
 import { btnPrimary, ConsoleCtx, SCREENS, type ConsoleData, type Screen, useConsole } from './console/shared';
@@ -99,6 +100,8 @@ function AdminConsole() {
   const activity = useAsync((s) => notInBackendAsNull(api.getAdminActivity({ signal: s })), [api]);
   // the manifest of the backup container: its `alerts[]` join the "needs attention" list (a failed read just leaves the list without them)
   const backups = useAsync((s) => backupsNotConfiguredAsNull(api.getHostBackups({ signal: s })), [api]);
+  // the cases that wait for a human: billing events by status (not the latest 50) and the server's counts; "needs attention", the top bar and Payments share them
+  const attention = useAttentionData();
   const reloadBackups = backups.reload;
   useEffect(() => {
     const id = window.setInterval(reloadBackups, BACKUPS_REFRESH_MS);
@@ -115,11 +118,12 @@ function AdminConsole() {
     grants,
     activity,
     backups,
+    attention,
     q: debounced,
     openClient: (sub) => setParams((p) => { const n = new URLSearchParams(p); n.set('client', sub); return n; }),
     openGrant: (sub) => setGrantFor({ sub }),
     go: (s) => { setMenu(false); nav(s === 'overview' ? '/admin' : `/admin/${s}`); },
-    reloadAll: () => { customers.reload(); refunds.reload(); instances.reload(); grants.reload(); activity.reload(); backups.reload(); },
+    reloadAll: () => { customers.reload(); refunds.reload(); instances.reload(); grants.reload(); activity.reload(); backups.reload(); attention.reload(); },
   };
 
   if (!screen) return <Navigate to="/admin" replace />;
@@ -239,10 +243,11 @@ function Sidebar({ screen, open, onClose }: { screen: Screen; open: boolean; onC
 }
 
 function Topbar({ q, setQ, onMenu }: { q: string; setQ: (v: string) => void; onMenu: () => void }) {
-  const { T, lang, openGrant, go } = useConsole();
-  const api = useApi();
-  const webhooks = useAsync((s) => api.listAdminWebhooks({ signal: s }), [api]);
-  const att = useAttention(null, webhooks.data);
+  const { T, lang, openGrant, go, attention } = useConsole();
+  const att = useAttention(null);
+  const cases = attentionCount(att);
+  // a read of the cases that failed is not "all normal": the overview then says what could not be read, and offers to read it again
+  const unread = [attention.review, attention.failed, attention.counts].some((a) => a.status === 'error');
   const date = new Intl.DateTimeFormat(lang, { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date());
   return (
     <header className="sticky top-0 z-40 flex items-center gap-3 border-b border-border bg-surface/95 px-4 py-3 backdrop-blur-sm sm:px-8">
@@ -260,9 +265,9 @@ function Topbar({ q, setQ, onMenu }: { q: string; setQ: (v: string) => void; onM
           className="h-10 w-full rounded-[11px] border border-border bg-surface2/60 pl-9 pr-3 text-[0.875rem]"
         />
       </div>
-      <button type="button" onClick={() => go('overview')} className={cn('hidden h-8 items-center gap-2 whitespace-nowrap rounded-full px-3 text-[0.75rem] font-bold md:flex', att.length ? 'bg-[#FBF0DE] text-[#9A5B10]' : 'bg-[#E4F4EC] text-[#0B7A52]')} data-testid="admin-health">
-        <span aria-hidden="true" className={cn('h-2 w-2 rounded-full', att.length ? 'bg-[#C77A12]' : 'bg-[#16A36E]')} />
-        {att.length ? fill(T.toCheck, { n: att.length }) : T.allOk}
+      <button type="button" onClick={() => go('overview')} className={cn('hidden h-8 items-center gap-2 whitespace-nowrap rounded-full px-3 text-[0.75rem] font-bold md:flex', cases || unread ? 'bg-[#FBF0DE] text-[#9A5B10]' : 'bg-[#E4F4EC] text-[#0B7A52]')} data-testid="admin-health">
+        <span aria-hidden="true" className={cn('h-2 w-2 rounded-full', cases || unread ? 'bg-[#C77A12]' : 'bg-[#16A36E]')} />
+        {cases ? fill(T.toCheck, { n: cases }) : unread ? T.att.unread : T.allOk}
       </button>
       <span className="ml-auto hidden whitespace-nowrap text-[0.8rem] text-muted first-letter:uppercase xl:inline">{date}</span>
       <button type="button" onClick={() => openGrant()} className={cn(btnPrimary, 'ml-auto shrink-0 xl:ml-0')} data-testid="admin-grant-open">{T.grant}</button>

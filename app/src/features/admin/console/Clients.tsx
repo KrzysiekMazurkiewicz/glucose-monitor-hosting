@@ -11,7 +11,7 @@ import { agoText, btnGhost, card, money, mb, PageTitle, pct, Pill, REGION_PILL, 
 /* Klienci – filters with counts, the client table (email, people, plan, status, resources, activity, MRR); a row opens the drawer */
 
 type Filter = 'all' | ClientStatus | 'refund';
-const FILTERS: Filter[] = ['all', 'active', 'trial', 'failed', 'unpaid', 'granted', 'suspended', 'refund'];
+const FILTERS: Filter[] = ['all', 'active', 'trial', 'failed', 'unpaid', 'granted', 'suspended', 'provisionFailed', 'refund'];
 
 export function initialsOf(email: string): string {
   const name = email.split('@')[0] ?? '';

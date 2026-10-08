@@ -992,3 +992,65 @@ describe('HTTP adapter – admin console', () => {
     expect(JSON.parse(String(calls.find((c) => c.url.endsWith('/note'))?.init.body))).toEqual({ note: 'hi' });
   });
 });
+
+describe('HTTP adapter – cases that wait for a human (PR-19: AUD-020, AUD-061, AUD-175)', () => {
+  const ev = (id: number, status: string) => ({ id, provider: 'stripe', eventId: `evt_${id}`, type: 'invoice.paid', status, receivedAt: '2026-10-01T10:00:00Z', processedAt: null, attempts: 3, lastError: null, resolution: null });
+
+  it('the events of one status are asked for by status, with a page and the total (not cut out of the latest 50)', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ items: [ev(5, 'manual_review')], total: 61 }));
+    const api = createHttpApi('', { fetchImpl });
+    expect(await api.listAdminWebhooksByStatus({ status: 'manual_review' })).toEqual({ items: [ev(5, 'manual_review')], total: 61 });
+    await api.listAdminWebhooksByStatus({ status: 'failed', limit: 20, offset: 40 });
+    expect(real(calls).map((c) => `${c.init.method} ${c.url}`)).toEqual([
+      'GET /v1/admin/webhooks?status=manual_review&limit=50&offset=0',
+      'GET /v1/admin/webhooks?status=failed&limit=20&offset=40',
+    ]);
+    // the preview stays the 50 latest of any status
+    await api.listAdminWebhooks();
+    expect(real(calls).at(-1)?.url).toBe('/v1/admin/webhooks?limit=50');
+  });
+
+  it('a server that does not send `total` yet: the total is what the page holds', async () => {
+    const { fetchImpl } = fakeFetch(() => json({ items: [ev(1, 'failed'), ev(2, 'failed')] }));
+    expect(await createHttpApi('', { fetchImpl }).listAdminWebhooksByStatus({ status: 'failed' })).toEqual({ items: [ev(1, 'failed'), ev(2, 'failed')], total: 2 });
+  });
+
+  it('POST /v1/admin/webhooks/{id}/retry – no body, CSRF header, returns the status after the run; 409 not_failed and 502 webhook_retry_failed keep their codes', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ id: 7, status: 'processed' }));
+    expect(await createHttpApi('', { fetchImpl }).retryAdminWebhook(7)).toEqual({ id: 7, status: 'processed' });
+    expect(calls[0]?.url).toBe('/v1/admin/webhooks/7/retry');
+    expect(calls[0]?.init.method).toBe('POST');
+    expect(calls[0]?.init.body).toBeUndefined();
+    expect(hdr(calls[0])['X-CSRF-Token']).toBe('csrf-test');
+    for (const [status, code] of [[409, 'not_failed'], [502, 'webhook_retry_failed'], [403, 'forbidden']] as const) {
+      const r = fakeFetch(() => json({ title: 'x', status, code }, status, 'application/problem+json'));
+      await expect(createHttpApi('', { fetchImpl: r.fetchImpl }).retryAdminWebhook(7)).rejects.toMatchObject({ problem: { status, code } });
+    }
+  });
+
+  it('POST /v1/admin/subscriptions/{id}/retry-provisioning – the method the console lacked (AUD-175), no body, CSRF header', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ id: 'sub 1', status: 'pending' }));
+    await expect(createHttpApi('', { fetchImpl }).retryAdminProvisioning('sub 1')).resolves.toBeUndefined();
+    expect(calls[0]?.url).toBe('/v1/admin/subscriptions/sub%201/retry-provisioning');
+    expect(calls[0]?.init.method).toBe('POST');
+    expect(calls[0]?.init.body).toBeUndefined();
+    expect(hdr(calls[0])['X-CSRF-Token']).toBe('csrf-test');
+  });
+
+  it('GET /v1/admin/attention returns the counts as they are', async () => {
+    const body = { total: 3, sources: [{ key: 'manualReview', count: 2 }, { key: 'failedCancellations', count: 1 }] };
+    const { fetchImpl, calls } = fakeFetch(() => json(body));
+    expect(await createHttpApi('', { fetchImpl }).getAdminAttention()).toEqual(body);
+    expect(calls[0]?.url).toBe('/v1/admin/attention');
+  });
+
+  it('GET /v1/admin/accounts: a subscription in the internal state `failed` is marked as a failed set-up (its client status is only "pending")', async () => {
+    const account = (id: string, status: string, clientStatus: string) => ({
+      id: `acc_${id}`, email: `${id}@x.test`, subdomain: id,
+      subscription: { id: `sub_${id}`, status, clientStatus, billingMode: 'recurring', planId: 'standard-month-eur', suspendedByAdmin: false },
+    });
+    const { fetchImpl } = fakeFetch(() => json({ items: [account('bad', 'failed', 'pending'), account('slow', 'provisioning', 'pending'), account('ok', 'active', 'active')] }));
+    const rows = await createHttpApi('', { fetchImpl }).listAdminCustomers({ status: 'all' });
+    expect(rows.map((r) => [r.subdomain, r.accountStatus, r.provisioningFailed])).toEqual([['bad', 'pending', true], ['slow', 'pending', false], ['ok', 'active', false]]);
+  });
+});
