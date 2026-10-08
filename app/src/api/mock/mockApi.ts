@@ -211,6 +211,23 @@ function fail(code: ProblemCode, status: number, title: string, extra: Partial<P
   throw new ApiError(makeProblem(code, status, title, extra));
 }
 
+/** backend `api/screen-gate.ts` (AUD-027): 403 `screen_not_entitled` with the key of the first screen when the person has none of the screens of the call */
+function screenOf(sub: SubscriptionDto, ...screens: [string, ...string[]]): void {
+  if (screens.some((k) => (sub.entitlements ?? []).some((e) => e.key === `screen_${k}`))) return;
+  fail('screen_not_entitled', 403, `This subscription does not include the ${screens[0]} screen`, { feature: `screen_${screens[0]}` });
+}
+
+/** backend `alertsSwitchOff`: without Notifications only switching rules off, the free rules (no data, urgent low) and switching quiet hours off pass */
+function alertsSwitchOff(b: AlertsUpdate): boolean {
+  return (b.rules !== undefined || b.quiet !== undefined) && (b.rules ?? []).every((r) => !r.enabled || RULE_DEFS[r.rule]?.free === true) && (!b.quiet || !b.quiet.enabled);
+}
+
+/** backend `shiftsSwitchOff`: without On-call only switching the roster or the night report off passes */
+function shiftsSwitchOff(b: ShiftsInput): boolean {
+  const set = Object.entries(b).filter(([, v]) => v !== undefined);
+  return set.length > 0 && set.every(([k, v]) => (k === 'enabled' || k === 'nightReport') && v === false);
+}
+
 function invalid(errors: FieldProblem[]): never {
   throw new ApiError(
     makeProblem('validation_error', 422, 'Validation failed', { detail: 'One or more fields are invalid.', errors }),
@@ -1337,6 +1354,19 @@ export class MockApi implements GlucoApi {
     return { subscription: this.db.subscription!, instance: this.db.instance };
   }
 
+  /** backend `screen-gate.ts` on a route of the account (a list of every person, the on-call roster): one person with the screen is enough; no people – nothing to gate */
+  private accountScreen(screen: string): void {
+    const people = this.slots().filter((x) => x.instance && x.subscription.status !== 'deleted');
+    if (people.length && !people.some((x) => (x.subscription.entitlements ?? []).some((e) => e.key === `screen_${screen}`))) {
+      fail('screen_not_entitled', 403, `This subscription does not include the ${screen} screen`, { feature: `screen_${screen}` });
+    }
+  }
+
+  /** the subscription of a person of the account (a record's owner) */
+  private subById(id: string | null | undefined): SubscriptionDto | undefined {
+    return this.slots().find((x) => x.subscription.id === id)?.subscription;
+  }
+
   private ownEntries(subId: string): JournalEntryDto[] {
     this.db.journal ??= {};
     return (this.db.journal[subId] ??= []);
@@ -1361,6 +1391,7 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     if (q.days !== undefined && (q.days < 1 || q.days > 90 || !Number.isInteger(q.days))) invalid([{ field: 'days', code: 'too_big' }]);
     const slot = this.slotOf(q.subscriptionId);
+    screenOf(slot.subscription, 'journal');
     return structuredClone(buildJournal(slot, this.ownEntries(slot.subscription.id), q, Date.now()));
   }
 
@@ -1369,12 +1400,15 @@ export class MockApi implements GlucoApi {
     this.requireSession();
     if (q.days !== undefined && (q.days < 7 || q.days > 90 || !Number.isInteger(q.days))) invalid([{ field: 'days', code: 'too_small' }]);
     const slot = this.slotOf(q.subscriptionId);
+    screenOf(slot.subscription, 'meals');
     return structuredClone(buildMealCards(slot, this.ownEntries(slot.subscription.id), q.days ?? 90, Date.now()));
   }
 
   async createJournalEntry(input: JournalEntryInput, key?: string, subscriptionId?: string): Promise<JournalEntryDto> {
     return this.idem(key, 'journal', { ...input, subscriptionId: subscriptionId ?? null }, () => {
       const slot = this.slotOf(subscriptionId);
+      // an entry is added from Logbook, Today and Therapy
+      screenOf(slot.subscription, 'journal', 'today', 'therapy');
       const e = { ...input, tags: normalizeTags(input.tags) };
       this.assertEntry(e);
       const own = this.ownEntries(slot.subscription.id);
@@ -1399,6 +1433,8 @@ export class MockApi implements GlucoApi {
     this.csrfCheck();
     this.requireSession();
     const { list, index } = this.findEntry(id);
+    const owner = this.subById(this.subOfEntry(id));
+    if (owner) screenOf(owner, 'journal', 'today', 'therapy');
     const cur = list[index]!;
     const next: JournalEntryDto = { ...cur, ...patch, tags: patch.tags ? normalizeTags(patch.tags) : cur.tags } as JournalEntryDto;
     this.assertEntry({ ...next, kind: cur.kind });
@@ -1412,6 +1448,8 @@ export class MockApi implements GlucoApi {
     this.csrfCheck();
     this.requireSession();
     const { list, index } = this.findEntry(id);
+    const owner = this.subById(this.subOfEntry(id));
+    if (owner) screenOf(owner, 'journal', 'today', 'therapy');
     list.splice(index, 1);
     this.persist(this.db);
   }
@@ -1624,7 +1662,8 @@ export class MockApi implements GlucoApi {
 
   async exportMedsCsv(q: { subscriptionId?: string; days?: number }): Promise<string> {
     await this.gate();
-    const slot = this.medsSlot(q.subscriptionId);
+    // like the backend: the CSV of one's own data works without `screen_meds` (AUD-027)
+    const slot = this.slotOf(q.subscriptionId);
     const days = q.days ?? 90;
     if (!Number.isInteger(days) || days < 1 || days > 1095) invalid([{ field: 'days', code: 'custom', message: 'days must be 1 to 1095' }]);
     return `\ufeff${buildMedsCsv(slot, this.medsOf(slot.subscription.id), this.ownEntries(slot.subscription.id), days, Date.now())}`;
@@ -1635,6 +1674,7 @@ export class MockApi implements GlucoApi {
     const days = q.days ?? 14;
     if (![14, 30, 90].includes(days)) invalid([{ field: 'days', code: 'custom', message: 'days: 14, 30 or 90' }]);
     const slot = this.slotOf(q.subscriptionId);
+    screenOf(slot.subscription, 'reports');
     const id = slot.subscription.id;
     const p = this.prefsOf(id);
     const therapy = p.readTherapy ? buildTherapy(slot, this.ownEntries(id), { loop: this.hasLoop(id), readTherapy: true, days, loopState: null }, Date.now()).avg : null;
@@ -1727,6 +1767,7 @@ export class MockApi implements GlucoApi {
   async listDataSources(o?: CallOptions): Promise<DataSourcesDto> {
     await this.gate(o);
     this.requireSession();
+    this.accountScreen('sources');
     return { items: this.slots().filter((s) => s.instance).map((s) => this.sourceView(s)), regions: { linkup: MockApi.LINKUP_REGIONS, dexcomshare: MockApi.DEXCOM_REGIONS } };
   }
 
@@ -1734,6 +1775,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'sources');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     if (slot.instance.state !== 'online') fail('instance_not_running', 409, 'The Nightscout of this person is not running – resume it first');
     const id = slot.subscription.id;
@@ -1765,6 +1807,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'sources');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const d = this.db.dataSources?.[slot.subscription.id];
     if (d && d.kind !== 'uploader') {
@@ -1779,6 +1822,7 @@ export class MockApi implements GlucoApi {
   async getUploaderConfig(subscriptionId?: string, o?: CallOptions): Promise<UploaderConfigDto> {
     await this.gate(o);
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'sources');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const apiSecret = `demo-secret-${slot.instance.subdomain}`;
     const host = slot.instance.url.replace(/^https:\/\//, '');
@@ -1804,6 +1848,7 @@ export class MockApi implements GlucoApi {
   async listSchool(o?: CallOptions): Promise<{ items: SchoolCardDto[] }> {
     await this.gate(o);
     this.requireSession();
+    this.accountScreen('school');
     return { items: this.slots().filter((s) => s.instance).map((s) => this.schoolView(s.subscription.id)) };
   }
 
@@ -1811,6 +1856,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'school');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const errors: FieldProblem[] = [];
     if (body.lowThreshold < 55 || body.lowThreshold > 100) errors.push({ field: 'lowThreshold', code: 'too_small', message: '55–100' });
@@ -1829,6 +1875,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'school');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const id = slot.subscription.id;
     const map = (this.db.school ??= {});
@@ -1855,6 +1902,8 @@ export class MockApi implements GlucoApi {
     const entry = Object.entries(this.db.school ?? {}).find(([, r]) => r.token === token && Date.parse(schoolExpiry(r)) > Date.now());
     if (!entry) return fail('not_found', 404, 'This link does not work');
     const [subId, row] = entry;
+    // like the backend: the person lost the School pack – the same 404 (AUD-027)
+    if (!(this.subById(subId)?.entitlements ?? []).some((e) => e.key === 'screen_school')) return fail('not_found', 404, 'This link does not work');
     row.viewedAt = new Date().toISOString();
     this.persist(this.db);
     const g = mockGlucose(this.slots()).find((x) => x.subscriptionId === subId);
@@ -2012,6 +2061,7 @@ export class MockApi implements GlucoApi {
   async getShifts(o?: CallOptions): Promise<ShiftsDto> {
     await this.gate(o);
     this.requireSession();
+    this.accountScreen('shifts');
     return this.shiftsNow();
   }
 
@@ -2024,6 +2074,7 @@ export class MockApi implements GlucoApi {
   async updateShifts(body: ShiftsInput): Promise<ShiftsDto> {
     await this.gate();
     this.csrfCheck();
+    if (!shiftsSwitchOff(body)) this.accountScreen('shifts');
     const cur = this.db.shifts ?? emptyShifts();
     const next = { ...cur, ...Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined)) };
     if (next.dayStart >= next.nightStart) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'nightStart', code: 'order', message: 'The night shift must start after the day shift' }] });
@@ -2036,6 +2087,7 @@ export class MockApi implements GlucoApi {
   async setShiftOverride(body: { day: string; slot: ShiftSlot; recipientId: string | null }): Promise<ShiftsDto> {
     await this.gate();
     this.csrfCheck();
+    this.accountScreen('shifts');
     const today = todayLocal();
     if (body.day < addDays(today, -1) || body.day > addDays(today, 14)) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'day', code: 'out_of_range', message: 'From yesterday to 14 days ahead' }] });
     if (body.recipientId) this.checkRecipients([{ field: 'recipientId', id: body.recipientId }]);
@@ -2080,6 +2132,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'share');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const errors: FieldProblem[] = [];
     if (!body.label.trim() || body.label.trim().length > 40) errors.push({ field: 'label', code: 'too_small', message: '1–40 characters' });
@@ -2115,6 +2168,8 @@ export class MockApi implements GlucoApi {
     this.csrfCheck();
     const l = (this.db.share ?? []).find((x) => x.id === id);
     if (!l) return fail('share_not_found', 404, 'No such link');
+    const owner = this.subById(l.subscriptionId);
+    if (owner) screenOf(owner, 'share');
     Object.assign(l, { pinFails: 0, failSince: null, lockedUntil: null, pinLocks: 0, pinBlocked: false });
     this.persist(this.db);
     return this.shareRow(l);
@@ -2124,6 +2179,8 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     const l = (this.db.share ?? []).find((x) => x.token === token && (!x.expiresAt || Date.parse(x.expiresAt) > Date.now()));
     if (!l) return fail('not_found', 404, 'This link does not work');
+    // like the backend: the person lost Sharing – the same 404, before the PIN is looked at (AUD-027)
+    if (!(this.subById(l.subscriptionId)?.entitlements ?? []).some((e) => e.key === 'screen_share')) return fail('not_found', 404, 'This link does not work');
     if (l.pin) {
       const now = Date.now();
       const pinLength = l.pin.length;
@@ -2226,6 +2283,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    if (!alertsSwitchOff(body)) screenOf(slot.subscription, 'alerts');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const id = slot.subscription.id;
     const a = this.alertsDb();
@@ -2796,12 +2854,14 @@ export class MockApi implements GlucoApi {
   async listGear(o?: CallOptions): Promise<GearListDto> {
     await this.gate(o);
     this.requireSession();
+    this.accountScreen('gear');
     return { items: this.slots().filter((s) => s.instance).map((s) => this.gearOf(s.subscription.id)) };
   }
 
   async setSupplyItem(body: SupplyItemUpdate, subscriptionId?: string): Promise<GearDto> {
     await this.gate();
     this.csrfCheck();
+    screenOf(this.slotOf(subscriptionId).subscription, 'gear');
     if (!SUPPLY_ITEMS.includes(body.item)) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'item', code: 'invalid_enum_value', message: 'Unknown item' }] });
     const errors: FieldProblem[] = [];
     if (body.count !== null && (!Number.isInteger(body.count) || body.count < 0 || body.count > 999)) errors.push({ field: 'count', code: 'too_small', message: '0–999' });
@@ -2817,6 +2877,7 @@ export class MockApi implements GlucoApi {
 
   async addSupplyDelivery(body: SupplyDelivery, key?: string, subscriptionId?: string): Promise<GearDto> {
     return this.idem(key, 'gear-delivery', { ...body, subscriptionId: subscriptionId ?? null }, () => {
+      screenOf(this.slotOf(subscriptionId).subscription, 'gear');
       const items = SUPPLY_ITEMS.filter((k) => body[k] !== undefined);
       if (!items.length || items.some((k) => !Number.isInteger(body[k]) || body[k]! < 1 || body[k]! > 999)) {
         fail('validation_error', 422, 'Request validation failed', { errors: [{ field: items[0] ?? '(body)', code: 'too_small', message: '1–999' }] });
@@ -2836,6 +2897,8 @@ export class MockApi implements GlucoApi {
   async setSupplyReminder(body: SupplyReminderUpdate, subscriptionId?: string): Promise<GearDto> {
     await this.gate();
     this.csrfCheck();
+    // switching the reminder off never depends on the plan
+    if (body.enabled !== false) screenOf(this.slotOf(subscriptionId).subscription, 'gear');
     if (!Number.isInteger(body.daysBefore) || body.daysBefore < 1 || body.daysBefore > 60) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'daysBefore', code: 'too_small', message: '1–60' }] });
     const { id, s } = this.suppliesOf(subscriptionId);
     s.reminder = { enabled: body.enabled, daysBefore: body.daysBefore };
@@ -2879,6 +2942,7 @@ export class MockApi implements GlucoApi {
   async getTherapy(q: { subscriptionId?: string; days?: number }, o?: CallOptions): Promise<TherapyDto> {
     await this.gate(o);
     const slot = this.slotOf(q.subscriptionId);
+    screenOf(slot.subscription, 'therapy');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const id = slot.subscription.id;
     const loop = this.hasLoop(id);
@@ -2891,6 +2955,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'therapy');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const id = slot.subscription.id;
     if (this.hasLoop(id) && body.confirmLoop !== true) fail('loop_detected', 409, 'This person uses a closed loop – confirm that the profile goes to Nightscout and is activated in the loop app');
@@ -3238,9 +3303,12 @@ export class MockApi implements GlucoApi {
   }
 
   private findQuestion(id: string): { list: VisitQuestionDto[]; index: number } {
-    for (const list of Object.values(this.db.questions ?? {})) {
+    for (const [sub, list] of Object.entries(this.db.questions ?? {})) {
       const index = list.findIndex((x) => x.id === id);
-      if (index >= 0) return { list, index };
+      if (index < 0) continue;
+      const owner = this.subById(sub);
+      if (owner) screenOf(owner, 'reports');
+      return { list, index };
     }
     return fail('question_not_found', 404, 'No such question');
   }
@@ -3249,6 +3317,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'reports');
     const t = text.trim();
     if (!t || t.length > 200) invalid([{ field: 'text', code: t ? 'too_big' : 'too_small' }]);
     this.db.questions ??= {};

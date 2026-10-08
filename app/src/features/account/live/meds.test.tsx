@@ -434,22 +434,22 @@ describe('Edit and delete: a second click confirms', () => {
 describe('People, the plan, the export and the languages', () => {
   it('each person has their own list; a person without the screen in the plan gets a plain message', async () => {
     await setupI18n('pl');
-    const user = userEvent.setup();
     const api = makeApi((db) => {
       twoPeople(db);
       db.others![0]!.subscription.entitlements = (db.others![0]!.subscription.entitlements ?? []).filter((e) => e.key !== 'screen_meds');
     });
     const first = (await api.getSubscription()).id;
     await api.createMedication({ name: 'Lek pierwszej osoby', kind: 'oral', unit: 'mg' }, undefined, first);
-    renderApp(`/dashboard/meds?i=sub_second`, api);
-    const alert = await screen.findByTestId('problem-alert');
-    expect(alert).toHaveAttribute('data-problem-code', 'screen_not_entitled');
-    expect(alert).toHaveTextContent('Ten ekran nie jest w planie tej osoby.');
+    // the person named in the address has no screen in the plan (AUD-025): the plan message, not somebody else's list
+    const page = renderApp(`/dashboard/meds?i=sub_second`, api);
+    expect(await screen.findByTestId('plan-upgrade-prompt')).toHaveTextContent('Leki i pomiary');
     expect(screen.queryByTestId('meds-list')).not.toBeInTheDocument();
+    page.unmount();
 
-    const picker = screen.getByTestId('person-picker');
-    await user.click(within(picker).getAllByRole('button')[0]!);
+    // the screen lists only the people who have it: the first person, with no picker
+    renderApp('/dashboard/meds', api);
     expect(await screen.findByTestId('med-card')).toHaveTextContent('Lek pierwszej osoby');
+    expect(screen.queryByTestId('person-picker')).not.toBeInTheDocument();
     expect(screen.queryByTestId('problem-alert')).not.toBeInTheDocument();
   });
 

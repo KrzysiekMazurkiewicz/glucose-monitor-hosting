@@ -11,6 +11,7 @@ import { ProblemError } from './errors.js';
 import type { Reading } from './glucose.js';
 import { liveSubscriptionSql } from './live-subscriptions.js';
 import { enqueueEmail } from './outbox.js';
+import { hasEntitlement } from './plans.js';
 
 /*
  * Udostępnianie (Opieka › Udostępnianie). Link tylko do odczytu dla jednej osoby – bez logowania i bez konta:
@@ -266,6 +267,7 @@ async function checkPin(ctx: Ctx, l: LinkRow, hash: string, token: string, pin: 
  * GET /v1/share/:token – widok linku (publiczny). Nieznany / odwołany / wygasły = 404.
  * To samo 404 (nie 410: ten kod już oznacza martwy link i nie zdradza, czy konto żyje) gdy subskrypcja jest
  * zawieszona albo w `scheduled_deletion` (żądanie usunięcia i konto zawieszone do purge) albo konto ma `deleted_at`.
+ * Ten sam 404 także wtedy, gdy osoba straciła funkcję Udostępniania (`screen_share`, AUD-027), sprawdzane przed PIN-em: taki link nie mówi, czy PIN był dobry.
  * Link z PIN-em: bez nagłówka X-Share-Pin 401 `pin_required`, zły PIN 401 `pin_invalid`, co piąty błąd w dobie 429 `pin_locked` na 15 min,
  * a po trzeciej blokadzie 429 `pin_locked` z `blocked: true` (do odblokowania przez właściciela w panelu). Szczegóły w `checkPin`.
  */
@@ -274,7 +276,7 @@ export async function sharedView(ctx: Ctx, token: string, pin: string | undefine
   const now = ctx.clock.now();
   const nowMs = now.getTime();
   const r = (await ctx.db.query(
-    `SELECT l.*, i.subdomain, i.settings, a.timezone AS account_tz, g.data->'readings' AS readings
+    `SELECT l.*, s.id AS sub_id, i.subdomain, i.settings, a.timezone AS account_tz, g.data->'readings' AS readings
        FROM share_links l
        JOIN instances i ON i.id = l.instance_id
        JOIN subscriptions s ON s.id = i.subscription_id
@@ -283,8 +285,9 @@ export async function sharedView(ctx: Ctx, token: string, pin: string | undefine
       WHERE l.token_hash = $1 AND (l.expires_at IS NULL OR l.expires_at > $2) AND i.status <> 'deleted'
         AND a.deleted_at IS NULL AND s.status NOT IN ('suspended', 'scheduled_deletion', 'deleted')`,
     [sha256Hex(token), now],
-  )).rows[0] as (LinkRow & { subdomain: string; settings: Record<string, any> | null; account_tz: string | null; readings: Reading[] | null }) | undefined;
+  )).rows[0] as (LinkRow & { sub_id: string; subdomain: string; settings: Record<string, any> | null; account_tz: string | null; readings: Reading[] | null }) | undefined;
   if (!r) throw new ProblemError(404, 'not_found', 'This link does not work');
+  if (!(await hasEntitlement(ctx.db, r.sub_id, 'screen_share', now))) throw new ProblemError(404, 'not_found', 'This link does not work');
   if (r.pin_hash) await checkPin(ctx, r, r.pin_hash, token, pin, now);
   // licznik otwarć: najwyżej raz na 5 min (widok odświeża się co minutę)
   if (!r.viewed_at || nowMs - new Date(r.viewed_at).getTime() > 5 * MIN) await ctx.db.query('UPDATE share_links SET viewed_at=$2, views=views+1 WHERE id=$1', [r.id, now]);

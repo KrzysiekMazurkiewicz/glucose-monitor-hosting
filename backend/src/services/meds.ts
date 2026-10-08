@@ -9,7 +9,7 @@ import { assertScreenEntitled } from './plans.js';
 /*
  * Zdrowie › Leki i pomiary (funkcja planu `screen_meds`). Dane per osoba (subskrypcja), jak Dziennik i Terapia, wszystko zawężone do
  * account_id z sesji; osobę wybiera `subscriptionId` (jak inne /v1/me/*). Każdy odczyt i zapis sprawdza uprawnienie ekranu po stronie
- * serwera (`assertScreenEntitled`): menu ukrywa niewykupiony ekran tylko w interfejsie.
+ * serwera (`assertScreenEntitled`): menu ukrywa niewykupiony ekran tylko w interfejsie. Wyjątek: eksport CSV (własne dane zabiera się zawsze).
  *
  * Granica z Dziennikiem i Nightscoutem (świadomie bez dublowania):
  *  - Dziennik (`journal_entries`) i `ns_treatments` zostają źródłem dawek insuliny dla pętli (bolus do posiłku i korekta), węglowodanów,
@@ -428,9 +428,12 @@ export async function deleteReading(ctx: Ctx, accountId: string, id: string) {
 }
 
 // ------------------------------------------------------------------------------------------------ eksport
-/** CSV leków, przyjęć i pomiarów osoby (czas UTC i lokalny, HbA1c z Dziennika); komórki zabezpieczone przed formułami arkusza */
+/**
+ * CSV leków, przyjęć i pomiarów osoby (czas UTC i lokalny, HbA1c z Dziennika); komórki zabezpieczone przed formułami arkusza.
+ * Bez sprawdzenia ekranu: własne dane można zabrać także po utracie `screen_meds` (decyzja koordynatora 8.10.2026, AUD-027).
+ */
 export async function exportMedsCsv(ctx: Ctx, accountId: string, q: z.infer<typeof medsExportQuery>): Promise<{ filename: string; body: string }> {
-  const t = await entitledTarget(ctx, accountId, q.subscriptionId);
+  const t = await target(ctx, accountId, q.subscriptionId);
   const now = ctx.clock.now().getTime();
   const from = new Date(now - q.days * DAY);
   const to = new Date(now + FUTURE_SLACK_MS);

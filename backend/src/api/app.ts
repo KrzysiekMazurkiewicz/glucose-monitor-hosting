@@ -17,6 +17,7 @@ import { registerAapsAdminRoutes, registerAapsPublicRoutes, registerAapsRoutes }
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerAdminBackupRoutes } from './routes/admin-backups.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
+import { screenGate } from './screen-gate.js';
 import { getMe } from '../services/customer.js';
 import { budgetKey, budgetMax, budgetWindow, RateLimitMetrics, type RateBudgets, type SessionCheck } from './rate-budgets.js';
 
@@ -176,6 +177,8 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
   });
   await app.register(async (s) => {
     s.addHook('preHandler', requireUser);
+    // ekran planu osoby, której dotyczy żądanie (AUD-027): jedna tabela trasa → ekran w screen-gate.ts, test wymaga wpisu dla każdej trasy
+    s.addHook('preHandler', screenGate(ctx));
     await registerMeRoutes(s, ctx);
     await registerAapsRoutes(s, ctx);
   });

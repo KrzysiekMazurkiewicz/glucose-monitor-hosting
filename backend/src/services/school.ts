@@ -8,6 +8,7 @@ import { findLiveSub } from './customer.js';
 import { ProblemError } from './errors.js';
 import type { Reading } from './glucose.js';
 import { liveSubscriptionSql } from './live-subscriptions.js';
+import { hasEntitlement } from './plans.js';
 
 /*
  * Pakiet szkolny (Opieka › Pakiet szkolny). Rodzic wypełnia kartę dziecka (klasa, co robić przy niskim / wysokim cukrze,
@@ -164,13 +165,13 @@ export function schoolStatus(last: Reading | undefined, low: number, high: numbe
 /**
  * GET /v1/school/:token – widok nauczycielki (publiczny, bez logowania; nieznany / wyłączony / wygasły link = 404).
  * Osobna ścieżka niż Udostępnianie. Ten sam 404 (nie 410), gdy subskrypcja jest zawieszona albo w `scheduled_deletion`,
- * albo konto ma `deleted_at` – link nie zdradza, że konto jeszcze istnieje.
+ * albo konto ma `deleted_at` – link nie zdradza, że konto jeszcze istnieje. I tak samo, gdy osoba straciła Pakiet szkolny (`screen_school`, AUD-027).
  */
 export async function teacherView(ctx: Ctx, token: string) {
   if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) throw new ProblemError(404, 'not_found', 'This link does not work');
   const now = ctx.clock.now();
   const r = (await ctx.db.query(
-    `SELECT c.*, i.subdomain, i.settings, i.status AS istatus, g.data->'readings' AS readings
+    `SELECT c.*, s.id AS sub_id, i.subdomain, i.settings, i.status AS istatus, g.data->'readings' AS readings
        FROM school_cards c
        JOIN instances i ON i.id = c.instance_id
        JOIN subscriptions s ON s.id = i.subscription_id
@@ -179,8 +180,9 @@ export async function teacherView(ctx: Ctx, token: string) {
       WHERE c.token_hash = $1 AND c.token_expires_at > $2 AND i.status <> 'deleted'
         AND a.deleted_at IS NULL AND s.status NOT IN ('suspended', 'scheduled_deletion', 'deleted')`,
     [sha256Hex(token), now],
-  )).rows[0] as (CardRow & { subdomain: string; settings: Record<string, any> | null; istatus: string; readings: Reading[] | null }) | undefined;
+  )).rows[0] as (CardRow & { sub_id: string; subdomain: string; settings: Record<string, any> | null; istatus: string; readings: Reading[] | null }) | undefined;
   if (!r) throw new ProblemError(404, 'not_found', 'This link does not work');
+  if (!(await hasEntitlement(ctx.db, r.sub_id, 'screen_school', now))) throw new ProblemError(404, 'not_found', 'This link does not work');
   if (!r.viewed_at || now.getTime() - new Date(r.viewed_at).getTime() > 5 * 60_000) await ctx.db.query('UPDATE school_cards SET viewed_at=$2 WHERE instance_id=$1', [r.instance_id, now]);
   const readings = Array.isArray(r.readings) ? r.readings : [];
   const last = readings.at(-1);
