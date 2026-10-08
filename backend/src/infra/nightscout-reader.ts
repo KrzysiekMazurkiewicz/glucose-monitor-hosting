@@ -17,9 +17,10 @@ export class HttpNightscoutReader implements NightscoutReader {
     return base + (path.startsWith('/') ? path : `/${path}`);
   }
 
-  async get(i: { subdomain: string; apiSecret: string }, path: string): Promise<unknown> {
+  async get(i: { subdomain: string; apiSecret: string }, path: string, opts?: { timeoutMs?: number }): Promise<unknown> {
+    const timeoutMs = opts?.timeoutMs ?? this.timeoutMs;
     const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), this.timeoutMs);
+    const t = setTimeout(() => ctl.abort(), timeoutMs);
     try {
       const res = await fetch(this.urlFor(i.subdomain, path), {
         headers: { 'api-secret': createHash('sha1').update(i.apiSecret).digest('hex'), accept: 'application/json' },
@@ -27,6 +28,10 @@ export class HttpNightscoutReader implements NightscoutReader {
       });
       if (!res.ok) throw new Error(`nightscout ${path.split('?')[0]}: HTTP ${res.status}`);
       return await res.json();
+    } catch (e) {
+      // limit obejmuje też czytanie treści; sam AbortError („This operation was aborted”) nie mówi, które żądanie nie zdążyło
+      if (ctl.signal.aborted) throw new Error(`nightscout ${path.split('?')[0]}: timeout after ${timeoutMs} ms`);
+      throw e;
     } finally {
       clearTimeout(t);
     }
@@ -50,6 +55,9 @@ export class HttpNightscoutReader implements NightscoutReader {
       if (!res.ok) throw new Error(`nightscout ${method} ${path.split('?')[0]}: HTTP ${res.status}`);
       const text = await res.text();
       return text ? JSON.parse(text) : null;
+    } catch (e) {
+      if (ctl.signal.aborted) throw new Error(`nightscout ${method} ${path.split('?')[0]}: timeout after ${this.timeoutMs} ms`);
+      throw e;
     } finally {
       clearTimeout(t);
     }

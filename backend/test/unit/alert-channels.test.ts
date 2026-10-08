@@ -62,6 +62,9 @@ describe('SMS: treść bez wartości glikemii', () => {
     expect(low).toBe('GlucareHub: Zosia – bardzo niski cukier. Odpowiedz 1 = zajmuję się, 2 = drzemka. https://app.example/dashboard/today');
     expect(low).not.toMatch(/52|mg\/dL|mmol/);
     expect(smsText('no_data', { ...o, value: 25, locale: 'en', link: null })).toBe('GlucareHub: Zosia – no readings for 25 min. Reply 1 = on it, 2 = snooze.');
+    // AUD-030: ostatnie pobranie z Nightscouta padło – przyczyna w treści, bez wartości glikemii
+    expect(smsText('no_data', { ...o, value: 25, locale: 'en', link: null, fetchFailed: true })).toBe("GlucareHub: Zosia – no readings for 25 min – we can't fetch data from Nightscout. Reply 1 = on it, 2 = snooze.");
+    expect(smsText('no_data', { ...o, value: 25, link: null, fetchFailed: true })).toBe('GlucareHub: Zosia – brak odczytów od 25 min – nie możemy pobrać danych z Nightscouta. Odpowiedz 1 = zajmuję się, 2 = drzemka.');
     expect(smsText('low', { ...o, onCall: true, link: null })).toContain('Masz dyżur.');
     expect(smsText('low', { ...o, escalated: true, link: null })).toContain('Bez reakcji dyżuru');
     expect(smsText('test', o)).toMatch(/^GlucareHub TEST: Zosia – niski cukier \(przykład\)\. Odpowiedz 1/);

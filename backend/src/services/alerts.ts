@@ -177,8 +177,18 @@ const ARROWS: Record<string, string> = { DoubleUp: '⇈', SingleUp: '↑', Forty
 const fmtG = (mgdl: number, units: 'mg/dl' | 'mmol', loc: 'pl' | 'en') => formatGlucoseShort(mgdl, units, loc === 'pl');
 const T = (loc: 'pl' | 'en', pl: string, en: string) => (loc === 'pl' ? pl : en);
 
+/**
+ * Co zrobić przy „brak odczytów”. `fetchFailed` (AUD-030): ostatnie pobranie z Nightscouta skończyło się błędem (error_at > fetched_at) –
+ * odczyty mogą płynąć, to awaria po stronie serwisu, więc bez rady o telefonie i sensorze.
+ */
+function noDataAdvice(loc: 'pl' | 'en', fetchFailed?: boolean): string {
+  return fetchFailed
+    ? T(loc, 'Nie możemy pobrać danych z Nightscouta (problem po stronie serwisu). Sprawdź cukier w aplikacji CGM.', "We can't fetch data from Nightscout (a problem on the service side). Check glucose in the CGM app.")
+    : T(loc, 'Sprawdź telefon i sensor (zasięg, bateria, aplikacja).', 'Check the phone and the sensor (signal, battery, app).');
+}
+
 /** tytuł i szczegóły (Telegram i e-mail); dane z chwili wysyłki */
-export function alertMessage(rule: AlertRule | 'test', o: { person: string; value: number | null; units: 'mg/dl' | 'mmol'; locale: string; last?: Reading | null; delta5?: number | null }): { title: string; detail: string } {
+export function alertMessage(rule: AlertRule | 'test', o: { person: string; value: number | null; units: 'mg/dl' | 'mmol'; locale: string; last?: Reading | null; delta5?: number | null; fetchFailed?: boolean }): { title: string; detail: string } {
   const loc: 'pl' | 'en' = o.locale?.startsWith('pl') ? 'pl' : 'en';
   const v = o.value ?? 0;
   const g = (x: number) => fmtG(x, o.units, loc);
@@ -194,7 +204,7 @@ export function alertMessage(rule: AlertRule | 'test', o: { person: string; valu
         detail: T(loc, `${d5}\nTo tylko test – tak wygląda alarm. Przyciski poniżej działają.`, `${d5}\nJust a test – this is how an alarm looks. The buttons below work.`),
       };
     }
-    case 'no_data': return { title: T(loc, `⚠️ ${P}: brak odczytów od ${v} min`, `⚠️ ${P}: no readings for ${v} min`), detail: T(loc, 'Sprawdź telefon i sensor (zasięg, bateria, aplikacja).', 'Check the phone and the sensor (signal, battery, app).') };
+    case 'no_data': return { title: T(loc, `⚠️ ${P}: brak odczytów od ${v} min`, `⚠️ ${P}: no readings for ${v} min`), detail: noDataAdvice(loc, o.fetchFailed) };
     case 'urgent_low': return { title: T(loc, `🔴 ${P}: ${g(v)}${arrow} – bardzo niski cukier`, `🔴 ${P}: ${g(v)}${arrow} – very low glucose`), detail: delta };
     case 'low': return { title: T(loc, `🟠 ${P}: ${g(v)}${arrow} – niski cukier`, `🟠 ${P}: ${g(v)}${arrow} – low glucose`), detail: delta };
     case 'high': return { title: T(loc, `🟡 ${P}: ${g(v)}${arrow} – wysoki od 30 min`, `🟡 ${P}: ${g(v)}${arrow} – high for 30 min`), detail: delta };
@@ -240,7 +250,7 @@ const MODE_NOTE_RULES = new Set<string>(['urgent_low', 'low', 'high', 'fast_drop
  */
 export function telegramAlert(rule: AlertRule | 'test' | 'resolved', o: {
   person: string; value: number | null; units: 'mg/dl' | 'mmol'; locale: string; last?: Reading | null; delta5?: number | null;
-  now: number; timeZone: string; ofRule?: AlertRule | null; threshold?: number | null; mode?: { name: string; until: Date | null } | null;
+  now: number; timeZone: string; ofRule?: AlertRule | null; threshold?: number | null; mode?: { name: string; until: Date | null } | null; fetchFailed?: boolean;
 }): string {
   const loc: 'pl' | 'en' = o.locale?.startsWith('pl') ? 'pl' : 'en';
   const g = (x: number) => fmtG(x, o.units, loc);
@@ -282,7 +292,7 @@ export function telegramAlert(rule: AlertRule | 'test' | 'resolved', o: {
     case 'fast_drop':
       return [head(EMOJI.fast_drop, label), o.last ? `<b>${g(o.last[1])}${arrow(o.last)}</b>${change(v)}` : '', ...(o.last ? [when(o.last)] : []), ...modeLine].filter(Boolean).join('\n');
     case 'no_data':
-      return [head(EMOJI.no_data, T(loc, `brak odczytów od ${v} min`, `no readings for ${v} min`)), ...(o.last ? [T(loc, `Ostatni: ${g(o.last[1])} o ${time.format(o.last[0])}`, `Last: ${g(o.last[1])} at ${time.format(o.last[0])}`)] : []), T(loc, 'Sprawdź telefon i sensor (zasięg, bateria, aplikacja).', 'Check the phone and the sensor (signal, battery, app).')].join('\n');
+      return [head(EMOJI.no_data, T(loc, `brak odczytów od ${v} min`, `no readings for ${v} min`)), ...(o.last ? [T(loc, `Ostatni: ${g(o.last[1])} o ${time.format(o.last[0])}`, `Last: ${g(o.last[1])} at ${time.format(o.last[0])}`)] : []), noDataAdvice(loc, o.fetchFailed)].join('\n');
     case 'loop_stale':
       return [head(EMOJI.loop_stale, label), T(loc, `AAPS / Loop nie wysłał statusu od ${v} min.`, `AAPS / Loop has not reported for ${v} min.`), T(loc, 'Sprawdź telefon z pętlą i pompę.', 'Check the loop phone and the pump.')].join('\n');
     case 'sensor_ending':
@@ -948,7 +958,11 @@ const FINAL_CH = new Set<ChOutcome>(['ok', 'blocked', 'gone', 'invalid', 'skippe
  */
 interface Delivery { tg?: Record<string, TgOutcome>; ch?: Record<string, ChOutcome>; kinds?: Record<string, ChannelKind[]>; names?: string[]; email?: 'ok'; messages?: Record<string, string>; chats?: Record<string, string> }
 interface ClaimedRow { id: string; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null; at: Date; value: number | null; telegram: boolean; email: boolean; sms: boolean; push: boolean; attempts: number; delivery: Delivery | null; acked_at: Date | null; only_recipient: string | null; escalated: boolean; mode_name: string | null; mode_until: Date | null; mode_snooze_min: number | null }
-interface TargetRow { subdomain: string; settings: Record<string, any> | null; account_id: string; account_email: string; account_verified: boolean; locale: string; account_tz: string | null; data: GlucoseSnapshot | null; since: Date | null }
+interface TargetRow {
+  subdomain: string; settings: Record<string, any> | null; account_id: string; account_email: string; account_verified: boolean; locale: string; account_tz: string | null; data: GlucoseSnapshot | null; since: Date | null;
+  /** ostatnie pobranie z Nightscouta padło (error_at > fetched_at) – „brak odczytów” w wariancie awarii serwisu (AUD-030) */
+  fetch_failed: boolean;
+}
 type FlushOutcome = 'sent' | 'partial' | 'failed' | 'skipped' | 'retry';
 const CLAIM_COLUMNS = 'id, instance_id, rule, of_rule, at, value, telegram, email, sms, push, attempts, delivery, acked_at, only_recipient, escalated, mode_name, mode_until, mode_snooze_min';
 
@@ -965,7 +979,7 @@ function forRecipient<T extends { locale: string; settings: Record<string, any> 
 }
 
 /** Treść alarmu w Telegramie (HTML), łącznie z dopiskiem dyżuru – ta sama, którą wysyłamy i którą cofnięcie przywraca. */
-async function telegramBody(ctx: Ctx, r: { rule: ClaimedRow['rule']; of_rule: AlertRule | null; value: number | null; only_recipient: string | null; escalated: boolean; instance_id: string; mode_name?: string | null; mode_until?: Date | null }, x: { subdomain: string; settings: Record<string, any> | null; account_id: string; locale: string; account_tz: string | null; data: GlucoseSnapshot | null }, now: Date): Promise<string> {
+async function telegramBody(ctx: Ctx, r: { rule: ClaimedRow['rule']; of_rule: AlertRule | null; value: number | null; only_recipient: string | null; escalated: boolean; instance_id: string; mode_name?: string | null; mode_until?: Date | null }, x: { subdomain: string; settings: Record<string, any> | null; account_id: string; locale: string; account_tz: string | null; data: GlucoseSnapshot | null; fetch_failed?: boolean | null }, now: Date): Promise<string> {
   const loc: 'pl' | 'en' = x.locale?.startsWith('pl') ? 'pl' : 'en';
   const base = messageBase(x, r.value);
   let tgText = telegramAlert(r.rule, { ...base, now: now.getTime(), timeZone: tzOf(x.settings, x.account_tz), ofRule: r.of_rule, mode: r.mode_name ? { name: r.mode_name, until: r.mode_until ? new Date(r.mode_until) : null } : null });
@@ -990,13 +1004,15 @@ async function shiftNote(ctx: Ctx, accountId: string, instanceId: string, rule: 
  * SMS: krótko, bez wartości glikemii (treść nieszyfrowana, u operatora i na ekranie blokady) – osoba, rodzaj alarmu, jak odpowiedzieć.
  * `1` = Zajmuję się, `2` = Drzemka (odpowiedź trafia webhookiem Twilio do handleSmsInbound).
  */
-export function smsText(rule: AlertRule | 'test' | 'resolved', o: { person: string; value: number | null; locale: string; brand: string; ofRule?: AlertRule | null; onCall?: boolean; escalated?: boolean; link?: string | null }): string {
+export function smsText(rule: AlertRule | 'test' | 'resolved', o: { person: string; value: number | null; locale: string; brand: string; ofRule?: AlertRule | null; onCall?: boolean; escalated?: boolean; link?: string | null; fetchFailed?: boolean }): string {
   const loc: 'pl' | 'en' = o.locale?.startsWith('pl') ? 'pl' : 'en';
   const reply = T(loc, 'Odpowiedz 1 = zajmuję się, 2 = drzemka.', 'Reply 1 = on it, 2 = snooze.');
   const link = o.link ? ` ${o.link}` : '';
   if (rule === 'test') return T(loc, `${o.brand} TEST: ${o.person} – niski cukier (przykład). ${reply}`, `${o.brand} TEST: ${o.person} – low glucose (example). ${reply}`);
   if (rule === 'resolved') return T(loc, `${o.brand}: ${o.person} – koniec alarmu: ${ruleLabel(o.ofRule ?? 'low', loc)}.`, `${o.brand}: ${o.person} – alarm over: ${ruleLabel(o.ofRule ?? 'low', loc)}.`);
-  const what = rule === 'no_data' ? T(loc, `brak odczytów od ${o.value ?? 0} min`, `no readings for ${o.value ?? 0} min`) : ruleLabel(rule, loc);
+  const what = rule !== 'no_data' ? ruleLabel(rule, loc)
+    : o.fetchFailed ? T(loc, `brak odczytów od ${o.value ?? 0} min – nie możemy pobrać danych z Nightscouta`, `no readings for ${o.value ?? 0} min – we can't fetch data from Nightscout`)
+      : T(loc, `brak odczytów od ${o.value ?? 0} min`, `no readings for ${o.value ?? 0} min`);
   const note = o.escalated ? T(loc, ' Bez reakcji dyżuru – alarm do wszystkich.', ' No answer from on-call – alarm to everyone.') : o.onCall ? T(loc, ' Masz dyżur.', ' You are on call.') : '';
   return `${o.brand}: ${o.person} – ${what}.${note} ${reply}${link}`;
 }
@@ -1166,7 +1182,7 @@ async function disableChannel(q: Queryable, ch: ChannelRow, now: Date): Promise<
 async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): Promise<{ outcome: FlushOutcome; email: boolean }> {
   const x = (await ctx.db.query(
     `SELECT i.subdomain, i.settings, i.account_id, a.email AS account_email, (a.email_verified_at IS NOT NULL) AS account_verified, a.locale, a.timezone AS account_tz, g.data,
-            (SELECT s.since FROM alert_state s WHERE s.instance_id = i.id AND s.rule = $2) AS since
+            COALESCE(g.error_at > g.fetched_at, false) AS fetch_failed, (SELECT s.since FROM alert_state s WHERE s.instance_id = i.id AND s.rule = $2) AS since
        FROM instances i JOIN accounts a ON a.id = i.account_id LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
       WHERE i.id = $1`,
     [r.instance_id, r.rule],
@@ -1278,7 +1294,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
             fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'sms', name: t.recipient.name, status: 'skipped', error: from ? 'sms_limit' : 'no_sender' });
             break;
           }
-          const text = smsText(r.rule, { person: personOf(x.subdomain), value: r.value, locale: xr.locale, brand: ctx.config.brand, ofRule: r.of_rule, onCall: !!r.only_recipient && isAlarm, escalated: r.escalated, link: isAlarm && panel ? `${panel}/dashboard/today` : null });
+          const text = smsText(r.rule, { person: personOf(x.subdomain), value: r.value, locale: xr.locale, brand: ctx.config.brand, ofRule: r.of_rule, onCall: !!r.only_recipient && isAlarm, escalated: r.escalated, link: isAlarm && panel ? `${panel}/dashboard/today` : null, fetchFailed: x.fetch_failed });
           const res = await ctx.sms!.send(t.channel.address, text, { from, statusCallbackUrl: `${ctx.config.publicApiUrl}/v1/webhooks/twilio/status` });
           if (res.ok) {
             done(t, 'sms', 'ok');
@@ -1394,11 +1410,11 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
 const sameMailbox = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** osoba, wartość alarmu i bieżący odczyt ze skrótu glukozy (strzałka, zmiana w 5 min) */
-function messageBase(x: { subdomain: string; settings: Record<string, any> | null; locale: string; data: GlucoseSnapshot | null }, value: number | null) {
+function messageBase(x: { subdomain: string; settings: Record<string, any> | null; locale: string; data: GlucoseSnapshot | null; fetch_failed?: boolean | null }, value: number | null) {
   const readings = x.data?.readings ?? [];
   const last = readings.at(-1) ?? null;
   const prev = last ? [...readings].reverse().find(([t]) => t <= last[0] - 4 * MIN && t >= last[0] - 6 * MIN) : undefined;
-  return { person: personOf(x.subdomain), value, units: unitsOf(x.settings), locale: x.locale, last, delta5: last && prev ? last[1] - prev[1] : null };
+  return { person: personOf(x.subdomain), value, units: unitsOf(x.settings), locale: x.locale, last, delta5: last && prev ? last[1] - prev[1] : null, fetchFailed: !!x.fetch_failed };
 }
 
 /**
@@ -1410,12 +1426,12 @@ export async function alertMailPayload(ctx: Ctx, p: Record<string, unknown>): Pr
   const id = typeof p.alertId === 'string' && /^\d{1,18}$/.test(p.alertId) ? p.alertId : null;
   const channelId = typeof p.channelId === 'string' && /^[0-9a-f-]{36}$/.test(p.channelId) ? p.channelId : null;
   const x = id ? (await ctx.db.query(
-    `SELECT l.rule, l.value, l.mode_name, l.mode_until, i.subdomain, i.settings, a.locale, a.timezone AS account_tz, g.data
+    `SELECT l.rule, l.value, l.mode_name, l.mode_until, i.subdomain, i.settings, a.locale, a.timezone AS account_tz, g.data, COALESCE(g.error_at > g.fetched_at, false) AS fetch_failed
        FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
        LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
       WHERE l.id = $1`,
     [id],
-  )).rows[0] as { rule: AlertRule | 'test' | 'resolved'; value: number | null; mode_name: string | null; mode_until: Date | null; subdomain: string; settings: Record<string, any> | null; locale: string; account_tz: string | null; data: GlucoseSnapshot | null } | undefined : undefined;
+  )).rows[0] as { rule: AlertRule | 'test' | 'resolved'; value: number | null; mode_name: string | null; mode_until: Date | null; subdomain: string; settings: Record<string, any> | null; locale: string; account_tz: string | null; data: GlucoseSnapshot | null; fetch_failed: boolean } | undefined : undefined;
   const { title: _t, detail: _d, alertId: _a, channelId: _c, ...rest } = p;
   if (!x || x.rule === 'resolved') return rest;
   const rec = channelId ? (await ctx.db.query('SELECT r.locale, r.units FROM alert_channels c JOIN alert_recipients r ON r.id = c.recipient_id WHERE c.id=$1', [channelId])).rows[0] as Pick<RecipientRow, 'locale' | 'units'> | undefined : undefined;
@@ -1588,11 +1604,11 @@ async function linkTelegramChat(ctx: Ctx, accountId: string, recipientId: string
 interface ButtonLog {
   id: string; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null; at: Date; value: number | null;
   only_recipient: string | null; escalated: boolean; delivery: Delivery | null; acked_at: Date | null; account_id: string; subdomain: string;
-  settings: Record<string, any> | null; locale: string; account_tz: string | null; data: GlucoseSnapshot | null;
+  settings: Record<string, any> | null; locale: string; account_tz: string | null; data: GlucoseSnapshot | null; fetch_failed: boolean;
   mode_name: string | null; mode_until: Date | null; mode_snooze_min: number | null;
 }
 const BUTTON_LOG_SQL = `SELECT l.id, l.instance_id, l.rule, l.of_rule, l.at, l.value, l.only_recipient, l.escalated, l.delivery, l.acked_at, l.mode_name, l.mode_until, l.mode_snooze_min,
-            i.account_id, i.subdomain, i.settings, a.locale, a.timezone AS account_tz, g.data
+            i.account_id, i.subdomain, i.settings, a.locale, a.timezone AS account_tz, g.data, COALESCE(g.error_at > g.fetched_at, false) AS fetch_failed
        FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
        LEFT JOIN glucose_snapshots g ON g.instance_id = i.id`;
 

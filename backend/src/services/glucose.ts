@@ -725,6 +725,12 @@ export function incrementTreatments(
 
 const enc = encodeURIComponent;
 const STATS_EVERY_MS = 30 * 60_000;
+/** po błędzie statystyk, profilu albo archiwum następna próba tego etapu najwcześniej po 10 min (nie co tick) */
+const STAGE_RETRY_MS = 10 * 60_000;
+/** po błędzie backfillu 90 dni – najwcześniej po godzinie */
+const BACKFILL_RETRY_MS = 60 * 60_000;
+/** limit czasu żądań backfillu (27 000 odczytów, 5000 wpisów); pozostałe żądania mają domyślny limit czytnika */
+const BACKFILL_TIMEOUT_MS = 20_000;
 /** ile dni archiwum odczytów trzyma (raporty 14 / 30 / 90 dni) */
 export const ARCHIVE_DAYS = 90;
 const TICK_BUDGET_MS = 40_000;
@@ -733,7 +739,30 @@ const CONCURRENCY = 4;
 interface PollRow {
   id: string; subdomain: string; api_secret_enc: string; settings: Record<string, any>; created_at: Date; data: GlucoseSnapshot | null;
   fetched_at: Date | null; error_at: Date | null; stats_at: Date | null; backfilled_at: Date | null; read_therapy: boolean;
+  /** ostatni błąd etapu po zapisie migawki (zerowany po sukcesie etapu) – odkłada następną próbę */
+  stats_error_at: Date | null; profile_error_at: Date | null; archive_error_at: Date | null; backfill_error_at: Date | null;
 }
+
+/** etap pobrania: okno 24 h (entries, treatments, devicestatus) i zapis migawki, potem osobno statystyki, profil, archiwum i backfill */
+type PollStage = 'entries' | 'treatments' | 'devicestatus' | 'snapshot' | 'stats' | 'profile' | 'archive' | 'backfill';
+/** błąd żądania do Nightscouta z etapem i czasem trwania (log `glucose poll: fetch failed`) */
+class PollStageError extends Error {
+  constructor(readonly stage: PollStage, readonly ms: number, readonly original: unknown) {
+    super(String((original as Error)?.message ?? original));
+  }
+}
+/** komunikat do logu: bez treści odpowiedzi (błąd JSON cytuje jej początek – mogą tam być odczyty) */
+function logText(e: unknown): string {
+  const original = e instanceof PollStageError ? e.original : e;
+  if (original instanceof SyntaxError) return 'invalid JSON in response';
+  return clipText(String((original as Error)?.message ?? original), 300);
+}
+/** termin etapu: co `everyMs` od ostatniego sukcesu, a po błędzie najwcześniej po `retryMs` */
+function stageDue(doneAt: Date | null, everyMs: number, failedAt: Date | null, retryMs: number, nowMs: number): boolean {
+  return (!doneAt || nowMs - doneAt.getTime() >= everyMs) && (!failedAt || nowMs - failedAt.getTime() >= retryMs);
+}
+const statsDue = (row: PollRow, nowMs: number) => stageDue(row.stats_at, STATS_EVERY_MS, row.stats_error_at, STAGE_RETRY_MS, nowMs);
+const backfillDue = (row: PollRow, nowMs: number) => stageDue(row.backfilled_at, DAY, row.backfill_error_at, BACKFILL_RETRY_MS, nowMs);
 
 /**
  * Pamięć procesu o tym, co ten orchestrator ostatnio zapisał w migawce instancji – bez nowej kolumny. Pobranie przyrostowe tylko,
@@ -794,7 +823,8 @@ export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): P
   const reader = ctx.nightscout;
   if (!reader) return { polled: 0, failed: 0 };
   const rows = (await ctx.db.query(
-    `SELECT i.id, i.subdomain, i.api_secret_enc, i.settings, i.created_at, g.data, g.fetched_at, g.error_at, g.stats_at, g.backfilled_at, COALESCE(p.read_therapy, true) AS read_therapy
+    `SELECT i.id, i.subdomain, i.api_secret_enc, i.settings, i.created_at, g.data, g.fetched_at, g.error_at, g.stats_at, g.backfilled_at, COALESCE(p.read_therapy, true) AS read_therapy,
+            g.stats_error_at, g.profile_error_at, g.archive_error_at, g.backfill_error_at
        FROM instances i LEFT JOIN glucose_snapshots g ON g.instance_id = i.id LEFT JOIN instance_prefs p ON p.instance_id = i.id
       WHERE i.status = 'running' AND i.host_id = $1 AND i.api_secret_enc IS NOT NULL
       ORDER BY g.fetched_at NULLS FIRST, i.id LIMIT 200`,
@@ -819,11 +849,15 @@ export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): P
   const worker = async () => {
     while (next < due.length && Date.now() - started < budget) {
       const row = due[next++]!;
+      const rowStarted = Date.now();
       try {
         await withInstanceLock(row.id, () => pollOne(ctx, row, m));
         polled++;
       } catch (e) {
         failed++;
+        // migawka nie zapisana: który etap, ile trwał i dlaczego (bez wartości glikemii, bez sekretu i bez subdomeny)
+        const stage = e instanceof PollStageError ? e.stage : 'snapshot';
+        ctx.log.warn({ task: 'glucose', instance_id: row.id, stage, ms: e instanceof PollStageError ? e.ms : Date.now() - rowStarted, err: logText(e) }, 'glucose poll: fetch failed');
         // następny tick tej instancji: pełne okno (pamięć o zapisanej migawce już nie obowiązuje)
         pollMemory.delete(row.id);
         await ctx.db.query(
@@ -852,22 +886,28 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
   const now = ctx.clock.now();
   const nowMs = now.getTime();
   const apiSecret = ctx.secretBox.decrypt(row.api_secret_enc, `instances.api_secret:${row.id}`);
-  const ns = async (path: string, kind: RequestKind = 'stats') => {
+  const ns = async (path: string, kind: RequestKind, stage: PollStage, opts?: { timeoutMs: number }) => {
     m[kind]++;
-    const res = await ctx.nightscout!.get({ subdomain: row.subdomain, apiSecret }, path);
-    if (Array.isArray(res)) m.docs += res.length;
-    return res;
+    const started = Date.now();
+    const i = { subdomain: row.subdomain, apiSecret };
+    try {
+      const res = await (opts ? ctx.nightscout!.get(i, path, opts) : ctx.nightscout!.get(i, path));
+      if (Array.isArray(res)) m.docs += res.length;
+      return res;
+    } catch (e) {
+      throw new PollStageError(stage, Date.now() - started, e);
+    }
   };
   const since24 = nowMs - DAY;
   const plan = planFetch(row, nowMs, since24);
   const mem = pollMemory.get(row.id);
-  const fullEntries = () => ns(`/api/v1/entries/sgv.json?count=${FULL_ENTRIES_COUNT}&find[date][$gte]=${since24}`, 'full');
-  const fullTreatments = () => ns(`/api/v1/treatments.json?count=${FULL_TREATMENTS_COUNT}&find[created_at][$gte]=${enc(new Date(since24).toISOString())}`, 'full');
+  const fullEntries = () => ns(`/api/v1/entries/sgv.json?count=${FULL_ENTRIES_COUNT}&find[date][$gte]=${since24}`, 'full', 'entries');
+  const fullTreatments = () => ns(`/api/v1/treatments.json?count=${FULL_TREATMENTS_COUNT}&find[created_at][$gte]=${enc(new Date(since24).toISOString())}`, 'full', 'treatments');
   const [entries, treatments, devicestatus] = await Promise.all([
-    plan.entriesFrom === null ? fullEntries() : ns(`/api/v1/entries/sgv.json?count=${INCREMENTAL_ENTRIES_COUNT}&find[date][$gte]=${entriesQueryFrom(plan.entriesFrom)}`, 'incremental'),
+    plan.entriesFrom === null ? fullEntries() : ns(`/api/v1/entries/sgv.json?count=${INCREMENTAL_ENTRIES_COUNT}&find[date][$gte]=${entriesQueryFrom(plan.entriesFrom)}`, 'incremental', 'entries'),
     plan.treatmentsFrom === null ? fullTreatments()
-      : ns(`/api/v1/treatments.json?count=${INCREMENTAL_TREATMENTS_COUNT}&find[created_at][$gte]=${enc(new Date(plan.treatmentsFrom).toISOString())}`, 'incremental'),
-    ns('/api/v1/devicestatus.json?count=5', 'devicestatus'),
+      : ns(`/api/v1/treatments.json?count=${INCREMENTAL_TREATMENTS_COUNT}&find[created_at][$gte]=${enc(new Date(plan.treatmentsFrom).toISOString())}`, 'incremental', 'treatments'),
+    ns('/api/v1/devicestatus.json?count=5', 'devicestatus', 'devicestatus'),
   ]);
   const fallback = (reason: IncrementFailure) => { m.fallbacks[reason] = (m.fallbacks[reason] ?? 0) + 1; };
 
@@ -905,83 +945,102 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
     treatmentsMem = { fullAt: nowMs, dense: Array.isArray(raw) && raw.length >= FULL_TREATMENTS_COUNT, rawNewest: newestDocTime(raw, treatmentTime) };
   }
 
-  const statsDue = !row.stats_at || nowMs - row.stats_at.getTime() >= STATS_EVERY_MS;
-  let stats14 = row.data?.stats14 ?? null;
-  let ages: { sensor?: unknown; site?: unknown; insulin?: unknown } = {};
-  if (statsDue) {
-    const from = Math.max(nowMs - 14 * DAY, row.created_at.getTime());
-    const [e14, sensor, sensorChange, site, insulin] = await Promise.all([
-      ns(`/api/v1/entries/sgv.json?count=4500&find[date][$gte]=${from}`),
-      ns(`/api/v1/treatments.json?count=1&find[eventType]=${enc('Sensor Start')}`),
-      ns(`/api/v1/treatments.json?count=1&find[eventType]=${enc('Sensor Change')}`),
-      ns(`/api/v1/treatments.json?count=1&find[eventType]=${enc('Site Change')}`),
-      ns(`/api/v1/treatments.json?count=1&find[eventType]=${enc('Insulin Change')}`),
-    ]);
-    const tz = typeof row.settings?.timezone === 'string' ? row.settings.timezone : 'Europe/Warsaw';
-    stats14 = buildStats(buildReadings(e14), from, nowMs, tz);
-    const newest = [sensor, sensorChange].flatMap((x) => (Array.isArray(x) ? x : [])).sort((a: any, b: any) => (time(b?.created_at) ?? 0) - (time(a?.created_at) ?? 0));
-    ages = { sensor: newest, site, insulin };
-  }
-  // terapia (tylko odczyt, gdy osoba tego nie wyłączyła): profil co 30 min; błąd profilu nie psuje odczytów
-  let profile: TherapyProfile | null | undefined;
-  if (statsDue && row.read_therapy) {
-    try {
-      profile = buildProfile(await ns('/api/v1/profile.json?count=1'));
-    } catch {
-      profile = undefined;
-    }
-  }
-  // zmiany profilu sprzed okna: z Nightscouta co 30 min i od razu, gdy jeszcze ich nie pobrano (undefined = nie wiadomo – panel nie zgaduje
-  // profilu domyślnego); w międzyczasie poprzednie plus te, które właśnie wyszły z okna
+  // zmiany profilu sprzed okna: między pobraniami poprzednie plus te, które właśnie wyszły z okna (undefined = jeszcze nie pobrane – panel
+  // nie zgaduje profilu domyślnego); z Nightscouta odświeża je etap profilu poniżej
   const carried = row.data?.profileBefore;
-  let before = !row.read_therapy ? [] : carried === undefined ? undefined : profileBefore([...carried, ...(row.data?.events ?? [])], since24);
-  if (row.read_therapy && (statsDue || before === undefined)) {
-    try {
-      const raw = await ns(`/api/v1/treatments.json?count=${PROFILE_BEFORE_COUNT}&find[eventType]=${enc('Profile Switch')}&find[created_at][$lt]=${enc(new Date(since24).toISOString())}`);
-      before = profileBefore(buildEvents(raw), since24);
-    } catch {
-      // zostaje poprzednia lista
-    }
-  }
+  const before = !row.read_therapy ? [] : carried === undefined ? undefined : profileBefore([...carried, ...(row.data?.events ?? [])], since24);
+  // AUD-015: migawka 24 h zapisana od razu – statystyki 14 dni, wiek sprzętu i profil zostają z poprzedniej, a odświeżają je etapy niżej;
+  // ich błąd (timeout przy 14 / 90 dniach, archiwum) nie cofa świeżych odczytów i nie wstrzymuje alarmów
   const data: GlucoseSnapshot = {
     readings,
     treatments: lists.treatments,
     loop: buildLoop(devicestatus, nowMs),
-    device: buildDevice(devicestatus, ages, row.data?.device ?? null),
-    stats14,
+    device: buildDevice(devicestatus, {}, row.data?.device ?? null),
+    stats14: row.data?.stats14 ?? null,
     tempBasals: lists.tempBasals,
     events: lists.events,
     profileBefore: before,
   };
-  // archiwum (raporty, dziennik): odczyty nowsze niż ostatni zapisany, wpisy z 24 h; raz na dobę pełne 90 dni wstecz (luki)
-  const lastAt = (await ctx.db.query('SELECT max(at) AS at FROM glucose_readings WHERE instance_id=$1', [row.id])).rows[0]?.at as Date | null;
-  await archiveReadings(ctx, row.id, lastAt ? data.readings.filter(([t]) => t > lastAt.getTime()) : data.readings);
-  await archiveTreatments(ctx, row.id, data.treatments);
-  // bazy z okna migawki (przy pełnym pobraniu to dokładnie buildTempBasals(odpowiedź) od since24, jak dotąd; przy przyrostowym – te same)
-  if (row.read_therapy) await archiveTempBasals(ctx, row.id, lists.tempBasals.filter((x) => x.at >= since24));
-  let backfilled = false;
-  if (!row.backfilled_at || nowMs - row.backfilled_at.getTime() >= DAY) {
-    const from = Math.max(nowMs - ARCHIVE_DAYS * DAY, row.created_at.getTime());
-    const [e90, t90] = await Promise.all([
-      ns(`/api/v1/entries/sgv.json?count=27000&find[date][$gte]=${from}`, 'backfill'),
-      ns(`/api/v1/treatments.json?count=5000&find[created_at][$gte]=${enc(new Date(from).toISOString())}`, 'backfill'),
-    ]);
-    await archiveReadings(ctx, row.id, buildReadings(e90).filter(([t]) => t >= from));
-    await archiveTreatments(ctx, row.id, buildTreatments(t90).filter((x) => x.at >= from));
-    if (row.read_therapy) await archiveTempBasals(ctx, row.id, buildTempBasals(t90).filter((x) => x.at >= from));
-    backfilled = true;
+  const writeStarted = Date.now();
+  try {
+    await ctx.db.query(
+      `INSERT INTO glucose_snapshots(instance_id, data, fetched_at, error, error_at, updated_at) VALUES ($1,$2,$3,NULL,NULL,$3)
+       ON CONFLICT (instance_id) DO UPDATE SET data=EXCLUDED.data, fetched_at=EXCLUDED.fetched_at, error=NULL, error_at=NULL, updated_at=EXCLUDED.updated_at`,
+      [row.id, jsonbText(data), now],
+    );
+    // pętla widziana w ostatnim devicestatus: blokuje zapis węglowodanów i insuliny jako wartości do Nightscouta
+    if (data.loop) await ctx.db.query('UPDATE glucose_snapshots SET loop_seen_at=GREATEST(COALESCE(loop_seen_at, $2), $2) WHERE instance_id=$1', [row.id, new Date(data.loop.at)]);
+  } catch (e) {
+    throw new PollStageError('snapshot', Date.now() - writeStarted, e);
   }
-  await ctx.db.query(
-    `INSERT INTO glucose_snapshots(instance_id, data, fetched_at, stats_at, error, error_at, updated_at) VALUES ($1,$2,$3,$4,NULL,NULL,$3)
-     ON CONFLICT (instance_id) DO UPDATE SET data=EXCLUDED.data, fetched_at=EXCLUDED.fetched_at,
-       stats_at=COALESCE(EXCLUDED.stats_at, glucose_snapshots.stats_at), error=NULL, error_at=NULL, updated_at=EXCLUDED.updated_at`,
-    [row.id, jsonbText(data), now, statsDue ? now : null],
-  );
-  if (backfilled) await ctx.db.query('UPDATE glucose_snapshots SET backfilled_at=$2 WHERE instance_id=$1', [row.id, now]);
-  if (profile !== undefined) await ctx.db.query('UPDATE glucose_snapshots SET profile=$2, profile_at=$3 WHERE instance_id=$1', [row.id, profile ? jsonbText(profile) : null, now]);
-  // pętla widziana w ostatnim devicestatus: blokuje zapis węglowodanów i insuliny jako wartości do Nightscouta
-  if (data.loop) await ctx.db.query('UPDATE glucose_snapshots SET loop_seen_at=GREATEST(COALESCE(loop_seen_at, $2), $2) WHERE instance_id=$1', [row.id, new Date(data.loop.at)]);
   pollMemory.set(row.id, { writtenAt: nowMs, digest: windowDigest({ readings, ...lists }), readTherapy: row.read_therapy, entries: entriesMem, treatments: treatmentsMem });
+
+  /** etap po zapisie migawki: błąd → log i znacznik `<etap>_error_at` (następna próba po STAGE_RETRY_MS / BACKFILL_RETRY_MS), migawka zostaje */
+  const runStage = async (name: 'stats' | 'profile' | 'archive' | 'backfill', run: () => Promise<void>) => {
+    const started = Date.now();
+    try {
+      await run();
+    } catch (e) {
+      ctx.log.warn({ task: 'glucose', instance_id: row.id, stage: name, ms: Date.now() - started, err: logText(e) }, 'glucose poll: stage failed');
+      await ctx.db.query(`UPDATE glucose_snapshots SET ${name}_error_at=$2 WHERE instance_id=$1`, [row.id, now]);
+    }
+  };
+  // archiwum (raporty, dziennik): odczyty nowsze niż ostatni zapisany, wpisy z 24 h
+  if (!row.archive_error_at || nowMs - row.archive_error_at.getTime() >= STAGE_RETRY_MS) {
+    await runStage('archive', async () => {
+      const lastAt = (await ctx.db.query('SELECT max(at) AS at FROM glucose_readings WHERE instance_id=$1', [row.id])).rows[0]?.at as Date | null;
+      await archiveReadings(ctx, row.id, lastAt ? data.readings.filter(([t]) => t > lastAt.getTime()) : data.readings);
+      await archiveTreatments(ctx, row.id, data.treatments);
+      // bazy z okna migawki (przy pełnym pobraniu to dokładnie buildTempBasals(odpowiedź) od since24, jak dotąd; przy przyrostowym – te same)
+      if (row.read_therapy) await archiveTempBasals(ctx, row.id, lists.tempBasals.filter((x) => x.at >= since24));
+      if (row.archive_error_at) await ctx.db.query('UPDATE glucose_snapshots SET archive_error_at=NULL WHERE instance_id=$1', [row.id]);
+    });
+  }
+  // statystyki 14 dni i wiek sprzętu co 30 min
+  const statsCycle = statsDue(row, nowMs);
+  if (statsCycle) {
+    await runStage('stats', async () => {
+      const from = Math.max(nowMs - 14 * DAY, row.created_at.getTime());
+      const [e14, sensor, sensorChange, site, insulin] = await Promise.all([
+        ns(`/api/v1/entries/sgv.json?count=4500&find[date][$gte]=${from}`, 'stats', 'stats'),
+        ns(`/api/v1/treatments.json?count=1&find[eventType]=${enc('Sensor Start')}`, 'stats', 'stats'),
+        ns(`/api/v1/treatments.json?count=1&find[eventType]=${enc('Sensor Change')}`, 'stats', 'stats'),
+        ns(`/api/v1/treatments.json?count=1&find[eventType]=${enc('Site Change')}`, 'stats', 'stats'),
+        ns(`/api/v1/treatments.json?count=1&find[eventType]=${enc('Insulin Change')}`, 'stats', 'stats'),
+      ]);
+      const tz = typeof row.settings?.timezone === 'string' ? row.settings.timezone : 'Europe/Warsaw';
+      const stats14 = buildStats(buildReadings(e14), from, nowMs, tz);
+      const newest = [sensor, sensorChange].flatMap((x) => (Array.isArray(x) ? x : [])).sort((a: any, b: any) => (time(b?.created_at) ?? 0) - (time(a?.created_at) ?? 0));
+      const device = buildDevice(devicestatus, { sensor: newest, site, insulin }, row.data?.device ?? null);
+      await ctx.db.query('UPDATE glucose_snapshots SET data = data || $2::jsonb, stats_at=$3, stats_error_at=NULL WHERE instance_id=$1', [row.id, jsonbText({ stats14, device }), now]);
+    });
+  }
+  // terapia (tylko odczyt, gdy osoba tego nie wyłączyła): profil co 30 min, zmiany profilu sprzed okna co 30 min i od razu, gdy jeszcze ich
+  // nie pobrano
+  if (row.read_therapy && (statsCycle || before === undefined) && (!row.profile_error_at || nowMs - row.profile_error_at.getTime() >= STAGE_RETRY_MS)) {
+    await runStage('profile', async () => {
+      if (statsCycle) {
+        const profile = buildProfile(await ns('/api/v1/profile.json?count=1', 'stats', 'profile'));
+        await ctx.db.query('UPDATE glucose_snapshots SET profile=$2, profile_at=$3 WHERE instance_id=$1', [row.id, profile ? jsonbText(profile) : null, now]);
+      }
+      const raw = await ns(`/api/v1/treatments.json?count=${PROFILE_BEFORE_COUNT}&find[eventType]=${enc('Profile Switch')}&find[created_at][$lt]=${enc(new Date(since24).toISOString())}`, 'stats', 'profile');
+      await ctx.db.query('UPDATE glucose_snapshots SET data = data || $2::jsonb, profile_error_at=NULL WHERE instance_id=$1', [row.id, jsonbText({ profileBefore: profileBefore(buildEvents(raw), since24) })]);
+    });
+  }
+  // raz na dobę pełne 90 dni wstecz (luki w archiwum), z dłuższym limitem czasu
+  if (backfillDue(row, nowMs)) {
+    await runStage('backfill', async () => {
+      const from = Math.max(nowMs - ARCHIVE_DAYS * DAY, row.created_at.getTime());
+      const [e90, t90] = await Promise.all([
+        ns(`/api/v1/entries/sgv.json?count=27000&find[date][$gte]=${from}`, 'backfill', 'backfill', { timeoutMs: BACKFILL_TIMEOUT_MS }),
+        ns(`/api/v1/treatments.json?count=5000&find[created_at][$gte]=${enc(new Date(from).toISOString())}`, 'backfill', 'backfill', { timeoutMs: BACKFILL_TIMEOUT_MS }),
+      ]);
+      await archiveReadings(ctx, row.id, buildReadings(e90).filter(([t]) => t >= from));
+      await archiveTreatments(ctx, row.id, buildTreatments(t90).filter((x) => x.at >= from));
+      if (row.read_therapy) await archiveTempBasals(ctx, row.id, buildTempBasals(t90).filter((x) => x.at >= from));
+      await ctx.db.query('UPDATE glucose_snapshots SET backfilled_at=$2, backfill_error_at=NULL WHERE instance_id=$1', [row.id, now]);
+    });
+  }
 }
 
 // ------------------------------------------------------------------------------------------------ change streams (GLUCOSE_SOURCE=changestream)
@@ -998,8 +1057,8 @@ function controlDue(row: PollRow, nowMs: number): boolean {
   if (!mem || fetchedAt === null || mem.writtenAt !== fetchedAt) return true;
   if (row.error_at && row.error_at.getTime() >= fetchedAt) return true;
   if (mem.entries.dense || mem.treatments.dense || nowMs - Math.min(mem.entries.fullAt, mem.treatments.fullAt) >= FULL_EVERY_MS) return true;
-  if (!row.stats_at || nowMs - row.stats_at.getTime() >= STATS_EVERY_MS) return true;
-  return !row.backfilled_at || nowMs - row.backfilled_at.getTime() >= DAY;
+  // po błędzie statystyk albo backfillu – dopiero w terminie ponownej próby (inaczej pobranie co tick)
+  return statsDue(row, nowMs) || backfillDue(row, nowMs);
 }
 
 /**
