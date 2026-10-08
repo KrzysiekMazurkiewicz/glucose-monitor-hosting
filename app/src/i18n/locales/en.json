@@ -1021,6 +1021,8 @@
   "problem_feature_not_in_region": "This feature is not available in the region where this person's data is stored.",
   "problem_forbidden": "You don't have access to this page.",
   "problem_free_plan": "The free plan has nothing to pay.",
+  "problem_grant_not_allowed": "Access can't be granted to this client now: the order isn't paid, setting up the instance failed, or the account is being deleted at the client's request.",
+  "problem_grant_recurring_not_supported": "This client pays by card with a subscription that renews automatically at the payment provider. Special access does not pause those payments, so it can't be granted or extended.",
   "problem_idempotency_in_progress": "The same request is still being processed. Please wait a moment.",
   "problem_idempotency_key_invalid": "The request could not be sent safely. Reload the page and try again.",
   "problem_idempotency_key_required": "The request could not be sent safely. Reload the page and try again.",

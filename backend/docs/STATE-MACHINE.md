@@ -101,7 +101,7 @@ Strefa konta (`accounts.timezone`) służy wyłącznie do formatowania dat w mai
 
 | Zdarzenie | Źródło |
 |---|---|
-| `PAYMENT_SUCCEEDED` | webhook `invoice.paid` / `payment_intent.succeeded`; plan za 0 przy checkoucie |
+| `PAYMENT_SUCCEEDED` | webhook `invoice.paid` / `payment_intent.succeeded`; plan za 0 przy checkoucie; grant admina (`reason=grant`, aktor admin, bez wpłaty) przywraca `past_due` / `suspended` / `scheduled_deletion` z retencji – przy `suspended_by_admin` grant używa `ADMIN_RESUME` |
 | `PAYMENT_OVERDUE` | `invoice.payment_failed`, `subscription.updated(past_due/unpaid)`, scheduler (koniec okresu `manual_renewal`) |
 | `GRACE_EXPIRED` | scheduler po `grace_until` |
 | `SUBSCRIPTION_ENDED` | `customer.subscription.deleted`; scheduler przy `cancel_at_period_end` |

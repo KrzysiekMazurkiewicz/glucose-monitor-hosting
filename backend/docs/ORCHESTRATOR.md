@@ -37,6 +37,7 @@ Routing (`TRAEFIK_MODE=file`, krok `routes` w pętli maintenance, `reconcileRout
 ## Retencja (scheduler: `warnBeforeDeletion`)
 
 Konto w `suspended` z `warn_deletion_at <= now` dostaje `RETENTION_WARNING_DUE` → `scheduled_deletion` + mail `deletion_warning`. **Dotyczy też zawieszenia przez admina** (`suspended_by_admin`): ten sam zegar co brak płatności – `RETENTION_DAYS` (60) od zawieszenia, potem `DELETION_WARNING_DAYS` (14) do purge; oba parametry konfigurowalne env. `unsuspend` zeruje zegar. Nigdy `suspended → deleted` w jednym kroku: jeden tick wykonuje tylko jedno przejście.
+Aktywny grant admina (`admin_grants`, `until` puste albo w przyszłości) wstrzymuje zawieszenie po karencji (`graceExpired`), ostrzeżenie (`retentionWarning`) i purge z retencji; usunięcia na żądanie klienta (RODO) nie wstrzymuje. Nadanie i przedłużenie grantu w panelu przywraca zaległą albo zawieszoną subskrypcję do `active` z wyzerowanymi terminami, więc po końcu grantu biegnie zwykły cykl od początku (AUD-017).
 
 ## Purge (jedyne miejsce kasowania danych)
 

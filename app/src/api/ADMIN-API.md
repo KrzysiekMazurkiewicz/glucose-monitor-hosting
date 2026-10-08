@@ -93,9 +93,9 @@ Every grant, revoke, seat change and note update writes an audit row (`who: admi
 | GET | `/v1/admin/servers` | – | `AdminServersDto` (nodes with CPU/RAM/disk + 24 h CPU series, `cpu24h` average, `storage` split; **regions (RL4):** every node has `id` (HOST_ID), `region`, `registryStatus`, `maxInstances`, and `registry[]` is the whole server registry, read-only, also servers with no instances) | Overview › servers now, Server resources (node cards with id and region, the registry table) |
 | GET | `/v1/admin/regions` | – | `AdminRegionsDto { items[] }`: one entry per region of the registry, the default first; counters only (`servers { active, total }`, `people { total, requested, waitlisted, provisioning, running, stopped, failed }`, `clients`, `seats { taken, total \| null }`; `total` null = a server without a limit of its own, the global beta-seat limit applies). Read-only: the console cannot create or edit servers and regions (they are changed in the database until the move to hosting). | Overview › Regions card (each region links to `/admin/clients?region=<key>`) |
 | GET | `/v1/admin/activity` | – | `AdminActivityDto` (active today, logins / link opens / alerts 7 d, 30-day daily series, `perSubscription { lastSeenAt, logins7d, logins14[14] }`) | Overview › activity, Clients › activity column, drawer › logins 14 d |
-| GET | `/v1/admin/grants` | – | `AdminGrantDto[]` | Special access, Clients (status "Access granted", MRR 0), Overview KPI |
-| POST | `/v1/admin/grants` | `AdminGrantRequest { subscriptionId, plan: hosting\|plus, instanceIds: string[] \| null (null = whole account), months: 1\|3\|12\|null (null = no end), reason, note?, notify }` | `AdminGrantDto` (one active grant per subscription: a new one replaces it) | "Grant access" dialog |
-| POST | `/v1/admin/grants/{id}/extend` | `{ months }` | `AdminGrantDto` | Special access › "Extend by 3 months" |
+| GET | `/v1/admin/grants` | – | `AdminGrantDto[]`: only grants that last (`until` null or later than now); an ended grant stays stored (grace counts from its end) but is not listed | Special access, Clients (status "Access granted", MRR 0), Overview KPI |
+| POST | `/v1/admin/grants` | `AdminGrantRequest { subscriptionId, plan: hosting\|plus, instanceIds: string[] \| null (null = whole account), months: 1\|3\|12\|null (null = no end), reason, note?, notify }` | `AdminGrantDto` (one active grant per subscription: a new one replaces it). An unpaid or suspended client (`past_due`, `suspended`, also after the deletion warning) is `active` again in the same step, grace and retention dates cleared. 409 `grant_not_allowed` (unpaid order, failed provisioning, deletion the client asked for), 409 `grant_recurring_not_supported` (card subscription at the payment provider: a grant does not pause its payments); after a 409 nothing is saved | "Grant access" dialog (a client with `billingMode: recurring` gets the reason instead of the summary and no submit) |
+| POST | `/v1/admin/grants/{id}/extend` | `{ months }` | `AdminGrantDto`; like granting (the same restore and the same 409s, the date unchanged after a 409); an ended grant counts from now | Special access › "Extend by 3 months" |
 | DELETE | `/v1/admin/grants/{id}` | – | 204; 404 `grant_not_found` | Special access › "Revoke" |
 | GET | `/v1/admin/revenue` | – | `AdminRevenueDto` (MRR, Δ %, paid 30 d, failed, refunded, `mrr6`) | Payments KPIs + 6-month chart, Overview MRR |
 | GET | `/v1/admin/payments` | – | `AdminPaymentDto[]`, newest first | Payments › recent payments |
@@ -124,7 +124,7 @@ Every grant, revoke, seat change and webhook resolution should also write a log 
 
 1. `accountStatus = suspended` → "Suspended" ("Suspended by admin" when `suspendedByAdmin`).
 2. `past_due` → "Unpaid" with `manual_renewal`, otherwise "Payment failed".
-3. An active grant → "Access granted".
+3. A grant that lasts (`until` null or later than now) → "Access granted". An ended grant does not count.
 4. `plan = trial` → "Trial".
 5. Otherwise → "Active".
 

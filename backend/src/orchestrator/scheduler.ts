@@ -256,7 +256,7 @@ export async function markOverdue(ctx: Ctx): Promise<number> {
 
 export async function suspendAfterGrace(ctx: Ctx): Promise<number> {
   const now = ctx.clock.now();
-  const ids = (await ctx.db.query(`SELECT id FROM subscriptions WHERE status='past_due' AND grace_until <= $1 ORDER BY id`, [now])).rows.map((r) => r.id);
+  const ids = (await ctx.db.query(`SELECT id FROM subscriptions WHERE status='past_due' AND grace_until <= $1 AND NOT ${activeGrantSql('subscriptions', '$1')} ORDER BY id`, [now])).rows.map((r) => r.id); // aktywny grant: bez zawieszenia (AUD-017)
   return forEachLocked(ctx, ids, async (tx, after, sub) => (await applyEvent(ctx, tx, after, sub, 'GRACE_EXPIRED', { actor: { type: 'system' } })).applied);
 }
 
@@ -265,7 +265,7 @@ export async function warnBeforeDeletion(ctx: Ctx): Promise<number> {
   const ids = (
     await ctx.db.query(
       // także suspended_by_admin: zawieszenie przez admina nie jest bezterminowe (ten sam zegar: warn_deletion_at = suspended_at + RETENTION_DAYS)
-      `SELECT id FROM subscriptions WHERE status='suspended' AND deletion_reason='retention' AND warn_deletion_at <= $1 ORDER BY id`,
+      `SELECT id FROM subscriptions WHERE status='suspended' AND deletion_reason='retention' AND warn_deletion_at <= $1 AND NOT ${activeGrantSql('subscriptions', '$1')} ORDER BY id`,
       [now],
     )
   ).rows.map((r) => r.id);
@@ -274,7 +274,7 @@ export async function warnBeforeDeletion(ctx: Ctx): Promise<number> {
 
 export async function purgeDue(ctx: Ctx): Promise<number> {
   const now = ctx.clock.now();
-  const ids = (await ctx.db.query(`SELECT id FROM subscriptions WHERE status='scheduled_deletion' AND delete_after <= $1 ORDER BY id`, [now])).rows.map((r) => r.id);
+  const ids = (await ctx.db.query(`SELECT id FROM subscriptions WHERE status='scheduled_deletion' AND delete_after <= $1 AND (deletion_reason='gdpr' OR NOT ${activeGrantSql('subscriptions', '$1')}) ORDER BY id`, [now])).rows.map((r) => r.id); // grant wstrzymuje usunięcie z retencji, nie żądanie RODO
   let n = 0;
   for (const id of ids) if ((await purgeSubscription(ctx, id)) === 'deleted') n++;
   return n;

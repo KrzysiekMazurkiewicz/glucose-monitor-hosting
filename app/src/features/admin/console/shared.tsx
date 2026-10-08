@@ -57,11 +57,11 @@ export function useNarrow(maxPx = 767): boolean {
   return narrow;
 }
 
-/** the status pill of a client in the mock-up's words */
-export function statusOf(c: AdminCustomerDto, grants: AdminGrantDto[] | null | undefined): ClientStatus {
+/** the status pill of a client in the mock-up's words; a grant counts only while it lasts (`until` empty or later than `now`, AUD-182) */
+export function statusOf(c: AdminCustomerDto, grants: AdminGrantDto[] | null | undefined, now = Date.now()): ClientStatus {
   if (c.accountStatus === 'suspended') return 'suspended';
   if (c.accountStatus === 'past_due') return c.billingMode === 'manual_renewal' ? 'unpaid' : 'failed';
-  if (grants?.some((g) => g.subscriptionId === c.id)) return 'granted';
+  if (grants?.some((g) => g.subscriptionId === c.id && (g.until === null || Date.parse(g.until) > now))) return 'granted';
   if (c.plan === 'trial') return 'trial';
   return 'active';
 }

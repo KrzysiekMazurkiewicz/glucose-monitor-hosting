@@ -392,6 +392,8 @@ describe('uprawnienia planu', () => {
     const o = await placeOrder(h);
     await payRecurring(h, o, { amount: 349 });
     await h.queue.drain();
+    // grant tylko bez automatycznych płatności kartą (AUD-024, 409 grant_recurring_not_supported): ta osoba płaci ręcznie
+    await h.ctx.db.query(`UPDATE subscriptions SET billing_mode='manual_renewal', provider_sub_id=NULL WHERE id=$1`, [o.subscriptionId]);
     const g = await h.api('POST', '/v1/admin/grants', {
       token: admin.token,
       body: { subscriptionId: o.subscriptionId, plan: 'plus', instanceIds: null, months: null, reason: 'family', notify: false },
