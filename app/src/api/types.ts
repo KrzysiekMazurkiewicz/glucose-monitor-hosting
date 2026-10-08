@@ -75,6 +75,10 @@ export type ProblemCode =
   | 'subdomain_taken'
   | 'subdomain_invalid'
   | 'email_in_use'
+  /** AUD-001: the account's address is not confirmed yet – 409 on POST /checkout and /me/upgrade, 403 on POST /auth/login (after the right password) */
+  | 'email_not_verified'
+  /** 429 POST /auth/verify-email/resend more often than every 60 s or over 5 an hour (`retryAfterSeconds`) */
+  | 'verification_resend_throttled'
   | 'idempotency_key_required'
   | 'idempotency_key_reuse'
   | 'idempotency_in_progress'
@@ -464,6 +468,8 @@ export type SessionInfoDto = Omit<SessionTokenDto, 'token'>;
 
 export interface SignupResultDto {
   accountId: string;
+  /** always false: the address is confirmed by the link in the e-mail (POST /v1/auth/verify-email); until then no payment (409 `email_not_verified`). Older backends: missing */
+  emailVerified?: boolean;
   session: SessionInfoDto;
 }
 
@@ -653,6 +659,8 @@ export interface InstanceDto {
 export interface MeDto {
   id: string;
   email: string;
+  /** the account's e-mail address is confirmed (link after sign-up or a sign-in link); false: no payment, no password sign-in, no e-mails with data. Older backends: missing (= confirmed) */
+  emailVerified?: boolean;
   role: Role;
   locale: string;
   timezone: string;

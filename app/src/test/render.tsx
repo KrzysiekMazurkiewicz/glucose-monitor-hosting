@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
@@ -52,4 +52,14 @@ export function renderApp(route: string, api: MockApi = makeApi(), keepStorage =
     </I18nextProvider>,
   );
   return { ...utils, router, api };
+}
+
+/**
+ * A new account waits in the payment step for the e-mail confirmation (AUD-001): the customer clicks the link from the e-mail (here: the mock confirms
+ * the address) and presses "Go to payment" again – the step goes on to the checkout as before. Call it right after the click that signs the customer up.
+ */
+export async function confirmEmailInWizard(user: { click: (el: Element) => Promise<void> }, api: MockApi): Promise<void> {
+  await screen.findByTestId('email-check');
+  api.confirmEmail();
+  await user.click(screen.getByTestId('pay-submit'));
 }

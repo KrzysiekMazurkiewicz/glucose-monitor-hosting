@@ -7,7 +7,7 @@ import type { PaymentMethodInfoDto } from '@/api/types';
 import { effectiveMethod, methodsBlockedFor, modeOf } from '@/features/plans/usePlans';
 import i18n from '@/i18n';
 import { redirect } from '@/lib/redirect';
-import { makeApi, renderApp, setupI18n } from '@/test/render';
+import { confirmEmailInWizard, makeApi, renderApp, setupI18n } from '@/test/render';
 
 type User = ReturnType<typeof userEvent.setup>;
 const SECRET = 'correct-horse-battery';
@@ -103,6 +103,7 @@ describe('wizard step 4 – BLIK and a plan in EUR', () => {
     const orig = api.checkout.bind(api);
     api.checkout = (req, key) => (sent.push(req.method), orig(req, key));
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     const alert = await screen.findByTestId('problem-alert');
     expect(alert).toHaveAttribute('data-problem-code', 'currency_not_supported_for_method');
     expect(alert).toHaveAttribute('role', 'alert');
@@ -134,6 +135,7 @@ describe('wizard step 4 – BLIK and a plan in EUR', () => {
     await user.click(within(screen.getByTestId('pay-methods')).getByRole('radio', { name: /blik/i }));
     await user.click(screen.getByRole('checkbox', { name: /one-time payment|authorize|renewal/i }));
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     await screen.findByTestId('problem-alert');
     await act(() => i18n.changeLanguage(lang));
     // the language change may move the (untouched) currency to PLN → the methods list is reloaded; the card button comes back with the answer

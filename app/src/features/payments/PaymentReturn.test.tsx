@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { redirect } from '@/lib/redirect';
 import { seedCustomer } from '@/api/mock/seed';
-import { makeApi, renderApp, setupI18n } from '@/test/render';
+import { confirmEmailInWizard, makeApi, renderApp, setupI18n } from '@/test/render';
 import { backoffDelay } from './useConfirmPayment';
 
 describe('backoff', () => {
@@ -78,6 +78,7 @@ describe('after Stripe (success URL /payment/return)', () => {
     });
     const consents = { terms: true as const, privacy: true as const, healthData: true as const, termsVersion: 'v' };
     await api.signup({ email: 'first@example.com', locale: 'en', timezone: 'UTC', consents });
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the payment
     const co = await api.checkout({ planId: 'standard-month-eur', subdomain: 'first-one', apiSecret: 'a-very-long-secret', method: 'card' }, 'key-first-1');
     // the customer approved on the (mock) Stripe page and was sent back to the success URL
     const back = api.completeCheckout(co.payment.checkoutUrl?.split('/').pop() ?? '', 'approve');
@@ -145,6 +146,7 @@ describe('Stripe cancel_url (/payment/return?ctx=…&canceled=1)', () => {
     const api = makeApi();
     const consents = { terms: true as const, privacy: true as const, healthData: true as const, termsVersion: 'v' };
     await api.signup({ email: 'c@example.com', locale: 'en', timezone: 'UTC', consents });
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the payment
     const co = await api.checkout({ planId: 'standard-month-eur', subdomain: 'cancel-one', apiSecret: 'a-very-long-secret', method: 'card' }, 'key-cancel-1');
     const back = api.completeCheckout(co.payment.checkoutUrl?.split('/').pop() ?? '', 'cancel');
     expect(back).toBe('/payment/return?ctx=order&canceled=1');
@@ -190,6 +192,7 @@ describe('step 3 after a cancelled Stripe payment (?canceled=1)', () => {
     vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
     await user.click(screen.getByRole('checkbox', { name: /authorize|renewal/i }));
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     await waitFor(() => expect(redirect.to).toHaveBeenCalled());
     first.unmount(); // full page navigation to Stripe: memory is gone
     return api;

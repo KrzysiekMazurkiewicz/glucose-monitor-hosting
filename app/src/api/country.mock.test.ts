@@ -68,6 +68,7 @@ describe('mock API: checkout and the country of the account', () => {
   it('an account without a country gets the one in the order', async () => {
     const api = makeApi();
     await api.signup(signupBody());
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     await api.checkout(order({ country: 'cz' }), 'country-key-0001');
     expect((await api.getMe()).country).toBe('CZ');
   });
@@ -75,6 +76,7 @@ describe('mock API: checkout and the country of the account', () => {
   it('an account that has a country ignores the one in the order', async () => {
     const api = makeApi();
     await api.signup(signupBody({ country: 'PL' }));
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     await api.checkout(order({ country: 'DE' }), 'country-key-0002');
     expect((await api.getMe()).country).toBe('PL');
   });
@@ -82,6 +84,7 @@ describe('mock API: checkout and the country of the account', () => {
   it('an order without a country leaves the account without one', async () => {
     const api = makeApi();
     await api.signup(signupBody());
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     await api.checkout(order(), 'country-key-0003');
     expect((await api.getMe()).country).toBeNull();
   });
@@ -89,6 +92,7 @@ describe('mock API: checkout and the country of the account', () => {
   it('US and CA in the order: 409 region_not_open before anything is created, and the country is not saved', async () => {
     const api = makeApi();
     await api.signup(signupBody());
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     const e = await caught(api.checkout(order({ country: 'US' }), 'country-key-0004'));
     expect(e).toMatchObject({ problem: { code: 'region_not_open', status: 409, country: 'US' } });
     expect(api.getDb().subscription).toBeNull();
@@ -107,6 +111,7 @@ describe('mock API: checkout and the country of the account', () => {
   it('a country in the order that is not a country is 422', async () => {
     const api = makeApi();
     await api.signup(signupBody());
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     const e = await caught(api.checkout(order({ country: 'ZZ' }), 'country-key-0006'));
     expect(e).toMatchObject({ problem: { code: 'validation_error', status: 422 } });
     expect(e?.problem.errors?.[0]?.field).toBe('country');
@@ -117,6 +122,7 @@ describe('mock API: checkout judges the country where the backend does, and save
   it('a closed country is refused before the subdomain is looked at: region_not_open, not subdomain_taken', async () => {
     const api = makeApi();
     await api.signup(signupBody());
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     const e = await caught(api.checkout(order({ country: 'US', subdomain: 'kasia-cgm' }), 'country-key-0010')); // kasia-cgm is taken in the demo data
     expect(e).toMatchObject({ problem: { code: 'region_not_open', country: 'US', region: 'us-east' } });
     expect(await caught(api.checkout(order({ subdomain: 'kasia-cgm' }), 'country-key-0011'))).toMatchObject({ problem: { code: 'subdomain_taken' } });
@@ -125,6 +131,7 @@ describe('mock API: checkout judges the country where the backend does, and save
   it('an order that fails later (subdomain taken) saves no country on the account', async () => {
     const api = makeApi();
     await api.signup(signupBody());
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     expect(await caught(api.checkout(order({ country: 'DE', subdomain: 'kasia-cgm' }), 'country-key-0012'))).toMatchObject({ problem: { code: 'subdomain_taken' } });
     expect((await api.getMe()).country).toBeNull();
   });
@@ -141,6 +148,7 @@ describe('mock API: checkout judges the country where the backend does, and save
   it('the region in region_not_open is the one the data says, not a fixed one', async () => {
     const api = makeApi((db) => void (db.flags.closedCountries = { PL: 'eu-test' }));
     await api.signup(signupBody());
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     expect(await caught(api.checkout(order({ country: 'PL' }), 'country-key-0014'))).toMatchObject({ problem: { code: 'region_not_open', country: 'PL', region: 'eu-test' } });
   });
 });
@@ -149,6 +157,7 @@ describe('mock API: PUT /v1/me/country', () => {
   it('sets the country of an account that has none; the same value again is not a change', async () => {
     const api = makeApi();
     await api.signup(signupBody());
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     expect(await api.setCountry(' cz ')).toEqual({ country: 'CZ' });
     expect((await api.getMe()).country).toBe('CZ');
     expect(await api.setCountry('CZ')).toEqual({ country: 'CZ' });
@@ -157,6 +166,7 @@ describe('mock API: PUT /v1/me/country', () => {
   it('corrects the country before the first person exists', async () => {
     const api = makeApi();
     await api.signup(signupBody({ country: 'SK' }));
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     expect(await api.setCountry('uk')).toEqual({ country: 'GB' });
     expect((await api.getSession()).country).toBe('GB');
   });
@@ -164,6 +174,7 @@ describe('mock API: PUT /v1/me/country', () => {
   it('is locked once a person exists: 409 country_locked, and the country stays', async () => {
     const api = makeApi();
     await api.signup(signupBody({ country: 'PL' }));
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     await api.checkout(order(), 'country-key-0020'); // a pending order is a person already
     expect(await caught(api.setCountry('DE'))).toMatchObject({ problem: { code: 'country_locked', status: 409 } });
     expect((await api.getMe()).country).toBe('PL');
@@ -182,6 +193,7 @@ describe('mock API: PUT /v1/me/country', () => {
   it('refuses a country whose region is not open, with the region from the data, and a value that is not a country', async () => {
     const api = makeApi((db) => void (db.flags.closedCountries = { CA: 'ca-central' }));
     await api.signup(signupBody({ country: 'PL' }));
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     expect(await caught(api.setCountry('ca'))).toMatchObject({ problem: { code: 'region_not_open', country: 'CA', region: 'ca-central' } });
     const bad = await caught(api.setCountry('ß'));
     expect(bad).toMatchObject({ problem: { code: 'validation_error', status: 422 } });

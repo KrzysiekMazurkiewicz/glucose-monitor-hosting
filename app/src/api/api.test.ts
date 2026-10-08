@@ -100,6 +100,7 @@ describe('mock backend – same shapes as openapi.yaml', () => {
   it('checkout of a paid plan returns 201-shaped pending subscription with ONE Stripe redirect and requires an Idempotency-Key', async () => {
     const api = fresh();
     await api.signup({ email: 'idem@example.com', locale: 'en', timezone: 'UTC', consents });
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     await expect(api.checkout(base, '')).rejects.toMatchObject({ problem: { code: 'idempotency_key_required', status: 400 } });
     const r = await api.checkout(base, 'key-00000');
     expect(r.status).toBe('pending');
@@ -111,6 +112,7 @@ describe('mock backend – same shapes as openapi.yaml', () => {
     const db = emptyDb({ latencyMs: 0 });
     const api = new MockApi(db, () => undefined);
     await api.signup({ email: 'idem@example.com', locale: 'en', timezone: 'UTC', consents });
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     const a = await api.checkout({ ...base }, 'key-11111');
     const b = await api.checkout({ ...base }, 'key-11111');
     expect(b.subscriptionId).toBe(a.subscriptionId);
@@ -121,6 +123,7 @@ describe('mock backend – same shapes as openapi.yaml', () => {
   it('a free plan is activated without a provider: checkoutUrl is null', async () => {
     const api = fresh();
     await api.signup({ email: 'free@example.com', locale: 'en', timezone: 'UTC', consents });
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     const r = await api.checkout({ ...base, planId: 'trial-14d', method: undefined }, 'key-free-1');
     expect(r.payment.checkoutUrl).toBeNull();
     expect(r.payment.amountMinor).toBe(0);
@@ -130,6 +133,7 @@ describe('mock backend – same shapes as openapi.yaml', () => {
     for (const recurring of [false, true]) {
       const api = new MockApi(emptyDb({ latencyMs: 0, blikRecurring: recurring }), () => undefined);
       await api.signup({ email: `b${recurring}@example.com`, locale: 'pl', timezone: 'UTC', consents });
+      api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
       const r = await api.checkout({ ...base, planId: 'standard-month-pln', method: 'blik' }, `k-blik-${recurring}`);
       expect(r.payment.billingMode).toBe(recurring ? 'recurring' : 'manual_renewal');
       expect(r.payment.blikMode).toBe(recurring ? 'recurring' : 'manual_renewal');
@@ -245,6 +249,7 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
   const signedUp = async (flags: Parameters<typeof emptyDb>[0] = {}) => {
     const api = new MockApi(emptyDb({ latencyMs: 0, ...flags }), () => undefined);
     await api.signup({ email: 'x@example.com', locale: 'en', timezone: 'UTC', consents });
+    api.confirmEmail(); // the link from the confirmation e-mail (AUD-001): only then the order
     return api;
   };
   const code = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => toProblem(e));
@@ -300,7 +305,7 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
   });
 
   it('GET /me: every key is present (status, subscription, instance may be null) for a customer without a subscription and for an admin', async () => {
-    const keys = ['id', 'email', 'role', 'locale', 'timezone', 'country', 'createdAt', 'status', 'subscription', 'instance', 'instances', 'suspendedAt', 'dataDeletionAt'];
+    const keys = ['id', 'email', 'emailVerified', 'role', 'locale', 'timezone', 'country', 'createdAt', 'status', 'subscription', 'instance', 'instances', 'suspendedAt', 'dataDeletionAt'];
     const admin = new MockApi(emptyDb({ latencyMs: 0 }), () => undefined);
     seedAdmin(admin.getDb());
     const a = await admin.getMe();

@@ -2,8 +2,9 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, makeProblem } from '@/api/problem';
+import i18n from '@/i18n';
 import { redirect } from '@/lib/redirect';
-import { makeApi, renderApp, setupI18n } from '@/test/render';
+import { confirmEmailInWizard, makeApi, renderApp, setupI18n } from '@/test/render';
 
 const SECRET = 'correct-horse-battery';
 
@@ -104,6 +105,7 @@ describe('wizard', () => {
     expect(await screen.findByTestId('error-summary')).toHaveTextContent(/confirm automatic renewal/i);
     await user.click(screen.getByRole('checkbox', { name: /trial ends automatically/i }));
     await user.click(submit);
+    await confirmEmailInWizard(user, api);
     await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/provision\/ins_/));
     expect(api.getDb().counters.signups).toBe(1);
     expect(api.getDb().subscription?.plan.id).toBe('trial');
@@ -180,6 +182,7 @@ describe('wizard – step 4 = order summary + ONE redirect to Stripe Checkout', 
     await user.click(screen.getByRole('checkbox', { name: /authorize automatic renewal/i }));
     const btn = screen.getByTestId('pay-submit');
     await user.dblClick(btn);
+    await confirmEmailInWizard(user, api);
     await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
     expect(go.mock.calls[0]?.[0]).toMatch(/^\/mock\/checkout\/cs_/);
     expect(api.getDb().counters.signups).toBe(1);
@@ -196,6 +199,7 @@ describe('wizard – step 4 = order summary + ONE redirect to Stripe Checkout', 
     await user.click(screen.getByRole('checkbox', { name: /authorize automatic renewal/i }));
     api.getDb().capacity.taken = api.getDb().capacity.total; // the last seat is taken meanwhile
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     await waitFor(() => expect(router.state.location.pathname).toBe('/waitlist'));
   });
 
@@ -215,6 +219,7 @@ describe('wizard – step 4 = order summary + ONE redirect to Stripe Checkout', 
       return orig(req, key);
     };
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     const alert = await screen.findByTestId('problem-alert');
     expect(alert).toHaveAttribute('data-problem-code', 'method_not_available');
     expect(alert).toHaveTextContent(/not available right now/i);
@@ -242,6 +247,7 @@ describe('wizard – step 4 = order summary + ONE redirect to Stripe Checkout', 
     await user.click(screen.getByRole('checkbox', { name: /authorize automatic renewal/i }));
     api.checkout = () => Promise.reject(new ApiError(makeProblem('subdomain_invalid', 422, 'Unprocessable Entity', { detail: `Subdomain is not allowed: ${reason}`, reason })));
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     await waitFor(() => expect(router.state.location.pathname).toBe('/order/3'));
     const input = await screen.findByLabelText('Your address');
     await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'));
@@ -260,7 +266,56 @@ describe('wizard – step 4 = order summary + ONE redirect to Stripe Checkout', 
     await user.click(screen.getByRole('checkbox', { name: /authorize automatic renewal/i }));
     api.checkout = () => Promise.reject(new ApiError(makeProblem('subdomain_invalid', 422, 'Unprocessable Entity')));
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     await waitFor(() => expect(router.state.location.pathname).toBe('/order/3'));
     expect(await screen.findByTestId('error-summary')).toHaveTextContent(/This address is not valid: 3–40 letters/i);
+  });
+});
+
+describe('wizard – the e-mail address is confirmed before the payment (AUD-001)', () => {
+  it('after the sign-up the step says "Check your inbox" and takes no payment; a resend works once a minute; continuing before the click says so; after the click the order goes to Stripe', async () => {
+    const user = userEvent.setup();
+    const go = vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const api = makeApi();
+    const checkout = vi.spyOn(api, 'checkout');
+    renderApp('/order/1', api);
+    await toPaymentStep(user, 'unit-email-check', false);
+    await user.click(screen.getByRole('checkbox', { name: /authorize automatic renewal/i }));
+    await user.click(screen.getByTestId('pay-submit'));
+    const panel = await screen.findByTestId('email-check');
+    expect(panel).toHaveTextContent('Check your inbox');
+    expect(panel).toHaveTextContent('We sent a confirmation link to new.user@example.com');
+    expect(api.getDb().counters.signups).toBe(1);
+    expect(checkout).not.toHaveBeenCalled();
+    expect(go).not.toHaveBeenCalled();
+    expect(within(panel).getByTestId('email-check-wrong')).toHaveAttribute('href', '/order/2');
+    // no mailbox in a unit test and no demo control: the button that "clicks" the link exists only in the demo build
+    expect(screen.queryByTestId('email-check-demo')).not.toBeInTheDocument();
+
+    // "Send the link again" right away: the server says to wait (429 verification_resend_throttled), in words
+    await user.click(within(panel).getByTestId('email-check-resend'));
+    expect(await within(panel).findByTestId('problem-alert')).toHaveAttribute('data-problem-code', 'verification_resend_throttled');
+
+    // continuing before clicking the link: 409 email_not_verified → the panel says it is not confirmed yet
+    await user.click(screen.getByTestId('pay-submit'));
+    expect(await screen.findByTestId('email-check-not-yet')).toHaveTextContent('The address is not confirmed yet');
+    expect(go).not.toHaveBeenCalled();
+
+    // the customer clicked the link (any tab): the same button continues to Stripe, with ONE signup
+    api.confirmEmail();
+    await user.click(screen.getByTestId('pay-submit'));
+    await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
+    expect(api.getDb().counters.signups).toBe(1);
+    expect(await api.getMe()).toMatchObject({ emailVerified: true });
+  });
+
+  it('pl and de: the step and the refusal are translated', async () => {
+    for (const [lang, h, notYet] of [['pl', 'Sprawdź skrzynkę', 'Adres nie jest jeszcze potwierdzony'], ['de', 'Bitte prüfen Sie Ihr Postfach', 'Die Adresse ist noch nicht bestätigt']] as const) {
+      await setupI18n(lang);
+      expect(i18n.t('email_check_h')).toBe(h);
+      expect(i18n.t('email_check_not_yet')).toContain(notYet);
+      expect(i18n.t('problem_email_not_verified')).not.toBe('problem_email_not_verified');
+    }
+    await setupI18n('en');
   });
 });

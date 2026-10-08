@@ -245,7 +245,9 @@ export async function syncSupplies(ctx: Ctx): Promise<{ used: number; reminded: 
   }
   let reminded = 0;
   for (const [instanceId, d] of due) {
-    const acc = (await ctx.db.query('SELECT email, locale FROM accounts WHERE id=$1', [d.accountId])).rows[0];
+    const acc = (await ctx.db.query('SELECT email, locale, email_verified_at FROM accounts WHERE id=$1', [d.accountId])).rows[0];
+    // niepotwierdzony adres nie dostaje maila z imieniem osoby (AUD-001); przypomnienie zostaje do wysłania po potwierdzeniu
+    if (!acc?.email_verified_at) continue;
     const marked = await ctx.db.query('UPDATE instance_supplies SET reminded_at=$3 WHERE instance_id=$1 AND item = ANY($2::text[]) AND reminded_at IS NULL', [instanceId, d.items.map((x) => x.item), now]);
     if (!acc || !marked.rowCount) continue;
     d.items.sort((a, b) => a.runsOutAt - b.runsOutAt);

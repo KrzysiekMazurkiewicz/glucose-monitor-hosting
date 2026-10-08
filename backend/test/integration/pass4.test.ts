@@ -240,6 +240,7 @@ describe('8) dev worker for InProcessQueue + DEV_FAKES mode', () => {
       };
       const su = await inj('POST', '/v1/signup', undefined, { email: 'dev@example.test', password: 'correct horse battery', locale: 'pl', timezone: 'Europe/Warsaw', consents: { terms: true, privacy: true, healthData: true } });
       expect(su.status).toBe(201);
+      await h.confirmEmail('dev@example.test'); // płatność dopiero po potwierdzeniu adresu (AUD-001); ta sama baza
       const token = su.json.session.token as string;
       const co = await inj('POST', '/v1/checkout', token, body({ subdomain: 'devmode' }), idem());
       expect(co.status).toBe(201);

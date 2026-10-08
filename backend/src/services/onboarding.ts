@@ -150,16 +150,21 @@ function thresholdOf(row: NoDataRow | undefined): number {
 }
 
 /**
- * alarm „brak danych” dotrze: reguła włączona i jest odbiorca na którymś kanale (e-mail konta zawsze istnieje; Telegram / SMS / push wymagają
- * odbiorcy z tym kanałem); `enabled` bez odbiorcy = „prawie gotowe”
+ * alarm „brak danych” dotrze: reguła włączona i jest odbiorca na którymś kanale (e-mail konta, gdy adres potwierdzony – niepotwierdzony nie dostaje
+ * alarmów, AUD-001; Telegram / SMS / push wymagają odbiorcy z tym kanałem); `enabled` bez odbiorcy = „prawie gotowe”
  */
-function noDataReaches(row: NoDataRow | undefined, reach: Reach): { ok: boolean; enabled: boolean; email: boolean; telegram: boolean; sms: boolean; push: boolean } {
+function noDataReaches(row: NoDataRow | undefined, reach: Reach, accountEmail: boolean): { ok: boolean; enabled: boolean; email: boolean; telegram: boolean; sms: boolean; push: boolean } {
   const r = noDataOf(row);
-  const email = r.enabled && r.email;
+  const email = r.enabled && r.email && accountEmail;
   const telegram = r.enabled && r.telegram && reach.telegram > 0;
   const sms = r.enabled && r.sms && reach.sms > 0;
   const push = r.enabled && r.push && reach.push > 0;
   return { ok: email || telegram || sms || push, enabled: r.enabled, email, telegram, sms, push };
+}
+
+/** e-mail konta jest kanałem alarmu tylko po potwierdzeniu adresu (AUD-001) */
+async function accountEmailVerified(ctx: Ctx, accountId: string): Promise<boolean> {
+  return (await ctx.db.query('SELECT email_verified_at FROM accounts WHERE id=$1', [accountId])).rows[0]?.email_verified_at != null;
 }
 
 async function reachOf(ctx: Ctx, accountId: string): Promise<Reach> {
@@ -223,7 +228,8 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
   const reach = await reachOf(ctx, accountId);
   const recipients = reach.any;
   const rules = await noDataRowsOf(ctx, persons.map((p) => p.instance_id));
-  const verdicts = persons.map((p) => ({ p, v: noDataReaches(rules.get(p.instance_id), reach) }));
+  const verified = await accountEmailVerified(ctx, accountId);
+  const verdicts = persons.map((p) => ({ p, v: noDataReaches(rules.get(p.instance_id), reach, verified) }));
   const missing = verdicts.filter((x) => !x.v.ok);
   const step = base('no_data_alarm', false, !none && !missing.length ? 'done' : 'todo');
   step.people = { done: verdicts.length - missing.length, total: verdicts.length };
@@ -328,9 +334,10 @@ export async function enableNoDataAlarm(ctx: Ctx, accountId: string): Promise<On
   if (!persons.length) throw new ProblemError(404, 'instance_not_found', 'No Nightscout instance on this account');
   const reach = await reachOf(ctx, accountId);
   const rules = await noDataRowsOf(ctx, persons.map((p) => p.instance_id));
+  const verified = await accountEmailVerified(ctx, accountId);
   let changed = 0;
   for (const p of persons) {
-    if (noDataReaches(rules.get(p.instance_id), reach).ok) continue;
+    if (noDataReaches(rules.get(p.instance_id), reach, verified).ok) continue;
     await updateAlerts(ctx, accountId, p.sub_id, { rules: [{ rule: 'no_data', enabled: true, telegram: true, email: true, sms: true, push: true }] });
     changed += 1;
   }

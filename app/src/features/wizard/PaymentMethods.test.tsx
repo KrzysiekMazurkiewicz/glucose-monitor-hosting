@@ -6,7 +6,7 @@ import { ApiError, makeProblem } from '@/api/problem';
 import { clearCachedPlans } from '@/features/pricing/plansCache';
 import i18n from '@/i18n';
 import { redirect } from '@/lib/redirect';
-import { makeApi, renderApp, setupI18n } from '@/test/render';
+import { confirmEmailInWizard, makeApi, renderApp, setupI18n } from '@/test/render';
 
 type User = ReturnType<typeof userEvent.setup>;
 const SECRET = 'correct-horse-battery';
@@ -177,6 +177,7 @@ describe('wizard step 4 – the payment methods come from GET /v1/payment-method
     const orig = api.checkout.bind(api);
     api.checkout = (req, key) => (sent.push(req.method), orig(req, key));
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
     expect(sent).toEqual(['sepa_debit']);
     expect(api.getDb().subscription?.paymentMethod).toBe('sepa_debit');
@@ -198,6 +199,7 @@ describe('wizard step 4 – the payment methods come from GET /v1/payment-method
       return sent.length === 1 ? Promise.reject(new ApiError(makeProblem('method_not_available', 422, 'n/a', { method: 'p24' }))) : orig(req, key);
     };
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     const alert = await screen.findByTestId('problem-alert');
     expect(alert).toHaveAttribute('data-problem-code', 'method_not_available');
     expect(screen.getByTestId('currency-switched')).toHaveTextContent('Przelewy24 is no longer available');

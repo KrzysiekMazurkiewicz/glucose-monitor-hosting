@@ -105,6 +105,12 @@ export interface MockAccount {
   /** ISO 3166-1 alpha-2, null = none yet (undefined = a database saved by an older build) */
   country?: string | null;
   createdAt: string;
+  /** false = signed up, the link from the confirmation e-mail not clicked yet (AUD-001); undefined = confirmed (seeded customers, older saved databases) */
+  emailVerified?: boolean;
+  /** when the last confirmation e-mail went out (ms) – the 60 s resend limit */
+  verifyMailAt?: number;
+  /** confirmation e-mails sent within the last hour (ms) – the 5 per hour limit */
+  verifyMails?: number[];
 }
 
 export interface ProvisioningRec {

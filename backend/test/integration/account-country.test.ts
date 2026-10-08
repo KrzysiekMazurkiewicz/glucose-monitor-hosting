@@ -20,7 +20,11 @@ afterEach(async () => { await h.close(); });
 
 const signupBody = { password: 'correct horse battery', locale: 'pl', timezone: 'Europe/Warsaw', consents: { terms: true, privacy: true, healthData: true } };
 const newEmail = () => `cn-${randomUUID().slice(0, 8)}@example.test`;
-const signupWith = (extra: Record<string, unknown> = {}, email = newEmail()) => h.api('POST', '/v1/signup', { body: { email, ...signupBody, ...extra } });
+const signupWith = async (extra: Record<string, unknown> = {}, email = newEmail()) => {
+  const r = await h.api('POST', '/v1/signup', { body: { email, ...signupBody, ...extra } });
+  if (r.status === 201) await h.confirmEmail(email); // płatność dopiero po potwierdzeniu adresu (AUD-001)
+  return r;
+};
 const n = async (sql: string, p: unknown[] = []) => Number((await h.ctx.db.query(sql, p)).rows[0].n);
 const countryOf = async (accountId: string) => (await h.ctx.db.query('SELECT country FROM accounts WHERE id=$1', [accountId])).rows[0].country as string | null;
 const audits = async (accountId: string) => (await h.ctx.db.query(

@@ -6,7 +6,7 @@ import { DEMO_EMAIL, seedCustomer } from '@/api/mock/seed';
 import { COUNTRY_HINT_TIMEOUT_MS } from '@/features/landing/countryHint';
 import i18n from '@/i18n';
 import { redirect } from '@/lib/redirect';
-import { makeApi, renderApp, setupI18n } from '@/test/render';
+import { confirmEmailInWizard, makeApi, renderApp, setupI18n } from '@/test/render';
 
 /** The "Country" of step 1, what it does to the sign-up and the checkout, and the waiting list for the countries that are not open yet. */
 
@@ -92,6 +92,7 @@ describe('step 1: the country field', () => {
     await toPaymentStep(user, 'country-flow');
     await user.click(screen.getByRole('checkbox', { name: /trial ends automatically/i }));
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/provision\/ins_/));
     expect(signup).toHaveBeenCalledWith(expect.objectContaining({ country: 'CZ' }));
     expect(checkout.mock.calls[0]?.[0]).toMatchObject({ country: 'CZ' });
@@ -417,6 +418,7 @@ describe('the account decides when it has a country', () => {
     await toPaymentStep(user, 'second-try');
     await user.click(renewBox());
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     expect(await screen.findByTestId('problem-alert')).toBeInTheDocument();
     expect(signup).toHaveBeenCalledTimes(1);
     expect(api.getDb().account?.country).toBe('PL');

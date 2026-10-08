@@ -214,6 +214,11 @@ function invalid(errors: FieldProblem[]): never {
 
 export const isAdminEmail = (email: string): boolean => email.startsWith('owner@') || email.startsWith('admin@') || email === ADMIN_EMAIL;
 
+/** 409 `email_not_verified`: no payment before the link from the confirmation e-mail is clicked (AUD-001) */
+function emailNotVerified(): never {
+  fail('email_not_verified', 409, 'Confirm your e-mail address first – open the link we sent');
+}
+
 /** 409 application/problem+json, code `suspended_by_admin` – paying does not unlock the account */
 function suspendedByAdmin(): never {
   fail('suspended_by_admin', 409, 'Account suspended by an administrator', {
@@ -679,14 +684,16 @@ export class MockApi implements GlucoApi {
       fail('email_in_use', 409, 'An account with this e-mail already exists');
     }
     this.db.counters.signups += 1;
-    this.db.account = { id: nextId(this.db, 'acc'), email, locale: req.locale, timezone: req.timezone, country: country ?? null, createdAt: new Date().toISOString() };
+    // like the backend: the address is not confirmed yet – a confirmation e-mail goes out (the demo mailbox is MockControl.confirmEmail)
+    const now = Date.now();
+    this.db.account = { id: nextId(this.db, 'acc'), email, locale: req.locale, timezone: req.timezone, country: country ?? null, createdAt: new Date(now).toISOString(), emailVerified: false, verifyMailAt: now, verifyMails: [now] };
     this.db.subscription = null;
     this.db.instance = null;
     this.db.invoices = [];
     this.db.backups = [];
     this.db.session = { email, role: 'customer' };
     this.persist(this.db);
-    return { accountId: this.db.account.id, session: this.token() };
+    return { accountId: this.db.account.id, emailVerified: false, session: this.token() };
   }
 
   /**
@@ -702,6 +709,8 @@ export class MockApi implements GlucoApi {
     // backend: POST /auth/login for an admin is ALWAYS 401 invalid_credentials (admins sign in only through /admin/login with a TOTP code)
     if (isAdminEmail(email)) fail('invalid_credentials', 401, 'Invalid e-mail or password');
     if (!this.db.account || this.db.account.email !== email) seedCustomer(this.db, { email });
+    // backend: the right password of an account whose address is not confirmed yet gives no session
+    if (this.db.account?.emailVerified === false) fail('email_not_verified', 403, 'Confirm your e-mail address first – use the link we sent, or sign in with an e-mail link');
     this.db.session = { email, role: 'customer' };
     this.persist(this.db);
     return this.token();
@@ -752,9 +761,52 @@ export class MockApi implements GlucoApi {
     if (token === 'used' || used.includes(fp)) fail('token_used', 401, 'Link was already used');
     used.push(fp);
     if (!this.db.account) seedCustomer(this.db);
+    // the link came to the account's address: it confirms the address too (backend: and removes a password set before)
+    if (this.db.account) this.db.account.emailVerified = true;
     this.db.session = { email: this.db.account?.email ?? DEMO_EMAIL, role: 'customer' };
     this.persist(this.db);
     return this.token();
+  }
+
+  /** Mock rules for the token like the sign-in link (`expired`, `used`, `invalid`, one-time); it confirms the address of the current account. */
+  async verifyEmail(token: string): Promise<SessionInfoDto> {
+    await this.gate();
+    const invalidToken = () => fail('invalid_token', 401, 'Link is invalid');
+    if (token === '') invalid([{ field: 'token', code: 'too_small', message: 'Too small: expected string to have >=1 characters' }]);
+    if (typeof token !== 'string' || !MAGIC_TOKEN_RE.test(token) || token === 'invalid' || !this.db.account) invalidToken();
+    if (token === 'expired') fail('token_expired', 401, 'This link has expired');
+    const fp = hash(`verify:${token}`);
+    const used = this.db.usedLinks ?? (this.db.usedLinks = []);
+    if (token === 'used' || used.includes(fp)) fail('token_used', 401, 'This link has already been used');
+    used.push(fp);
+    this.db.account!.emailVerified = true;
+    this.db.session = { email: this.db.account!.email, role: 'customer' };
+    this.persist(this.db);
+    return this.token();
+  }
+
+  /** POST /v1/auth/verify-email/resend: at most every 60 s and 5 an hour (429 verification_resend_throttled); a confirmed account sends nothing */
+  async resendEmailVerification(): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const a = this.db.account;
+    if (!a || a.emailVerified !== false) return;
+    const now = Date.now();
+    const lastHour = (a.verifyMails ?? []).filter((t) => now - t < 3_600_000);
+    const wait = a.verifyMailAt ? 60_000 - (now - a.verifyMailAt) : 0;
+    if (wait > 0 || lastHour.length >= 5) {
+      fail('verification_resend_throttled', 429, 'A confirmation link was sent a moment ago – check the inbox or try again later', { retryAfterSeconds: Math.max(1, Math.ceil((wait > 0 ? wait : 3_600_000) / 1000)) });
+    }
+    a.verifyMailAt = now;
+    a.verifyMails = [...lastHour, now];
+    this.persist(this.db);
+  }
+
+  /** demo mailbox (MockControl): the customer opened the link from the confirmation e-mail */
+  confirmEmail(): void {
+    if (this.db.account) this.db.account.emailVerified = true;
+    this.persist(this.db);
   }
 
   /** POST /v1/auth/logout – customer AND admin (also a session without 2FA); bumps token_version, so the session is gone everywhere */
@@ -819,7 +871,7 @@ export class MockApi implements GlucoApi {
     const s = this.requireAnySession();
     if (s.role === 'admin') {
       // openapi Me: an admin (2FA session) has role=admin, subscription = instance = null
-      return { id: 'acc_admin', email: s.email, role: 'admin', locale: 'en', timezone: 'UTC', country: null, createdAt: addDaysIso(-400), status: null, subscription: null, instance: null, instances: [], suspendedAt: null, dataDeletionAt: null };
+      return { id: 'acc_admin', email: s.email, emailVerified: true, role: 'admin', locale: 'en', timezone: 'UTC', country: null, createdAt: addDaysIso(-400), status: null, subscription: null, instance: null, instances: [], suspendedAt: null, dataDeletionAt: null };
     }
     this.settleDue();
     const a = this.db.account;
@@ -832,6 +884,7 @@ export class MockApi implements GlucoApi {
       timezone: a?.timezone ?? 'UTC',
       country: a?.country ?? null,
       createdAt: a?.createdAt ?? new Date().toISOString(),
+      emailVerified: a?.emailVerified !== false,
       status: sub?.status ?? null,
       // `access` like the backend: derived from the current grant / plan / status at read time, never stored
       subscription: sub ? withAccess(sub) : sub,
@@ -906,6 +959,8 @@ export class MockApi implements GlucoApi {
       const db = this.db;
       const all = this.slots().map((x) => x.subscription);
       if (all.some((x) => x.suspensionReason === 'admin')) suspendedByAdmin();
+      // backend: no payment before the address is confirmed (AUD-001)
+      if (db.account?.emailVerified === false) emailNotVerified();
       // an unpaid order of the account is reused (backend: pending_payment), never a second one
       const unpaid = [
         ...(db.subscription && !db.provisioning ? [db.subscription] : []),
@@ -1141,6 +1196,7 @@ export class MockApi implements GlucoApi {
       const method: PaymentMethodType = req.method ?? 'card';
       this.assertMethodAvailable(method);
       if (sub.suspensionReason === 'admin') suspendedByAdmin();
+      if (this.db.account?.emailVerified === false) emailNotVerified();
       if (sub.status !== 'active' && sub.status !== 'past_due' && sub.status !== 'suspended') fail('upgrade_not_allowed', 409, 'The plan cannot be changed in the current state');
       const plan = this.orderable(req.planId, req.interval, req.currency);
       const toPlusYear = plan.catalogId === 'plus' && plan.interval === 'year';

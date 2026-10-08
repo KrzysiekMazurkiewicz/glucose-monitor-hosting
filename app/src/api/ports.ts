@@ -195,6 +195,14 @@ export interface GlucoApi {
    */
   verifyMagicLink(token: string): Promise<SessionInfoDto>;
   /**
+   * POST /v1/auth/verify-email {token} → {session}: the link from the "confirm your address" e-mail after sign-up (AUD-001). Screen: features/auth/VerifyPage
+   * (/auth/verify-email and /#/auth/verify-email?token=). The first confirmation removes the password set before it and ends older sessions; the answer is a new session.
+   * 401 `token_expired` | `token_used` | `invalid_token`.
+   */
+  verifyEmail(token: string): Promise<SessionInfoDto>;
+  /** POST /v1/auth/verify-email/resend (session of the sign-up): a new link; 429 `verification_resend_throttled` (`retryAfterSeconds`) more often than every 60 s or over 5 an hour */
+  resendEmailVerification(): Promise<void>;
+  /**
    * Called once at app start: GET /v1/auth/csrf (sets the gh_csrf cookie, the token is kept for X-CSRF-Token) and removal of the Bearer token older versions kept in
    * sessionStorage. Never rejects (a failing CSRF fetch is retried lazily before the first mutation).
    */
@@ -539,6 +547,8 @@ export interface MockControl {
   scenarios: readonly string[];
   /** demo: puts the AAPS screen of a person into a given state (the "state preview" bar) */
   aapsDemo(subscriptionId: string, stage: AapsDemoStage): void;
+  /** demo "mailbox": the customer clicked the link from the confirmation e-mail (no real mailbox in the mock) */
+  confirmEmail(): void;
 }
 
 export type AapsDemoStage = 'empty' | 'overview' | 'queue' | 'building' | 'done' | 'error' | 'limit' | 'gate';

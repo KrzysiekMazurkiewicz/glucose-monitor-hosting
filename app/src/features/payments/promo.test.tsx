@@ -2,7 +2,7 @@ import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { redirect } from '@/lib/redirect';
-import { makeApi, renderApp, setupI18n } from '@/test/render';
+import { confirmEmailInWizard, makeApi, renderApp, setupI18n } from '@/test/render';
 
 /* a promo code in the order (step 4): checked before paying, the price on the button drops, the code goes with the checkout */
 
@@ -46,6 +46,7 @@ describe('promo code in the order', () => {
 
     await user.click(screen.getByRole('checkbox', { name: /authorize automatic renewal/i }));
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
     expect(sent).toEqual(['START20']);
   });

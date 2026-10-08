@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { SECRET, uniqueSub } from './helpers';
+import { confirmEmailDemo, SECRET, uniqueSub } from './helpers';
 
 /** to step 3 (Standard plan, EUR); `lang` is applied through ?lang= on the first URL */
 async function toStep3(page: Page, lang = 'en'): Promise<string> {
@@ -118,6 +118,7 @@ test.describe('instance settings (step 3)', () => {
     await expect(page).toHaveURL(/\/order\/4$/);
     await page.locator('#c-renew').click();
     await page.getByTestId('pay-submit').click();
+    await confirmEmailDemo(page);
     await expect(page).toHaveURL(/\/mock\/checkout\/cs_/);
     // the mock adapter lives in the page, so the accepted request is visible in its (sessionStorage) database
     const db = await page.evaluate(() => JSON.parse(window.sessionStorage.getItem('gh-mock-db-v3') ?? '{}'));
