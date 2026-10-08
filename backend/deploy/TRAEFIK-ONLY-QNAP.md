@@ -469,7 +469,7 @@ Two compose projects as on the server: the proxy from the real `deploy/edge-prox
 - GlucareHub on the proxy is Cloudflare-only on every host (`gh-protect`/`gh-instance`); NPM required Cloudflare only for `<sub>-gh` instances. Hosts of the zone that are DNS-only (grey cloud) would get 403 – check in Cloudflare DNS before step 4. `/v1/…` and `api.<domain>` go straight to the API (NPM sent them through nginx `web`).
 - Upstreams behind Cloudflare get only the Cloudflare edge in `X-Forwarded-For` (NPM appended it to the client chain Cloudflare sent); `X-Real-Ip` is the TCP peer as in NPM.
 - No limit for reading a request (`readTimeout: 0s`, design decisions): slow clients keep connections longer than with nginx (60 s of silence).
-- `cloudflare-only` trusts every Cloudflare customer's traffic (Workers share Cloudflare addresses; their `CF-Connecting-IP` is the Worker's, not forgeable). IPv6 clients of the API are limited per full address.
+- `cloudflare-only` trusts every Cloudflare customer's traffic (Workers share Cloudflare addresses; their `CF-Connecting-IP` is the Worker's, not forgeable). IPv6 clients of the API are limited per /64 prefix (the rate-limit key takes the network, not the full address).
 - `cloudflare-ips.yml` must follow Cloudflare's list (monthly, section 9); an outdated list blocks only new Cloudflare addresses (403), it never opens anything.
 - The QNAP-specific checks (port publishing, routes, router, Cloudflare) are manual (steps 3 and 6).
 - The instance Traefik behind the proxy trusts the proxy's X-Forwarded-*: instances get `X-Forwarded-Proto: https` and `X-Forwarded-For` = Cloudflare edge, proxy (NPM sent the real client there from `CF-Connecting-IP`).

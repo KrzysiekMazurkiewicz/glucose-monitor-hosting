@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { normalizeIP } from '@fastify/rate-limit';
 import type { FastifyRequest } from 'fastify';
 import type { Redis } from 'ioredis';
 import { pathOnly } from './logging.js';
@@ -8,11 +9,12 @@ import { SESSION_COOKIE, parseCookies } from './session.js';
  * Budżety limitu żądań (P4). Jeden licznik per IP (120/min) blokował zalogowanego użytkownika po kilkunastu stronach panelu
  * i gościa na bloku cennika, a rodzina za jednym NAT-em dzieliła limit. Teraz żądanie trafia do jednej z czterech klas:
  *  - `public`: GET z cache, ten sam wynik dla każdego (cennik, możliwości płatności, status, wersja) – tylko wysoki limit per IP (anty-DDoS);
- *  - `read`: GET/HEAD z sesją – klucz per sesja (hash tokenu, bez zapytania do bazy), RATE_LIMIT_READ_MAX w oknie RATE_LIMIT_BUDGET_WINDOW;
+ *  - `read`: GET/HEAD z sesją – klucz per sesja (hash tokenu z podpisem serwera, bez zapytania do bazy), RATE_LIMIT_READ_MAX w oknie RATE_LIMIT_BUDGET_WINDOW;
  *  - `write`: POST/PUT/PATCH/DELETE z sesją – klucz per sesja, RATE_LIMIT_WRITE_MAX w tym samym oknie;
- *  - `anon`: reszta bez sesji – per IP, jak dotąd (RATE_LIMIT_MAX w RATE_LIMIT_WINDOW).
+ *  - `anon`: reszta (bez sesji albo z tokenem, którego serwer nie podpisał) – per IP, jak dotąd (RATE_LIMIT_MAX w RATE_LIMIT_WINDOW).
  * Ostre limity tras (logowanie, magic link, checkout, build AAPS) są osobno w `config.rateLimit` tras: trasy bez sesji liczą per IP (`ipKey`), trasy z sesją per sesja (`budgetKey`).
  * Klucz per sesja, nie per konto: liczy się bez bazy; dwie przeglądarki jednego konta mają dwa budżety, a dwie osoby za jednym IP – osobne.
+ * Adres w kluczu per IP: IPv6 jako prefiks /64 (`keyAddress`).
  */
 export type BudgetClass = 'public' | 'read' | 'write' | 'anon';
 
@@ -32,40 +34,59 @@ export const PUBLIC_CACHED_PATHS = new Set(['/v1/plans', '/v1/billing/capabiliti
 const SAFE = new Set(['GET', 'HEAD']);
 
 
-/** Token sesji z nagłówka Authorization (Bearer) albo z cookie gh_session; null = brak sesji. Nie sprawdza ważności – to robi trasa. */
-export function sessionTokenOf(req: Pick<FastifyRequest, 'headers'>): string | null {
+/**
+ * Skąd brać token sesji i jak poznać, że wystawił go ten serwer (app.ts). Klucz sesji dostaje tylko token z tego samego źródła co uwierzytelnienie
+ * (resolvePrincipal) i z podpisem serwera (AUD-011): wcześniej każdy wymyślony token dawał nowy licznik, więc budżety i ostre limity tras z sesją nie działały.
+ */
+export interface SessionCheck {
+  /** SESSION_BEARER_ENABLED: nagłówek Authorization liczy się tylko wtedy; inaczej sam cookie `gh_session` */
+  bearerEnabled: boolean;
+  /** podpis i termin JWT bez bazy (sessionTokenSigned); false = token wymyślony, uszkodzony albo po terminie */
+  signed(token: string): boolean;
+}
+
+/** Token sesji z nagłówka Authorization (Bearer, tylko przy SESSION_BEARER_ENABLED) albo z cookie gh_session; null = brak sesji. Podpisu nie sprawdza. */
+export function sessionTokenOf(req: Pick<FastifyRequest, 'headers'>, check: Pick<SessionCheck, 'bearerEnabled'>): string | null {
   const authz = req.headers.authorization;
-  if (typeof authz === 'string' && /^bearer\s+\S+/i.test(authz)) return authz.replace(/^bearer\s+/i, '').trim();
+  if (check.bearerEnabled && typeof authz === 'string' && /^bearer\s+\S+/i.test(authz)) return authz.replace(/^bearer\s+/i, '').trim();
   const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
   return token && token.length > 0 ? token : null;
 }
 
-export function classify(req: Pick<FastifyRequest, 'method' | 'url' | 'headers'>): BudgetClass {
+export function classify(req: Pick<FastifyRequest, 'method' | 'url' | 'headers'>, check: SessionCheck): BudgetClass {
   const method = req.method.toUpperCase();
   if (SAFE.has(method) && PUBLIC_CACHED_PATHS.has(pathOnly(req.url))) return 'public';
-  if (!sessionTokenOf(req)) return 'anon';
+  const token = sessionTokenOf(req, check);
+  if (!token || !check.signed(token)) return 'anon';
   return SAFE.has(method) ? 'read' : 'write';
 }
 
 /** Klucz licznika: klasa + (hash sesji | IP). Hash, żeby token nie trafił do Redisa ani logów. */
-export function budgetKey(req: Pick<FastifyRequest, 'method' | 'url' | 'headers' | 'ip'>): string {
-  const cls = classify(req);
+export function budgetKey(req: Pick<FastifyRequest, 'method' | 'url' | 'headers' | 'ip'>, check: SessionCheck): string {
+  const cls = classify(req, check);
   if (cls === 'read' || cls === 'write') {
-    const h = createHash('sha256').update(sessionTokenOf(req)!).digest('hex').slice(0, 32);
+    const h = createHash('sha256').update(sessionTokenOf(req, check)!).digest('hex').slice(0, 32);
     return `${cls}:s:${h}`;
   }
-  return `${cls}:ip:${req.ip}`;
+  return `${cls}:ip:${keyAddress(req.ip)}`;
+}
+
+/**
+ * Adres w kluczu limitu (AUD-053): IPv6 jako prefiks /64 (łącze domowe, telefon albo VPS ma zwykle całą /64 i może zmieniać adres przy każdym żądaniu),
+ * `::ffff:a.b.c.d` jako IPv4 – normalizeIP z @fastify/rate-limit, jak w jego domyślnym kluczu. Adres IPv4 bez zmian (te same klucze co dotąd).
+ */
+export function keyAddress(ip: string | undefined): string {
+  return normalizeIP(ip ?? '');
 }
 
 /**
  * Klucz licznika dla tras BEZ uwierzytelnienia z własnym limitem (rejestracja, logowanie klienta i admina, magic link, publiczne linki, lista oczekujących,
- * kod promocyjny): ZAWSZE per IP, nigdy per sesja. `budgetKey` daje klucz sesji (`write:s:<hash>`) każdemu żądaniu z DOWOLNYM cookie `gh_session` albo
- * nagłówkiem Bearer, a tu token nie jest sprawdzany (budżety liczą się bez bazy): atakujący z wymyślonym cookie dostawałby własny licznik na KAŻDE żądanie i
- * ostry limit (np. 10 prób logowania na kwadrans) nie działałby. Klasa `anon`, więc klucz uczciwego klienta bez cookie jest taki sam jak dotąd.
+ * kod promocyjny): ZAWSZE per IP, nigdy per sesja. Tu nawet ważna sesja nie może dawać osobnego licznika: każde logowanie daje nowy token, a z nim
+ * kolejną pulę prób obok puli adresu. Klasa `anon`, więc klucz uczciwego klienta bez cookie jest taki sam jak w `budgetKey`.
  * Trasy z sesją (checkout, build AAPS) zostają per sesja: tam token należy do konkretnego, zalogowanego użytkownika.
  */
 export function ipKey(req: Pick<FastifyRequest, 'ip'>): string {
-  return `anon:ip:${req.ip}`;
+  return `anon:ip:${keyAddress(req.ip)}`;
 }
 
 export function classOfKey(key: string): BudgetClass {
