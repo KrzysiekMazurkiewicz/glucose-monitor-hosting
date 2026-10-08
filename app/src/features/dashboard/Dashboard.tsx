@@ -336,7 +336,7 @@ export function Dashboard() {
           <p data-testid="suspended-keep">{trialEnded
             ? (retainedUntil ? t('trial_susp_p', { d: formatDate(retainedUntil, lang) }) : t('trial_susp_p_nodate'))
             : (retainedUntil ? t('susp_p', { d: formatDate(retainedUntil, lang) }) : t('susp_p_nodate'))}</p>
-          <p>{t('susp_p2')}</p>
+          <p>{t('susp_p2', { email: config.contactEmails.privacy })}</p>
           <div className="mt-2 flex flex-wrap gap-3">
             {trialEnded ? (
               paidPlansOffered ? <Button size="sm" onClick={() => setPay('upgrade')} data-testid="trial-upgrade">{t('trial_cta')}</Button> : null
@@ -367,7 +367,7 @@ export function Dashboard() {
       ) : null}
       {!deleted && sub.deletionScheduled ? (
         <Banner tone="warn" role="status" title={t('del_sched_h')} data-testid="deletion-scheduled">
-          <p>{t('del_sched_p')}</p>
+          <p>{t('del_sched_p', { email: config.contactEmails.privacy })}</p>
         </Banner>
       ) : null}
 
@@ -574,7 +574,7 @@ export function Dashboard() {
               {suspended ? null : <ExportStatus exp={exporter.exp} busy={exporter.busy} error={exporter.error} />}
             </>
           ) : null}
-          <p className="mb-0 mt-2.5 text-[0.9rem] text-muted">{exportAvailable ? t('bk_note') : t('bk_note_noexport')}{suspended ? ` ${t('bk_susp')}` : ''}</p>
+          <p className="mb-0 mt-2.5 text-[0.9rem] text-muted" data-testid="backup-note">{exportAvailable ? t('bk_note') : t('bk_note_noexport')}{suspended ? ` ${t('bk_susp', { email: config.contactEmails.privacy })}` : ''}</p>
         </Card>
 
         {/* ---------------- payment history ("brak w backendzie": mock only) ---------------- */}
@@ -643,7 +643,7 @@ export function Dashboard() {
               </div>
             ) : null}
             <div className="flex flex-wrap items-center justify-between gap-3.5 py-3">
-              <div className="min-w-[200px] flex-1"><b>{t('act_export')}</b><div className="text-[0.9rem] text-muted">{exportAvailable ? t('act_export_d') : t('act_export_soon')}</div></div>
+              <div className="min-w-[200px] flex-1"><b>{t('act_export')}</b><div className="text-[0.9rem] text-muted" data-testid="export-route">{exportAvailable ? t('act_export_d') : t('act_export_csv', { email: config.contactEmails.privacy })}</div></div>
               {exportAvailable ? (
                 <Button variant="secondary" size="sm" onClick={startExport} disabled={exporter.busy}><Download aria-hidden="true" className="h-4 w-4" />{t('act_export_b')}</Button>
               ) : null}
@@ -682,7 +682,7 @@ export function Dashboard() {
         onOpenChange={setCancelOpen}
         title={t('cancel_h')}
         danger
-        body={<><p className="m-0 mb-2">{t('cancel_p', { d: sub.currentPeriodEnd ? formatDate(sub.currentPeriodEnd, lang) : '—' })}</p><p className="m-0">{t('cancel_p2')}</p></>}
+        body={<><p className="m-0 mb-2">{t('cancel_p', { d: sub.currentPeriodEnd ? formatDate(sub.currentPeriodEnd, lang) : '—' })}</p><p className="m-0">{t('cancel_p2', { email: config.contactEmails.privacy })}</p></>}
         confirmLabel={t('cancel_confirm')}
         busy={busy}
         testId="cancel-dialog"

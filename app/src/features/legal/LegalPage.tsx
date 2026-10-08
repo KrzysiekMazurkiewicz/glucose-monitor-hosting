@@ -6,9 +6,10 @@ import { EmailAddress } from '@/components/EmailAddress';
 import { PageHeading } from '@/components/PageHeading';
 import { Page } from '@/components/PageShell';
 import { buttonVariants } from '@/components/ui/button';
-import { CONTACT_EMAILS, type ContactMailboxId } from '@/config';
+import { CONTACT_EMAILS, LEGAL_CONTROLLER, type ContactMailboxId, type LegalController } from '@/config';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
+import { PrivacyController, PrivacyProcessors, PrivacyRetention } from './PrivacyDetails';
 
 /** Mailto whose visible text is the inbox from CONTACT_EMAILS (domain lives in config.ts). */
 function LegalMailto({ mailbox }: { mailbox: ContactMailboxId }) {
@@ -20,8 +21,11 @@ function LegalMailto({ mailbox }: { mailbox: ContactMailboxId }) {
   );
 }
 
-/** Terms / privacy drafts (texts in locales). The Beta "no SLA" warning is part of the terms. */
-export function LegalPage({ kind }: { kind: 'terms' | 'privacy' }) {
+/**
+ * Terms / privacy drafts (texts in locales). The Beta "no SLA" warning is part of the terms. The privacy policy also shows the controller
+ * (config.ts, empty until the owner fills it in), the recipients and processors and the retention periods (dataFlows.ts).
+ */
+export function LegalPage({ kind, controller = LEGAL_CONTROLLER }: { kind: 'terms' | 'privacy'; controller?: LegalController }) {
   const { t } = useTranslation();
   return (
     <Page narrow>
@@ -33,7 +37,20 @@ export function LegalPage({ kind }: { kind: 'terms' | 'privacy' }) {
       {[1, 2, 3, 4, 5].map((i) => (
         <section key={i} aria-labelledby={`${kind}-h${i}`}>
           <h2 id={`${kind}-h${i}`} className="mb-1.5 mt-6 text-[1.2rem]">{tl(t, `${kind}_h${i}`)}</h2>
-          <p className="m-0">{tl(t, `${kind}_p${i}`)}</p>
+          <p className="m-0">
+            {kind === 'terms' && i === 4 ? (
+              <Trans i18nKey="terms_p4" components={{ privacyLink: <LegalMailto mailbox="privacy" /> }} />
+            ) : (
+              tl(t, `${kind}_p${i}`)
+            )}
+          </p>
+          {kind === 'privacy' && i === 1 ? <PrivacyController controller={controller} /> : null}
+          {kind === 'privacy' && i === 5 ? (
+            <>
+              <PrivacyProcessors />
+              <PrivacyRetention />
+            </>
+          ) : null}
         </section>
       ))}
       <section aria-labelledby={`${kind}-h6`} data-testid="legal-contact">

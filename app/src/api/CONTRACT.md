@@ -200,7 +200,7 @@ Backend rozróżnia przyczyny: 401 **`token_expired`** / **`token_used`** / **`i
 2. **Faktury** (`listInvoices`) – brak w backendzie; sekcja ukryta w `http`.
 3. **Zmiana planu** (`changePlan`) – brak; przycisk ukryty.
 4. **Zmiana `API_SECRET`** (`changeApiSecret`) – brak; przycisk ukryty. Powiązane: zachowanie `apiSecret` po powrocie ze Stripe (§6).
-5. **Pełny eksport danych** (`requestExport`/`getExport`) – jest tylko `GET /me/backups` (metadane, bez linku); UI pokazuje „brak pliku do pobrania – napisz do supportu”.
+5. **Pełny eksport danych** (`requestExport`/`getExport`) – jest tylko `GET /me/backups` (metadane, bez linku). W `http` przycisków eksportu nie ma (`exportAvailable` = tylko mock); teksty (AUD-184) wskazują to, co działa: pliki CSV z Raportów (`GET /me/reports/export.csv`, 14/30/90 dni) i z Leków i pomiarów (`GET /me/meds/export.csv`, 90 dni), także po zawieszeniu, oraz pełną kopię na prośbę e-mailem (skrzynka prywatności).
 6. **Metryki / MRR / zdarzenia admina** – brak; KPI wyliczane z listy kont, komunikat `a_metrics_missing`.
 7. **Komponenty statusu, historia 30 dni, uptime, incydenty** (`getStatusExtras`) – tylko mock; w `http` sekcje ukryte.
 
