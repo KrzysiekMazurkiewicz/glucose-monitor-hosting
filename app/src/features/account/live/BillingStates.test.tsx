@@ -190,6 +190,42 @@ describe('Plan & invoices: changing the payment method (automatic renewal)', () 
     expect(await within(dialog).findByText(/payment provider is not responding/i)).toBeInTheDocument();
     expect(redirect.to).not.toHaveBeenCalled();
   });
+
+  it('a card renewal that ended at the provider: "Pay and resume" opens a new checkout for THAT person, not the portal, only with methods that renew automatically (AUD-013)', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const { api, card } = await open({ status: 'suspended', method: 'card', planId: 'standard-month-pln', providerEnded: true });
+    const renew = vi.spyOn(api, 'renew');
+    const portal = vi.spyOn(api, 'updatePaymentMethod');
+    await user.click(within(card).getByTestId('billing-cta'));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByTestId('pay-restart-note')).toHaveTextContent('The automatic renewal has ended');
+    await within(dialog).findByTestId('dlg-methods');
+    expect(dialog.querySelector('#dpm-card')).not.toBeNull();
+    // BLIK and Przelewy24 in PLN are paid once: they would not renew, so the new checkout does not offer them
+    expect(dialog.querySelector('#dpm-blik')).toBeNull();
+    expect(dialog.querySelector('#dpm-p24')).toBeNull();
+    await user.click(within(dialog).getByTestId('pay-dialog-go'));
+    await waitFor(() => expect(renew).toHaveBeenCalled());
+    expect(renew.mock.calls[0]?.[0]).toMatchObject({ method: 'card' });
+    expect(renew.mock.calls[0]?.[2]).toBe(api.getDb().subscription!.id);
+    expect(portal).not.toHaveBeenCalled();
+    await waitFor(() => expect(redirect.to).toHaveBeenCalledTimes(1));
+  });
+
+  it('a card renewal suspended while the provider still retries the charge keeps the portal', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const { api, card } = await open({ status: 'suspended', method: 'card', planId: 'standard-month-eur' });
+    const renew = vi.spyOn(api, 'renew');
+    const portal = vi.spyOn(api, 'updatePaymentMethod');
+    await user.click(within(card).getByTestId('billing-cta'));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByTestId('pay-restart-note')).not.toBeInTheDocument();
+    await user.click(within(dialog).getByTestId('pay-dialog-go'));
+    await waitFor(() => expect(portal).toHaveBeenCalled());
+    expect(renew).not.toHaveBeenCalled();
+  });
 });
 
 describe('Plan & invoices: access granted by GlucareHub', () => {

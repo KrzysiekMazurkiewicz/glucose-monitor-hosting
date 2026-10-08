@@ -4,17 +4,15 @@ import { hashPassword } from '../../src/crypto/password.js';
 import { generateTotpSecret, totpCode } from '../../src/crypto/totp.js';
 import { runSchedulerTick } from '../../src/orchestrator/scheduler.js';
 import { deleteAccounts } from '../../src/services/admin-account-deletion.js';
-import { createHarness, subRow, type Harness } from '../helpers/harness.js';
+import { checkoutPerson, createHarness, subRow, type Harness } from '../helpers/harness.js';
 
 let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
 
 async function trial(hh: Harness, token: string, subdomain: string) {
-  const r = await hh.api('POST', '/v1/checkout', {
-    token, headers: { 'idempotency-key': `del-${subdomain}-0001` },
-    body: { planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card' },
-  });
-  expect(r.status).toBe(202);
+  // kolejna osoba tego samego konta: okres próbny jest jeden na konto (AUD-058), więc płatny Standard opłacony od razu (201)
+  const r = await checkoutPerson(hh, token, { planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card' }, `del-${subdomain}-0001`);
+  expect([202, 201]).toContain(r.status);
   await hh.queue.drain();
   return r.json as { subscriptionId: string; instanceId: string };
 }

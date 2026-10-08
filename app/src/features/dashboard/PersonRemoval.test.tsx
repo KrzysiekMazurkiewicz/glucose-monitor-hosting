@@ -10,8 +10,9 @@ describe('remove one person from the account', () => {
     await setupI18n('en');
   });
 
+  // the first person pays, so the second can still start the account's one free trial (AUD-058) – the trial is the one removed below
   async function twoTrials() {
-    const api = makeApi((db) => seedCustomer(db, { planId: 'trial-14d', subdomain: 'patrycja' }));
+    const api = makeApi((db) => seedCustomer(db, { subdomain: 'patrycja' }));
     const first = api.getDb().subscription!.id;
     await api.checkout({ planId: 'trial-14d', subdomain: 'antek1', apiSecret: 'free-secret-1234567', method: 'card' }, 'person-rm-0001');
     return { api, first, second: api.getDb().subscription!.id };

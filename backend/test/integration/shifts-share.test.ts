@@ -6,7 +6,7 @@ import { evaluateAlerts, flushAlerts, pollTelegram } from '../../src/services/al
 import { pollGlucose } from '../../src/services/glucose.js';
 import { eraseAccount, runRetention } from '../../src/services/retention.js';
 import { sendNightReports } from '../../src/services/shifts.js';
-import { CHANNELS_ENV, createHarness, type Harness } from '../helpers/harness.js';
+import { CHANNELS_ENV, checkoutPerson, createHarness, type Harness } from '../helpers/harness.js';
 
 let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
@@ -361,8 +361,9 @@ describe('RODO art. 9: dyżury i udostępnianie', () => {
     expect(a.status).toBe(202);
     await h.queue.drain();
     h.clock.advance(1000);
-    const b = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': randomUUID() }, body: body(`p2${Math.random().toString(36).slice(2, 6)}`) });
-    expect(b.status).toBe(202);
+    // druga osoba tego samego konta: okres próbny jest jeden na konto (AUD-058), więc płatny Standard opłacony od razu
+    const b = await checkoutPerson(h, u.token, body(`p2${Math.random().toString(36).slice(2, 6)}`));
+    expect(b.status).toBe(201);
     await h.queue.drain();
     expect((await h.api('PUT', '/v1/me/shifts', { token: u.token, body: { enabled: true, week: Array.from({ length: 7 }, () => ({ day: null, night: null })) } })).status).toBe(200);
     for (const [sub, label] of [[a.json.subscriptionId, 'A'], [b.json.subscriptionId, 'B']] as const) {

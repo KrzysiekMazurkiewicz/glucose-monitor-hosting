@@ -86,13 +86,15 @@ describe('TTL zamówienia od ostatniej sesji, sesja krótsza niż TTL (AUD-037)'
     expect(again.json.subscriptionId).toBe(o.subscriptionId);
     const second = (await subRow(h, o.subscriptionId)).checkout_session_id as string;
     expect(second).not.toBe(first.sessionId);
+    // ponowione zamówienie od razu wygasza poprzednią sesję (AUD-057)
+    expect(h.payments.expiredSessions).toEqual([first.sessionId]);
     h.clock.advance(2 * HOUR);
     expect(await expireAbandonedCheckouts(h.ctx)).toBe(0);
     expect(await status(o)).toBe('pending_payment');
     h.clock.advance(23 * HOUR);
     expect(await expireAbandonedCheckouts(h.ctx)).toBe(1);
     expect(await status(o)).toBe('deleted');
-    expect(h.payments.expiredSessions).toEqual([second]);
+    expect(h.payments.expiredSessions).toEqual([first.sessionId, second]);
     expect(h.payments.cancelled).toEqual([]);
   });
 

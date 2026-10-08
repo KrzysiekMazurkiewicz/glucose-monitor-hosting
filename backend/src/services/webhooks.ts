@@ -6,7 +6,7 @@ import type { SubEvent } from '../domain/state-machine.js';
 import { WebhookSignatureError } from '../ports.js';
 import { audit } from './audit.js';
 import { offerFromSubscription, replacePlanFeatures, resolveOffer, type PendingOffer } from './plans.js';
-import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
+import { applyEvent, lockSub, providerSubEnded, type SubRow } from './subscriptions.js';
 import { enqueueEmail } from './outbox.js';
 import { enqueueProviderAction } from './provider-cancellations.js';
 import { minimizeStripeEvent } from './webhook-payload.js';
@@ -266,10 +266,15 @@ async function onCheckoutCompleted(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Ob
   }
   // sesja subskrypcji odpiętej przejściem na płatność jednorazową (np. ponowione zdarzenie) nie przypina jej z powrotem
   if (replacedProviderSub(sub, providerSub)) return { status: 'ignored', reason: 'replaced_provider_subscription', subVersionAfter: sub.version };
+  // sesja odnawiania automatycznego, a subskrypcja jest płacona ręcznie i to nie przejście na plan (np. opłacona stara sesja karty po wyborze okresu
+  // próbnego albo BLIK, AUD-057): bez przypięcia, wpłatę z tej subskrypcji dostaje manual_review
+  if (sub.billing_mode !== 'recurring' && metaOf(obj).gh_kind !== 'upgrade') return { status: 'ignored', reason: 'billing_mode_conflict', subVersionAfter: sub.version };
   let replaces: string | null = null;
   if (otherProviderSub(sub, providerSub)) {
     // Standard → Plus: nową subskrypcję przypina wpłata (invoice.paid), która też anuluje starą
     if (pendingOfferOf(sub)?.kind === 'plus_switch') return { status: 'ignored', reason: 'plus_switch_bound_by_invoice', subVersionAfter: sub.version };
+    // wznowienie po końcu subskrypcji u dostawcy (AUD-013): tak samo – przypina wpłata, która też zastępuje zakończoną
+    if (metaOf(obj).gh_kind === 'renewal' && await providerSubEnded(tx, sub)) return { status: 'ignored', reason: 'renewal_bound_by_invoice', subVersionAfter: sub.version };
     // ponowione, jeszcze nieopłacone zamówienie: wygrywa nowsza opłacona sesja, nie spóźniona starsza
     if (sub.status === 'pending_payment' && metaOf(obj).gh_kind !== 'upgrade') {
       const pinnedAt = await providerSubPinnedAt(tx, sub.id, sub.provider_sub_id!);
@@ -363,7 +368,8 @@ async function recordPaymentAndApply(
   if (p.providerSubId && p.providerSubId !== sub.previous_provider_sub_id && (!sub.provider_sub_id || p.replaces?.providerSubId === sub.provider_sub_id)) set.provider_sub_id = p.providerSubId;
   // wpłata jednorazowa zastępuje przypiętą subskrypcję (Standard kartą → Plus BLIK/P24): odpięta tym samym zapisem, anulowana po commicie (AUD-003)
   if (p.replaces && !p.providerSubId && p.replaces.providerSubId === sub.provider_sub_id) Object.assign(set, { provider_sub_id: null, previous_provider_sub_id: sub.provider_sub_id });
-  if (p.method && !sub.payment_method) set.payment_method = p.method;
+  // wznowienie nową sesją mogło zmienić metodę (np. karta → SEPA): obowiązuje metoda nowej subskrypcji u dostawcy
+  if (p.method && (!sub.payment_method || p.replaces?.reason === 'renewal_after_end')) set.payment_method = p.method;
   const replaced = async () => { if (p.replaces) await replaceProviderSub(ctx, tx, after, sub, p.replaces.providerSubId, p.providerSubId ?? null, p.replaces.reason); };
 
   if (stale) {
@@ -461,6 +467,9 @@ async function onInvoicePaid(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, cre
     else if (meta.gh_kind === 'upgrade') return { status: 'manual_review', reason: 'upgrade_for_other_provider_subscription', subVersionAfter: found.version };
     else if (found.status === 'pending_payment' && found.provider_sub_id && replacesPinned(await providerSubPinnedAt(tx, found.id, found.provider_sub_id), created)) {
       replaces = { providerSubId: found.provider_sub_id!, reason: 'order_retried' };
+    } else if (meta.gh_kind === 'renewal' && found.provider_sub_id && await providerSubEnded(tx, found)) {
+      // wznowienie po końcu subskrypcji cyklicznej u dostawcy (AUD-013): subskrypcja z sesji `renew` zastępuje zakończoną przypiętą
+      replaces = { providerSubId: found.provider_sub_id, reason: 'renewal_after_end' };
     } else if (!force) {
       // ta sama instancja opłacona drugą subskrypcją u dostawcy (np. spóźnione powodzenie nieudanej próby albo starsze zamówienie po nowszej sesji):
       // pieniądze zapisane do zwrotu, okres i przypięcie bez zmian
@@ -476,6 +485,16 @@ async function onInvoicePaid(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, cre
   const line = obj.lines?.data?.[0];
   const periodEnd = epoch(line?.period?.end);
   const kind = sub.status === 'pending_payment' || obj.billing_reason === 'subscription_create' ? 'initial' : 'renewal';
+  if (sub.billing_mode !== 'recurring' && !force) {
+    // faktura odnawiania automatycznego na subskrypcji płaconej ręcznie (np. opłacona stara sesja karty po wyborze okresu próbnego albo BLIK, AUD-057):
+    // wpłata do zwrotu, bez przypięcia i bez przedłużenia okresu. Przejście na plan płatny zmienia tryb wcześniej (applyUpgrade).
+    await tx.query(
+      `INSERT INTO payments(account_id, subscription_id, provider, provider_payment_id, kind, method, amount_minor, currency, status, webhook_event_id, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'manual_review',$9,$10) ON CONFLICT (provider, provider_payment_id) DO NOTHING`,
+      [sub.account_id, sub.id, ctx.payments.name, String(obj.id), kind, meta.gh_method ?? null, amount, currency.toUpperCase(), eventRowId, ctx.clock.now()],
+    );
+    return { status: 'manual_review', reason: 'billing_mode_conflict', subVersionAfter: sub.version };
+  }
   return recordPaymentAndApply(ctx, tx, after, sub, {
     paymentId: String(obj.id), amount, currency, method: typeof meta.gh_method === 'string' ? meta.gh_method : null, kind, periodEnd, paidAt: created, eventRowId,
     providerSubId: providerSub, invoiceUrl: stripeUrl(obj.hosted_invoice_url), invoicePdfUrl: stripeUrl(obj.invoice_pdf), ...(replaces ? { replaces } : {}),

@@ -238,3 +238,21 @@ export async function subRow(h: Harness, id: string) {
 export async function instRow(h: Harness, id: string) {
   return (await h.ctx.db.query('SELECT * FROM instances WHERE id=$1', [id])).rows[0];
 }
+
+/**
+ * Checkout osoby w testach kilku osób jednego konta. Okres próbny jest jeden na konto (AUD-058), więc po 409 `trial_already_used` ten sam checkout
+ * idzie płatnym Standardem kartą, opłaconym od razu (invoice.paid): instancja zakłada się jak przy okresie próbnym, a odpowiedź to 201 zamówienia.
+ */
+export async function checkoutPerson(h: Harness, token: string, body: Record<string, unknown>, key: string = randomUUID()) {
+  const r = await h.api('POST', '/v1/checkout', { token, headers: { 'idempotency-key': key }, body });
+  if (r.status !== 409 || r.json?.code !== 'trial_already_used') return r;
+  const paid = await h.api('POST', '/v1/checkout', { token, headers: { 'idempotency-key': `${key}-paid` }, body: { ...body, planId: 'standard-month-eur', method: 'card' } });
+  if (paid.status !== 201) return paid;
+  const id = paid.json.subscriptionId as string;
+  const at = h.clock.now();
+  await h.postWebhook(stripeEvent('invoice.paid', StripeFixtures.invoicePaid({
+    invoiceId: `in_person_${id.slice(0, 8)}`, subscriptionId: id, providerSubId: `sub_person_${id.slice(0, 8)}`, amount: 349, currency: 'eur',
+    periodStart: at, periodEnd: new Date(at.getTime() + 31 * 86_400_000),
+  }), { created: at }));
+  return paid;
+}

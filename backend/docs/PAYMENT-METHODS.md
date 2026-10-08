@@ -25,6 +25,8 @@
 
 `POST /v1/checkout` i `POST /v1/me/renew`: metoda spoza enuma ⇒ 422 `validation_error`; metoda poza listą z configu ⇒ 422 `method_not_available`; waluta planu niedozwolona dla metody ⇒ 422 `currency_not_supported_for_method` (pola `method`, `currency`, `allowedCurrencies`).
 
+`POST /v1/me/renew` dla subskrypcji cyklicznej zakończonej u dostawcy (AUD-013, `providerSubscriptionEnded`): metoda musi odnawiać automatycznie w walucie planu (karta, SEPA, PayPal, BLIK przy `BLIK_RECURRING_ENABLED`); metoda płatna jednorazowo (BLIK bez odnawiania, P24) ⇒ 422 `method_not_available` (pole `method`), bo zmieniłaby tryb rozliczeń.
+
 ## Baza i webhooki
 
 `subscriptions.payment_method` i `payments.method` to zwykły `text` – bez CHECK, więc nowe metody nie wymagają migracji (migracja 005 nie jest potrzebna). Webhooki: `recurring` ⇒ `invoice.paid` / `invoice.payment_failed` (jak karta), `manual_renewal` ⇒ `payment_intent.succeeded` z metadanymi `gh_*` (jak BLIK). Fake Stripe (`FakePaymentProvider`, `StripeFixtures.paymentIntentSucceeded({ method })`) odtwarza tylko te wzorce – nie udaje zachowania prawdziwego Stripe (asynchroniczne potwierdzenia SEPA, spory, zwroty).

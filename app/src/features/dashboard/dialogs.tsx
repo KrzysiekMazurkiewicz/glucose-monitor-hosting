@@ -1,4 +1,4 @@
-import { upgradeCurrency } from '@/features/account/live/billingModel';
+import { renewalEnded, upgradeCurrency } from '@/features/account/live/billingModel';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -245,7 +245,8 @@ function PlanOption({ p, currency, current, lang }: { p: PlanOffer; currency: Cu
 /**
  * Pay / resume / upgrade. The app never handles card or BLIK data: every path ends in ONE redirect to Stripe Checkout.
  * - `pay` (past_due) and `resume` (suspended for non-payment): POST /v1/me/renew (Idempotency-Key) for manual_renewal
- *   subscriptions; recurring ones use the mock-only `updatePaymentMethod` (backend has no endpoint – CONTRACT.md).
+ *   subscriptions; recurring ones go to the provider's payment portal (`updatePaymentMethod`), except an automatic renewal that ended at the
+ *   provider (`renewalEnded`): POST /v1/me/renew opens a new checkout of the same subscription, with a method that renews automatically.
  * - `upgrade` (trial → paid): POST /v1/me/upgrade for this instance; the plan is paid in the customer's currency (PLN for Polish), not the trial's.
  * 409 `suspended_by_admin` is shown as a neutral, translated message.
  */
@@ -291,6 +292,8 @@ export function PayDialog({
   const yearOk = target === 'plus' || !plans.data || !!findPlan(items, 'standard', 'year', currency);
   const upgradePlan = findPlan(items, target === 'plus' ? 'plus' : 'standard', bill, currency);
   const manual = sub.billingMode === 'manual_renewal';
+  // the portal cannot restart an automatic renewal that ended at the provider: a new checkout instead, only with methods that renew automatically
+  const restart = (mode === 'pay' || mode === 'resume') && renewalEnded(sub);
   // a code: the upgrade or a manual renewal (a recurring card update has no payment to discount)
   const promoPlanId = mode === 'upgrade' ? (upgradePlan?.promoId ?? null) : manual ? sub.plan.id : null;
   const [promoState, setPromo] = useState<PromoQuoteDto | null>(null);
@@ -298,13 +301,13 @@ export function PayDialog({
   const basePrice = mode === 'upgrade' ? (upgradePlan?.priceMinor ?? 0) : sub.plan.priceMinor;
   const promo = promoState && promoPlanId && promoState.priceMinor === basePrice ? promoState : null;
   const amount = promo ? promo.amountMinor : basePrice;
-  const choose = mode === 'upgrade' || manual;
+  const choose = mode === 'upgrade' || manual || restart;
   // GET /v1/payment-methods?currency=<plan currency>: reloaded when the currency changes; a method a 422 rejected is dropped for that currency
   const pm = usePaymentMethods(choose ? currency : undefined);
   const [rejectedKeys, setRejectedKeys] = useState<string[]>([]);
   const rejected = rejectedKeys.filter((k) => k.startsWith(`${currency}|`)).map((k) => k.slice(currency.length + 1));
   const listLoading = choose && pm.offered.status === 'loading';
-  const available = useMemo(() => (listLoading ? [] : (pm.offered.data ?? []).filter((x) => !rejected.includes(x.method))), [listLoading, pm.offered.data, rejected]);
+  const available = useMemo(() => (listLoading ? [] : (pm.offered.data ?? []).filter((x) => !rejected.includes(x.method) && (!restart || x.recurring))), [listLoading, pm.offered.data, rejected, restart]);
   const blocked = choose && !listLoading ? methodsBlockedFor(pm.all.data, available, currency) : [];
   const m: PaymentMethodType = effectiveMethod(available, method) ?? method;
   const info = findMethod(available, m);
@@ -327,7 +330,7 @@ export function PayDialog({
           method: m,
           ...(promo ? { promoCode: promo.code } : {}),
         }, k, sub.id)).payment.checkoutUrl;
-      } else if (manual) {
+      } else if (manual || restart) {
         url = (await api.renew({ method: m, ...(promo ? { promoCode: promo.code } : {}) }, k, sub.id)).payment.checkoutUrl;
       } else {
         url = (await api.updatePaymentMethod(k, sub.id)).payment.checkoutUrl;
@@ -394,6 +397,7 @@ export function PayDialog({
           </>
         ) : null}
         {notice ? <p className="m-0 rounded-lg border-2 border-info bg-info-bg p-3 text-[0.92rem]" role="status" data-testid="currency-switched">{notice}</p> : null}
+        {restart ? <p className="m-0 text-[0.92rem]" data-testid="pay-restart-note">{t('paydlg_restart')}</p> : null}
         {mode === 'upgrade' ? (
           <div className="grid gap-3">
             {target === 'plus' ? <p className="m-0 text-[0.95rem] font-semibold" data-testid="pay-plus-yearly">{t('plus_year_only')}</p> : (

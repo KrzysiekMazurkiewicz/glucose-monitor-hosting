@@ -98,6 +98,8 @@ export type ProblemCode =
   | 'subscription_exists'
   | 'instance_limit_reached'
   | 'outstanding_payment'
+  /** 409 POST /v1/checkout: the account has already had a free trial (also removed, purged or moved to a paid plan); nothing is created (AUD-058) */
+  | 'trial_already_used'
   | 'not_manual_renewal'
   | 'not_recurring'
   | 'push_not_configured'
@@ -618,6 +620,12 @@ export interface SubscriptionDto {
   cancelAtPeriodEnd: boolean;
   /** true when the customer has to pay by hand to extend (manual_renewal, price > 0) */
   renewalRequired: boolean;
+  /**
+   * The automatic renewal ended at the payment provider (Stripe ended the subscription after failed charges, or the period ran out after a cancelled
+   * renewal) and the status is suspended: the provider's portal cannot restart it, so paying is POST /v1/me/renew (a new checkout of the same
+   * subscription, a method that renews automatically). Missing (older backends) = false.
+   */
+  providerSubscriptionEnded?: boolean;
   /** only while past_due */
   graceUntil: Iso | null;
   suspendedAt: Iso | null;

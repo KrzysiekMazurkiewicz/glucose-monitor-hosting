@@ -109,7 +109,7 @@ Fokus wraca do przycisku otwierającego; po usunięciu ostatniej pozycji – na 
 
 ## 4. Metody płatności (`GET /payment-methods`), 422 `method_not_available` i 422 `currency_not_supported_for_method`
 
-Kolejność walidacji backendu (checkout): **dostępność metody → semantyka `instanceSettings` → admin-suspended → plan (404) → waluta planu vs metoda (tylko cena > 0) → subdomena → pojemność**; renew: dostępność metody → subskrypcja → admin-suspended → `not_manual_renewal` → stan → `free_plan` → waluta. Mock zachowuje tę kolejność.
+Kolejność walidacji backendu (checkout): **dostępność metody → semantyka `instanceSettings` → admin-suspended → plan (404) → waluta planu vs metoda (tylko cena > 0) → subdomena → pojemność**; renew: dostępność metody → subskrypcja → admin-suspended → `not_manual_renewal` (poza subskrypcją cykliczną zakończoną u dostawcy, `providerSubscriptionEnded`) → stan → `free_plan` → waluta → przy wznowieniu metoda odnawiana automatycznie (inaczej 422 `method_not_available`). Mock zachowuje tę kolejność.
 
 Lista metod nie jest zaszyta: kreator (krok 4) i `PayDialog` wołają `GET /payment-methods?currency=<waluta planu>` (hook `usePaymentMethods(currency)`; odpowiedź jest otagowana walutą, więc po zmianie waluty stara lista nigdy nie jest pokazywana) oraz raz bez filtra (tylko by wyjaśnić, w jakich walutach działa brakująca metoda). `GET /billing/capabilities` służy już tylko do `reminderDays`.
 
