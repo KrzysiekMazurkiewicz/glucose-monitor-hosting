@@ -731,6 +731,21 @@ async function dutyFor(ctx: Ctx, accountId: string, route: Awaited<ReturnType<ty
   return (await targetsOf(ctx.db, accountId, route.recipientId, kindsFor(ctx, { ...rule, email: false }))).length ? route.recipientId : null;
 }
 
+/**
+ * Ślad decyzji silnika (AUD-032): dlaczego alarm epizodu nie wyszedł w tym ticku – logowane przy ZMIANIE powodu per (instancja, reguła), nie co tick.
+ * `hold` = brak świeżych danych albo strefa histerezy, `quiet` = godziny ciszy, `snoozed` = drzemka, `acked` = „Zajmuję się”, `no_channel` = reguła bez
+ * kanału, `previous_queued` = poprzedni alarm epizodu jeszcze się wysyła. Bez wartości glikemii.
+ */
+type HeldReason = 'hold' | 'quiet' | 'snoozed' | 'acked' | 'no_channel' | 'previous_queued';
+const heldReasons = new Map<string, HeldReason>();
+function heldBack(ctx: Ctx, tick: string | undefined, instanceId: string, rule: AlertRule, reason: HeldReason): void {
+  const key = `${instanceId}:${rule}`;
+  if (heldReasons.get(key) === reason) return;
+  heldReasons.set(key, reason);
+  ctx.log.info({ tick, instance_id: instanceId, rule, reason }, 'alerts: alarm held back');
+}
+const forgetHeld = (instanceId: string, rule: AlertRule) => heldReasons.delete(`${instanceId}:${rule}`);
+
 /** kiedy ostatnio zalogowano odczyty z przyszłości danej instancji (log najwyżej raz na FUTURE_WARN_EVERY_MS) */
 const futureWarnedAt = new Map<string, number>();
 function warnFutureReadings(ctx: Ctx, instanceId: string, count: number, nowMs: number): void {
@@ -744,7 +759,7 @@ function warnFutureReadings(ctx: Ctx, instanceId: string, count: number, nowMs: 
  * Scheduler: reguły każdej działającej instancji → epizody → wiersze `queued` w alert_log. `errors` = instancje (i kroki), których ocena się
  * nie udała w tym ticku – pozostałe są ocenione mimo to (AUD-014).
  */
-export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number; errors: string[] }> {
+export async function evaluateAlerts(ctx: Ctx, opts: { tickId?: string } = {}): Promise<{ queued: number; errors: string[] }> {
   const now = ctx.clock.now();
   const nowMs = now.getTime();
   const errors: string[] = [];
@@ -796,8 +811,11 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number; errors
         if (v.state === 'off') {
           if (st) {
             await ctx.db.query('DELETE FROM alert_state WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule]);
+            forgetHeld(r.instance_id, rule.rule);
             // alarm dotarł do rodziny → dostaje też „koniec alarmu” (inaczej nie wie, czy dalej trzeba działać)
-            if (st.last_sent_at && RESOLVES.has(rule.rule) && kindsFor(ctx, { rule: 'resolved', telegram: rule.telegram, email: false, sms: false, push: rule.push }).length) {
+            const resolved = !!st.last_sent_at && RESOLVES.has(rule.rule) && kindsFor(ctx, { rule: 'resolved', telegram: rule.telegram, email: false, sms: false, push: rule.push }).length > 0;
+            ctx.log.info({ tick: opts.tickId, instance_id: r.instance_id, rule: rule.rule, resolved_sent: resolved }, 'alerts: episode ended');
+            if (resolved) {
               // „koniec alarmu” tam, gdzie szedł alarm: do osoby na dyżurze (usuniętej w trakcie – do wszystkich), a po eskalacji do wszystkich; kanałami bezpłatnymi (Telegram, push), bez SMS i e-maila
               await ctx.db.query(
                 `INSERT INTO alert_log(instance_id, rule, of_rule, at, value, telegram, email, sms, push, status, only_recipient) VALUES ($1,'resolved',$2,$3,$4,$5,false,false,$6,'queued',(SELECT id FROM alert_recipients WHERE id = $7::uuid))`,
@@ -842,11 +860,18 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number; errors
               );
               return true;
             });
-            if (won) queued++;
+            if (won) {
+              queued++;
+              forgetHeld(r.instance_id, rule.rule);
+              ctx.log.info({ tick: opts.tickId, instance_id: r.instance_id, rule: rule.rule, why: undelivered ? 'undelivered' : 'no_answer' }, 'alerts: escalated to everyone');
+            }
             continue;
           }
         }
-        if (v.state === 'hold') continue;
+        if (v.state === 'hold') {
+          if (st) heldBack(ctx, opts.tickId, r.instance_id, rule.rule, 'hold');
+          continue;
+        }
         const d = RULE_DEFS[rule.rule];
         const fresh = !st || (v.key !== undefined && st.key !== v.key);
         let routedTo: string | null = null;
@@ -858,15 +883,26 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number; errors
                routed_to=EXCLUDED.routed_to, escalated_at=NULL`,
             [r.instance_id, rule.rule, now, v.key ?? null, routedTo],
           );
+          forgetHeld(r.instance_id, rule.rule);
+          ctx.log.info({ tick: opts.tickId, instance_id: r.instance_id, rule: rule.rule, on_call: routedTo !== null }, 'alerts: episode started');
         }
         // rytm ponowień od późniejszego z: zakolejkowania, dostarczenia (ponowiona wysyłka nie skraca przerwy do następnego alarmu)
         const lastQueued = fresh ? null : [st!.last_queued_at, st!.last_sent_at].reduce<Date | null>((m, x) => (x && (!m || new Date(x) > new Date(m)) ? x : m), null);
         const snoozed = !fresh && st!.snooze_until && new Date(st!.snooze_until).getTime() > nowMs;
         const acked = !fresh && !!st!.acked_by;
         const due = !lastQueued || (d.repeatMin !== null && !acked && nowMs - new Date(lastQueued).getTime() >= d.repeatMin * MIN);
-        if (!due || snoozed || (quietNow && !breaksQuiet(rule.rule, quiet)) || !toFamily(rule)) continue;
+        const quietBlock = quietNow && !breaksQuiet(rule.rule, quiet);
+        if (!due || snoozed || quietBlock || !toFamily(rule)) {
+          // zwykły rytm ponowień (jeszcze nie pora) nie jest powodem do logu; reszta – raz przy zmianie
+          const why: HeldReason | null = !toFamily(rule) ? 'no_channel' : snoozed ? 'snoozed' : acked ? 'acked' : !due ? null : 'quiet';
+          if (why) heldBack(ctx, opts.tickId, r.instance_id, rule.rule, why);
+          continue;
+        }
         // poprzedni alarm tego epizodu jeszcze się ponawia – drugi tylko by go zdublował
-        if (!fresh && (await ctx.db.query(`SELECT 1 FROM alert_log WHERE instance_id=$1 AND rule=$2 AND status='queued' AND at >= $3 LIMIT 1`, [r.instance_id, rule.rule, st!.since])).rowCount) continue;
+        if (!fresh && (await ctx.db.query(`SELECT 1 FROM alert_log WHERE instance_id=$1 AND rule=$2 AND status='queued' AND at >= $3 LIMIT 1`, [r.instance_id, rule.rule, st!.since])).rowCount) {
+          heldBack(ctx, opts.tickId, r.instance_id, rule.rule, 'previous_queued');
+          continue;
+        }
         // epizod zostaje przy osobie z dyżuru, w którym się zaczął (do eskalacji); nowy epizod – nowy routing. Osoba usunięta w trakcie
         // (routed_to wyzerowany kluczem obcym albo usunięta w tym ticku) = do wszystkich: INSERT bierze only_recipient tylko z istniejącego odbiorcy
         const only = fresh ? routedTo : (st!.escalated_at ? null : st!.routed_to);
@@ -877,6 +913,8 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number; errors
           [r.instance_id, rule.rule, now, v.value, rule.telegram, rule.email, sms, rule.push, only, ...snap(rule.rule)],
         );
         await ctx.db.query('UPDATE alert_state SET last_queued_at=$3 WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule, now]);
+        forgetHeld(r.instance_id, rule.rule);
+        ctx.log.info({ tick: opts.tickId, instance_id: r.instance_id, rule: rule.rule, repeat: !fresh, to: only ? 'on_call' : 'everyone' }, 'alerts: alarm queued');
         queued++;
       }
     } catch (e) {
@@ -1034,7 +1072,7 @@ async function deliverTestNow(ctx: Ctx, id: string): Promise<void> {
  * (outbox); chwilowe błędy ponawiane. `emails` = e-maile alarmów dodane do outboxu w tym przebiegu (także przy ponowieniu innego kanału).
  * `errors` (tylko gdy były) = wiersze, przy których wysyłka rzuciła wyjątek (reszta kolejki poszła dalej).
  */
-export async function flushAlerts(ctx: Ctx, opts: { budgetMs?: number } = {}): Promise<{ sent: number; failed: number; retrying: number; emails: number; errors?: string[] }> {
+export async function flushAlerts(ctx: Ctx, opts: { budgetMs?: number; tickId?: string } = {}): Promise<{ sent: number; failed: number; retrying: number; emails: number; errors?: string[] }> {
   const started = Date.now();
   const budget = opts.budgetMs ?? FLUSH_BUDGET_MS;
   let sent = 0;
@@ -1048,7 +1086,7 @@ export async function flushAlerts(ctx: Ctx, opts: { budgetMs?: number } = {}): P
     if (!r) break;
     let out: { outcome: FlushOutcome; email: boolean };
     try {
-      out = await deliverOne(ctx, r, now);
+      out = await deliverOne(ctx, r, now, opts.tickId);
     } catch (e) {
       // wyjątek przy jednym wierszu (zapytanie, nadawca) nie zatrzymuje kolejki pozostałych kont (AUD-014)
       const msg = (e as Error).message;
@@ -1125,7 +1163,7 @@ async function disableChannel(q: Queryable, ch: ChannelRow, now: Date): Promise<
   );
 }
 
-async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome: FlushOutcome; email: boolean }> {
+async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): Promise<{ outcome: FlushOutcome; email: boolean }> {
   const x = (await ctx.db.query(
     `SELECT i.subdomain, i.settings, i.account_id, a.email AS account_email, (a.email_verified_at IS NOT NULL) AS account_verified, a.locale, a.timezone AS account_tz, g.data,
             (SELECT s.since FROM alert_state s WHERE s.instance_id = i.id AND s.rule = $2) AS since
@@ -1290,6 +1328,9 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
           break;
         }
       }
+      // wynik per kanał (AUD-032): kanał, odbiorca jako id, kod błędu; bez nazw, adresów i wartości glikemii
+      const chOut = d.ch[keyOf(t)];
+      ctx.log.info({ tick: tickId, alert_id: String(r.id), instance_id: r.instance_id, rule: r.rule, channel: t.channel.kind, channel_id: t.channel.id, outcome: chOut ?? null, ...(chOut === 'failed' ? { error: lastError } : chOut === 'skipped' ? { error: fresh.at(-1)?.error ?? null } : {}) }, 'alerts: delivery');
     }
     // ten sam adres co właściciela ma już list od odbiorcy (z linkiem „Zajmuję się”: właściciel dodaje siebie właśnie po to) – drugiego na ten adres nie wysyłamy (QA Q9)
     const ownerCovered = targets.some((t) => t.channel.kind === 'email' && sameMailbox(t.channel.address, x.account_email) && d.ch[keyOf(t)] === 'ok');
@@ -1304,6 +1345,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
       d.email = 'ok';
       emailQueued = true;
       fresh.push({ recipient: null, channel: null, kind: 'email', name: x.account_email, status: 'sent' });
+      ctx.log.info({ tick: tickId, alert_id: String(r.id), instance_id: r.instance_id, rule: r.rule, channel: 'email_account', outcome: 'ok' }, 'alerts: delivery');
     }
   }
   const okNow = Object.keys(d.kinds).length + (d.email ? 1 : 0);

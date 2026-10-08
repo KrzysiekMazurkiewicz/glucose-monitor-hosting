@@ -1,5 +1,6 @@
 import { Queue, Worker, type ConnectionOptions } from 'bullmq';
 import { JOB_RETRY, type JobData, type JobHandlers, type JobName, type JobQueue } from '../ports.js';
+import type { Logger } from '../ctx.js';
 
 const QUEUE_NAME = 'glucohost';
 
@@ -25,8 +26,12 @@ export class BullQueue implements JobQueue {
   }
 }
 
-export function startWorker(connection: ConnectionOptions, handlers: JobHandlers, concurrency = 4): Worker {
-  return new Worker(
+/**
+ * Worker kolejki. Listener `error` jest obowiązkowy (BullMQ): bez niego błąd połączenia z Redisem może przerwać przetwarzanie albo zakończyć proces
+ * bez śladu (AUD-119). Stojącą kolejkę widać w /healthz (queue-health.ts).
+ */
+export function startWorker(connection: ConnectionOptions, handlers: JobHandlers, concurrency = 4, log?: Pick<Logger, 'error'>): Worker {
+  const worker = new Worker(
     QUEUE_NAME,
     async (job) => {
       const h = handlers[job.name as JobName] as ((d: unknown, c: unknown) => Promise<void>) | undefined;
@@ -35,4 +40,6 @@ export function startWorker(connection: ConnectionOptions, handlers: JobHandlers
     },
     { connection, concurrency },
   );
+  worker.on('error', (err) => log?.error({ err: err.message }, 'queue worker error'));
+  return worker;
 }

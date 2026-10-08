@@ -58,6 +58,28 @@ Uwaga: usunięcie zasobów zewnętrznych (Docker/Mongo/S3) nie jest transakcyjne
 
 **Zdrowie**: `GET`/`HEAD /healthz` na `ORCHESTRATOR_HEALTH_PORT` (8081, tylko `node:http`; `0` = wyłączone) i `ORCHESTRATOR_HEALTH_HOST` (domyślnie `127.0.0.1`, tylko adres IP) – 200, gdy każda pętla skończyła przebieg w ostatnich 3 interwałach (przed pierwszym: od startu procesu), inaczej 503; w treści tylko `{status, stale: [nazwy stojących pętli]}` (czasy przebiegów i błędy: log i `orchestrator_heartbeats`). Inne ścieżki 404, inne metody 405. Serwer działa w procesie, który wysyła alarmy, więc ma krótkie limity: nagłówki 3 s, żądanie 5 s, keep-alive 1 s, maks. 20 nagłówków (4 KB) i 16 połączeń naraz. **Nie ustawiaj `0.0.0.0`**: orchestrator jest w sieci `ns-saas` (staging: `glucohost-ns`) razem z kontenerami Nightscout klientów, które widziałyby `http://orchestrator:8081/healthz`. Port nie jest publikowany na hoście; używa go `healthcheck` w `docker-compose.yml` i `deploy/staging/docker-compose.test-mode.yml` (`start_period` 60 s). Ostatni przebieg każdej pętli trafia też do `orchestrator_heartbeats` (węzeł, pętla, czasy, nazwy zadań z błędem) – z tego liczy się publiczny status (`GET /v1/status`).
 
+## Zewnętrzny strażnik silnika alarmów (`ALERTS_HEARTBEAT_URL`, AUD-018)
+
+`/healthz` i `orchestrator_heartbeats` działają na tym samym serwerze co alarmy: zgaszony QNAP, crash-loop po starcie albo zawieszona pętla opieki nie powiadamiają nikogo. Dlatego po każdym przebiegu pętli `care` orchestrator pinguje zewnętrzny monitor (healthchecks.io, `src/orchestrator/heartbeat-ping.ts`):
+- ocena (`alertsEvaluate`) i wysyłka (`alertsFlush`) alarmów bez błędu → `GET <ALERTS_HEARTBEAT_URL>`; błąd któregoś kroku (także jednej instancji) → `GET <ALERTS_HEARTBEAT_URL>/fail`; węzeł w `standby` (alarmy ocenia inny orchestrator) nie pinguje;
+- żądanie bez treści i bez danych osobowych, limit 5 s; błąd albo przekroczony czas tylko w logu (`alerts heartbeat ping failed`, bez adresu), tick idzie dalej;
+- puste `ALERTS_HEARTBEAT_URL` = brak strażnika; przy `NODE_ENV=production` ostrzeżenie przy starcie (lista `production-config`).
+
+**Konfiguracja (właściciel):** w healthchecks.io nowy check „Silnik alarmów”: okres (Period) **1 min**, tolerancja (Grace) **3 min**, powiadomienia na telefon (aplikacja, SMS albo Telegram) i e-mail. Adres pingu (`https://hc-ping.com/<uuid>`) tylko do `ALERTS_HEARTBEAT_URL` w `.env` produkcji – nie do repozytorium. Test: zatrzymać orchestrator na 5 min → powiadomienie; uruchomić → „up”.
+
+**Autoheal (opcja do decyzji właściciela, niewdrożona):** healthcheck Dockera z `/healthz` tylko oznacza kontener jako `unhealthy`, bez restartu. Kontener typu autoheal (np. `willfarrell/autoheal`) restartowałby taki orchestrator, ale potrzebuje dostępu do `docker.sock` (to samo ryzyko, przed którym chroni `docker-guard`) i może zapętlić restarty przy błędzie, którego restart nie naprawi. Strażnik zewnętrzny wystarcza, żeby ktoś się dowiedział; restart zostaje ręczny.
+
+## Zdrowie kolejki zadań (AUD-119)
+
+Worker BullMQ ma listener `error` (log `queue worker error`). Pętla utrzymania mierzy skutek zatrzymanej kolejki (`src/orchestrator/queue-health.ts`, zadanie `queueHealth`): wiek najstarszego webhooka w statusie `received` i najdłużej stojącej instancji tego hosta w `provisioning` (bez postępu sagi). Ponad `QUEUE_WEBHOOK_MAX_AGE_MINUTES` (10) albo `QUEUE_PROVISIONING_MAX_AGE_MINUTES` (30): zadanie `queueHealth` z błędem w heartbeat (status `background` pogorszony) i `/healthz` 503 z `{"status":"stale","stale":[],"queue":["webhooks"|"provisioning"]}`. Tylko liczby, bez identyfikatorów klientów.
+
+## Ślad decyzji silnika alarmów (AUD-032)
+
+Logi `info` bez wartości glikemii i bez nazw osób, z `tick` (id przebiegu pętli opieki), `instance_id` i `rule`:
+- `alerts: episode started` (`on_call`), `alerts: episode ended` (`resolved_sent`), `alerts: escalated to everyone` (`why`: `no_answer` | `undelivered`), `alerts: alarm queued` (`repeat`, `to`: `on_call` | `everyone`);
+- `alerts: alarm held back` z `reason`: `hold` (dane nieświeże / histereza), `quiet`, `snoozed`, `acked`, `no_channel`, `previous_queued` – tylko przy ZMIANIE powodu dla pary (instancja, reguła), nie co tick;
+- `alerts: delivery` per kanał: `alert_id`, `channel` (`telegram` | `sms` | `push` | `email` | `email_account`), `channel_id`, `outcome` (`ok` | `failed` | `blocked` | `gone` | `invalid` | `skipped`) i `error` (np. `telegram_send_failed`, `sms_limit`).
+
 ## Skróty glukozy (`src/services/glucose.ts`, zadanie `glucose` w ticku)
 Orchestrator to jedyny proces w sieci instancji, więc to on czyta Nightscouta (`http://ns-<subdomena>:1337`, nagłówek `api-secret` = sha1 sekretu): co tick dla każdej działającej instancji tego hosta (najdawniej odświeżane najpierw, 4 naraz, budżet 40 s) – odczyty i wpisy z 24 h oraz 5 ostatnich devicestatus; co 30 min także 14 dni odczytów (statystyki) i wiek sensora / wkłucia / insuliny. Wynik trafia do `glucose_snapshots` (jeden wiersz na instancję), `GET /v1/me/glucose` tylko go czyta. Błąd pobrania zapisuje `error`/`error_at` i zostawia ostatnie dane. Purge kasuje skrót. W trybie fake'ów (dev/staging bez Dockera) dane daje `FakeNightscoutReader`. Te same pobrania zasilają archiwum `glucose_readings` / `ns_treatments` (90 dni, dla dziennika i raportów): co tick dopisywane są odczyty nowsze niż ostatni zapisany i wpisy z 24 h, a raz na dobę pobierane jest pełne 90 dni wstecz (uzupełnia luki po przerwach). Odczyty starsze niż 92 dni są kasowane raz na godzinę.
 

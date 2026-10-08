@@ -352,6 +352,12 @@ const schema = z.object({
   CHECKOUT_TTL_HOURS: z.coerce.number().int().default(24),
   // zamówienie z wpłatą w drodze (sesja zakończona przed obciążeniem, np. SEPA) czeka na wpłatę najwyżej tyle dni (AUD-004)
   PENDING_PAYMENT_MAX_DAYS: z.coerce.number().int().min(1).default(14),
+  // Zewnętrzny strażnik silnika alarmów (healthchecks.io, AUD-018): ping po każdym przebiegu care z udaną oceną i wysyłką, `/fail` przy błędzie.
+  // Puste = brak strażnika (w produkcji ostrzeżenie przy starcie). Tylko https z ścieżką, bez danych logowania i query.
+  ALERTS_HEARTBEAT_URL: z.union([z.literal(''), httpsPathPrefix('ALERTS_HEARTBEAT_URL')]).default(''),
+  // Zdrowie kolejki zadań (AUD-119): najstarszy webhook „received” i instancja w provisioning bez postępu starsze niż tyle minut = /healthz 503
+  QUEUE_WEBHOOK_MAX_AGE_MINUTES: z.coerce.number().int().min(1).max(1440).default(10),
+  QUEUE_PROVISIONING_MAX_AGE_MINUTES: z.coerce.number().int().min(1).max(1440).default(30),
   IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().positive().default(24),
   IDEMPOTENCY_STALE_SECONDS: z.coerce.number().int().positive().default(300),
   REMINDER_DAYS: z.string().default('7,3,1'),
@@ -568,6 +574,10 @@ export type AppConfig = {
   checkoutTtlHours: number;
   /** zamówienie, za które wpłata jest w drodze (SEPA), czeka na nią najwyżej tyle dni, potem wygasa jak porzucone */
   pendingPaymentMaxDays: number;
+  /** ping zewnętrznego strażnika silnika alarmów (healthchecks.io) albo null */
+  alertsHeartbeatUrl: string | null;
+  /** progi zdrowia kolejki zadań (minuty): najstarszy webhook „received”, instancja w provisioning bez postępu */
+  queueHealth: { webhookMaxAgeMin: number; provisioningMaxAgeMin: number };
   /** po tylu godzinach klucz Idempotency-Key jest usuwany przez scheduler (jak w Stripe: 24 h) */
   idempotencyTtlHours: number;
   /** klucz „w trakcie” starszy niż tyle sekund = porzucony (crash procesu); powtórka może go przejąć zamiast wiecznego 409 */
@@ -832,6 +842,8 @@ export function loadConfig(
     gdprDeleteDelayHours: e.GDPR_DELETE_DELAY_HOURS,
     checkoutTtlHours: e.CHECKOUT_TTL_HOURS,
     pendingPaymentMaxDays: e.PENDING_PAYMENT_MAX_DAYS,
+    alertsHeartbeatUrl: e.ALERTS_HEARTBEAT_URL || null,
+    queueHealth: { webhookMaxAgeMin: e.QUEUE_WEBHOOK_MAX_AGE_MINUTES, provisioningMaxAgeMin: e.QUEUE_PROVISIONING_MAX_AGE_MINUTES },
     idempotencyTtlHours: e.IDEMPOTENCY_TTL_HOURS,
     idempotencyStaleSeconds: e.IDEMPOTENCY_STALE_SECONDS,
     reminderDays: e.REMINDER_DAYS.split(',').map((x) => Number(x.trim())).filter((n) => n > 0).sort((a, b) => b - a),

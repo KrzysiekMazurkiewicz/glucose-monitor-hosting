@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { isIP } from 'node:net';
 import type { Ctx } from '../ctx.js';
+import type { QueueHealth } from './queue-health.js';
 import { runCareTick, runMaintenanceTick, runTelegramTick } from './scheduler.js';
 
 /*
@@ -158,10 +159,14 @@ export function createLoops(ctx: Ctx, s: LoopSettings): Loop[] {
   return loops;
 }
 
-/** tylko nazwy stojących pętli – czasy przebiegów i błędy są w logu i w orchestrator_heartbeats */
-export function healthOf(loops: Loop[], now: number): { status: 'ok' | 'stale'; stale: LoopName[] } {
+/**
+ * tylko nazwy stojących pętli – czasy przebiegów i błędy są w logu i w orchestrator_heartbeats. `queue`: ostatni pomiar kolejki zadań (pętla utrzymania);
+ * stojąca kolejka (webhooki, zakładanie instancji) też daje 503, z listą problemów w `queue` (AUD-119)
+ */
+export function healthOf(loops: Loop[], now: number, queue?: QueueHealth | null): { status: 'ok' | 'stale'; stale: LoopName[]; queue?: QueueHealth['problems'] } {
   const stale = loops.filter((l) => !l.fresh(now)).map((l) => l.name);
-  return { status: stale.length ? 'stale' : 'ok', stale };
+  const q = queue?.problems.length ? queue.problems : null;
+  return { status: stale.length || q ? 'stale' : 'ok', stale, ...(q ? { queue: q } : {}) };
 }
 
 /** sonda to jedno krótkie żądanie z localhost; wolny albo nadmiarowy klient nie może trzymać gniazd procesu, który wysyła alarmy */
@@ -176,8 +181,8 @@ export const HEALTH_SERVER_LIMITS = {
   maxConnections: 16,
 };
 
-/** GET|HEAD /healthz (node:http, bez zależności): 200 gdy wszystkie pętle świeże, 503 gdy któraś stoi; inne ścieżki 404, metody 405 */
-export function startHealthServer(port: number, loops: Loop[], now: () => number, host = '127.0.0.1', limits = HEALTH_SERVER_LIMITS): Promise<Server> {
+/** GET|HEAD /healthz (node:http, bez zależności): 200 gdy wszystkie pętle świeże i kolejka nie stoi, 503 w przeciwnym razie; inne ścieżki 404, metody 405 */
+export function startHealthServer(port: number, loops: Loop[], now: () => number, host = '127.0.0.1', limits = HEALTH_SERVER_LIMITS, queue: () => QueueHealth | null = () => null): Promise<Server> {
   const server = createServer({
     headersTimeout: limits.headersTimeoutMs, requestTimeout: limits.requestTimeoutMs, keepAliveTimeout: limits.keepAliveTimeoutMs,
     connectionsCheckingInterval: limits.checkIntervalMs, maxHeaderSize: limits.maxHeaderSize,
@@ -191,7 +196,7 @@ export function startHealthServer(port: number, loops: Loop[], now: () => number
       res.writeHead(405, { ...headers, allow: 'GET, HEAD' }).end('{"status":"method_not_allowed"}');
       return;
     }
-    const h = healthOf(loops, now());
+    const h = healthOf(loops, now(), queue());
     res.writeHead(h.status === 'ok' ? 200 : 503, headers).end(req.method === 'HEAD' ? undefined : JSON.stringify(h));
   });
   server.maxHeadersCount = limits.maxHeadersCount;
