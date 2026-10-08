@@ -75,7 +75,7 @@ ssh $Q "SHA=$SHA sh -s" < $R/04-proba-migracji.sh
 
 Oczekiwane: `applied:` z migracjami 028, 029 i 030, liczby instancji i subskrypcji przed i po takie same, oba indeksy hosta istnieją, `canonical_host` ma 0 wierszy, a powtórka daje `applied: []`. Jeśli cokolwiek się nie zgadza, **nie wdrażaj** i pokaż surowy wynik.
 
-**5. Wdrożenie.** Skrypt najpierw symuluje (`--dry-run`) i przerywa, gdy compose widzi dryf konfiguracji. Przed zmianą sprawdza też, że tag rollback wskazuje obrazy, na których kontenery działają teraz (inaczej STOP: uruchom 02 ponownie). Potem przestawia tagi i odtwarza tylko `api` i `orchestrator`. API jest niedostępne przez kilkadziesiąt sekund. Na końcu sprawdza, czy nginx z kontenera `web` widzi `api`: compose odtwarza oba kontenery równolegle i ich adresy w sieci mogą się zamienić, a nginx trzyma adres z chwili startu (bez tego `/v1/` zwraca 502). Gdy nie widzi, robi łagodne `nginx -s reload` (kontener `web` nie jest restartowany).
+**5. Wdrożenie.** Skrypt najpierw symuluje (`--dry-run`) i przerywa, gdy compose widzi dryf konfiguracji. Przed zmianą sprawdza też, że tag rollback wskazuje obrazy, na których kontenery działają teraz (inaczej STOP: uruchom 02 ponownie). Potem sprawdza na sucho, czy nowe obrazy wystartują: kod nowego obrazu ocenia reguły startu (`production-config`) na env działających kontenerów `api` i `orchestrator` (`docker exec … env | docker run --rm -i --network none … dist/scripts/check-production-config.js`), bez sieci, wypisując tylko nazwy zmiennych. Gdy któryś odmówiłby startu, STOP przed zmianą tagów: działają stare obrazy, bez przerwy. Dopiero potem przestawia tagi i odtwarza tylko `api` i `orchestrator`. API jest niedostępne przez kilkadziesiąt sekund. Na końcu sprawdza, czy nginx z kontenera `web` widzi `api`: compose odtwarza oba kontenery równolegle i ich adresy w sieci mogą się zamienić, a nginx trzyma adres z chwili startu (bez tego `/v1/` zwraca 502). Gdy nie widzi, robi łagodne `nginx -s reload` (kontener `web` nie jest restartowany).
 
 ```
 ssh -o ServerAliveInterval=30 $Q "SHA=$SHA sh -s" < $R/05-wdrozenie.sh
@@ -180,6 +180,10 @@ docker exec glucohost-backup bash -c '. /app/common.sh; manifest_set "del(.compo
 ```
 
 Drugi powód: healthcheck starego kontenera uznaje `last_restore_test` ze statusem `error` (np. nieudany drill) za chorobę, więc `MODE=rollback` kończy się wtedy w `wait_healthy` kodem 2 mimo poprawnego cofnięcia. Wyzerowanie `last_restore_test` to usuwa; stary kontener nie zna drilla, więc cofnij też drill (`MODE=rollback` kroku 10), żeby nie zapisał wyniku od nowa. Najprościej cofać kontener kopii razem z API (`09-rollback.sh`): stare API w ogóle nie czyta nowych kluczy.
+
+## Wdrożenie 8.10.2026 (naprawione)
+
+- Nowe API odmówiło startu (`Refusing to start with NODE_ENV=production: MONGO_ADMIN_URI has no user and password`), bo reguła startu wymagała od API zmiennej, którą compose daje tylko orchestratorowi. Skrypt 05 czekał na zdrowie do 6 minut, potem 09 cofnął obrazy: strona zwracała 502 przez ok. 7 minut, migracje zostały w bazie (stare obrazy z nimi działają). Naprawa: reguła `MONGO_ADMIN_URI` tylko dla orchestratora, test, który składa env kontenerów tak jak compose stagingu, i sprawdzenie na sucho w kroku 05 przed zmianą tagów.
 
 ## Pułapki z wdrożenia 4.10.2026 (naprawione w skryptach)
 

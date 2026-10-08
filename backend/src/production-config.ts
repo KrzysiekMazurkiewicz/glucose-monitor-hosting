@@ -26,8 +26,10 @@ function hasCredentials(uri: string): boolean {
 /**
  * Reguły startu przy NODE_ENV=production; w innym środowisku pusty raport. Komunikaty podają tylko nazwy zmiennych, nigdy wartości.
  * `fakes`: proces na fake'ach (DEV_FAKES + ALLOW_FAKES_IN_PRODUCTION, staging) – bez prawdziwych płatności, kontenerów i S3.
+ * `role`: proces, który startuje. Reguła zmiennej obowiązuje tylko tam, gdzie proces jej używa: API nie łączy się z Mongo (runtime.ts daje mu atrapę),
+ * a compose stagingu podaje MONGO_ADMIN_URI tylko orchestratorowi.
  */
-export function checkProductionConfig(config: AppConfig, o: { fakes: boolean }): ProductionConfigReport {
+export function checkProductionConfig(config: AppConfig, o: { fakes: boolean; role: 'api' | 'orchestrator' }): ProductionConfigReport {
   const errors: string[] = [];
   const warnings: string[] = [];
   if (config.env !== 'production') return { errors, warnings };
@@ -55,7 +57,8 @@ export function checkProductionConfig(config: AppConfig, o: { fakes: boolean }):
     if (config.traefik.mode === 'labels' && !config.allowTraefikLabels) {
       errors.push('TRAEFIK_MODE=labels: Traefik would read the environment of instance containers (API secret, Mongo password); use TRAEFIK_MODE=file, or ALLOW_TRAEFIK_LABELS=true as a deliberate exception');
     }
-    if (!hasCredentials(config.mongoAdminUri)) errors.push('MONGO_ADMIN_URI has no user and password (set mongodb://user:password@host)');
+    // tylko orchestrator: wymaganie od API zatrzymało jego start przy wdrożeniu 8.10.2026 (compose nie podaje mu MONGO_ADMIN_URI i dobrze – API nie zna hasła admina Mongo)
+    if (o.role === 'orchestrator' && !hasCredentials(config.mongoAdminUri)) errors.push('MONGO_ADMIN_URI has no user and password (set mongodb://user:password@host)');
     if (!hasCredentials(config.redisUrl)) errors.push('REDIS_URL has no password (set redis://:password@host)');
     // Backup per instancja (S3_BUCKET / BACKUP_LOCAL_DIR) nie jest wymagany: pełną kopię środowiska do odtworzenia po całkowitej awarii robi kontener
     // kopii hosta (restic, alarm przez BACKUP_MANIFEST_PATH + BACKUP_ALERT_EMAIL) – decyzja właściciela 8.10.2026. Bez celu zapisu backup per instancja
@@ -75,7 +78,7 @@ export function checkProductionConfig(config: AppConfig, o: { fakes: boolean }):
 }
 
 /** Ostrzeżenia do logu, błędy = wyjątek z listą wszystkich naruszeń naraz. */
-export function assertProductionConfig(config: AppConfig, o: { fakes: boolean }, warn: (obj: object, msg: string) => void): void {
+export function assertProductionConfig(config: AppConfig, o: { fakes: boolean; role: 'api' | 'orchestrator' }, warn: (obj: object, msg: string) => void): void {
   const { errors, warnings } = checkProductionConfig(config, o);
   for (const w of warnings) warn({ check: 'production-config' }, w);
   if (errors.length) throw new Error(`Refusing to start with NODE_ENV=production:\n- ${errors.join('\n- ')}`);

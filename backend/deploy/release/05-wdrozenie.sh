@@ -37,6 +37,16 @@ main() {
   # symulacja, która sama się nie udała (zły plik compose, brak obrazu, błąd demona), nie jest „brakiem dryfu”
   [ "$rc" -eq 0 ] || { echo "STOP: symulacja compose zakończyła się kodem $rc (wynik wyżej). Nie wdrażam."; exit 1; }
   echo "$out" | grep -q 'Recreate' && { echo "STOP: compose widzi dryf konfiguracji jeszcze przed zmianą obrazów. Nie wdrażam."; exit 1; }
+  # Sprawdzenie na sucho (wdrożenie 8.10.2026: nowe API odmówiło startu, bo reguła wymagała zmiennej, której compose mu nie daje, a strona przez 7 min
+  # zwracała 502): kod nowego obrazu ocenia reguły startu na env DZIAŁAJĄCEGO kontenera (bezpiecznik wyżej = ten env to konfiguracja compose).
+  # Bez sieci, nic nie zapisuje, wypisuje tylko nazwy zmiennych. Gdy nie przejdzie, STOP przed zmianą tagów: działają stare obrazy, bez przerwy.
+  echo "=== sprawdzenie na sucho: reguły startu nowych obrazów na konfiguracji działających kontenerów"
+  for pair in "api:glucohost-backend" "orchestrator:glucohost-orchestrator"; do
+    svc=${pair%%:*}; img=${pair#*:}
+    docker exec glucohost-staging-$svc-1 env | docker run --rm -i --network none --entrypoint node "$img:cand-$SHA" dist/scripts/check-production-config.js "$svc"
+    rc=$?
+    [ "$rc" -eq 0 ] || { echo "STOP: nowy $svc odmówiłby startu albo nie dało się tego sprawdzić (kod $rc, nazwy zmiennych wyżej). Nic nie zmieniłem."; exit 1; }
+  done
   docker tag glucohost-backend:cand-$SHA glucohost-backend:staging
   docker tag glucohost-orchestrator:cand-$SHA glucohost-orchestrator:testmode
   date +%s > "$SD/wdrozenie.start"
