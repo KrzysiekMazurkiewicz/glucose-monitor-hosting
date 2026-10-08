@@ -2095,7 +2095,7 @@ export class MockApi implements GlucoApi {
       channels: {
         telegram: { available: a.telegram !== false, bot: a.telegram !== false ? 'GlucoHostBot' : null },
         email: this.db.account?.email ?? null,
-        sms: { available: a.sms !== false, misconfigured: !!a.smsMisconfigured, used, limit: a.sms !== false ? 100 : 0, exhausted: a.sms !== false && used >= 100, resetsAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString() },
+        sms: { available: a.sms !== false, misconfigured: !!a.smsMisconfigured, used, limit: a.sms !== false ? 100 : 0, exhausted: a.sms !== false && used >= 100, resetsAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString(), replies: a.sms !== false && a.smsReplies !== false },
         push: { available: !this.db.pushOff, misconfigured: !!this.db.pushMisconfigured, publicKey: this.db.pushOff ? null : MOCK_VAPID_PUBLIC_KEY, devices: (this.db.push ?? []).length },
       },
       recipients: a.recipients.map(normRecipient),

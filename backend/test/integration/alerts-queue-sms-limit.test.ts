@@ -255,6 +255,8 @@ describe('Treść SMS-a a nadawca (decyzja właściciela 8.10.2026: na produkcji
       await babcia(h, a.token);
       await queue(h, a.instanceId, 'urgent_low', { sms: true });
       await flushAlerts(h.ctx);
+      // panel wie, czy obiecywać odpowiedź „1” / „2” (podpowiedź przy numerze)
+      expect((await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels.sms).toMatchObject({ available: true, replies });
       const [sms] = smsTo(h, BABCIA_SMS);
       expect(sms!.from).toBe(sender);
       expect(sms!.text).toContain('bardzo niski cukier');
@@ -263,4 +265,14 @@ describe('Treść SMS-a a nadawca (decyzja właściciela 8.10.2026: na produkcji
       else expect(sms!.text).not.toMatch(/Odpowiedz|Reply|1 = /);
     });
   }
+
+  it('serwer bez SMS: channels.sms.replies = false; nadawca-numer tylko dla części regionów też false (podpowiedź nie obiecuje odpowiedzi)', async () => {
+    h = await createHarness();
+    const u = await h.signup();
+    expect((await h.api('GET', '/v1/me/alerts', { token: u.token })).json.channels.sms).toMatchObject({ available: false, replies: false });
+    await h.close();
+    h = await createHarness({ env: { ...CHANNELS_ENV, TWILIO_SENDERS: 'us-east=GlucareHub' } });
+    const v = await h.signup();
+    expect((await h.api('GET', '/v1/me/alerts', { token: v.token })).json.channels.sms).toMatchObject({ available: true, replies: false });
+  });
 });

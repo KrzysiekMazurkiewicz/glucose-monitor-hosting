@@ -48,6 +48,8 @@ export interface MockAlerts {
   smsMisconfigured?: boolean;
   /** SMS sent this month (the plan limit in the demo is 100) */
   smsUsed?: number;
+  /** the SMS sender takes replies "1" / "2" (a phone number); false = a named sender like "GlucareHub"; missing = yes */
+  smsReplies?: boolean;
 }
 
 export const emptyAlerts = (): MockAlerts => ({ rules: {}, quiet: {}, recipients: [], history: [] });
