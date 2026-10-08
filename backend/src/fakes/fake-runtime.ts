@@ -9,7 +9,7 @@ export class FakeContainerRuntime implements ContainerRuntime {
   removed: string[] = [];
   stopCalls: string[] = [];
   probeOk = true;
-  /** jak docker-guard sprzed PR-17: zmiana nazwy odrzucona */
+  /** jak docker-guard bez reguły rename: zmiana nazwy odrzucona */
   renameRefused = false;
   private seq = 0;
 
@@ -25,6 +25,10 @@ export class FakeContainerRuntime implements ContainerRuntime {
     this.containers.set(spec.name, c);
     this.created.set(spec.name, (this.created.get(spec.name) ?? 0) + 1);
     return { id, name: spec.name, running: true, labels: c.labels };
+  }
+  /** Próbne create: brak obrazu albo odmowa guarda symuluje `failures.failOn('checkCreatable')`; nic nie powstaje. */
+  async checkCreatable(_spec: ContainerSpec) {
+    this.failures.check('checkCreatable');
   }
   async inspect(name: string) {
     const c = this.containers.get(name);

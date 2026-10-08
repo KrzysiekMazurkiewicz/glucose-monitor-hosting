@@ -13,7 +13,7 @@ function foreignPerGuard(e: unknown): boolean {
   const err = e as { statusCode?: number; message?: string; json?: { message?: string } } | null;
   return err?.statusCode === 403 && /not managed/i.test(`${err.message ?? ''} ${err.json?.message ?? ''}`);
 }
-/** docker-guard sprzed PR-17 nie zna zmiany nazwy: odmowa domyślna 403 „POST /containers/<id>/rename is not allowed” */
+/** docker-guard bez reguły rename: odmowa domyślna 403 „POST /containers/<id>/rename is not allowed” */
 function renameRefusedByGuard(e: unknown): boolean {
   const err = e as { statusCode?: number; message?: string; json?: { message?: string } } | null;
   return err?.statusCode === 403 && /rename is not allowed/i.test(`${err.message ?? ''} ${err.json?.message ?? ''}`);
@@ -77,35 +77,52 @@ export class DockerContainerRuntime implements ContainerRuntime {
     }
     let c: Docker.Container;
     try {
-      c = await this.call('create', spec.name, (abortSignal) => this.docker.createContainer({
-        abortSignal,
-        name: spec.name,
-        Image: spec.image,
-        Env: Object.entries(spec.env).map(([k, v]) => `${k}=${v}`),
-        Labels: spec.labels,
-        Healthcheck: {
-          Test: spec.healthcheck.test,
-          Interval: spec.healthcheck.intervalSec * 1e9, Timeout: spec.healthcheck.timeoutSec * 1e9,
-          Retries: spec.healthcheck.retries, StartPeriod: spec.healthcheck.startPeriodSec * 1e9,
-        },
-        HostConfig: {
-          Memory: spec.memLimitMb * 1024 * 1024,
-          MemorySwap: spec.memLimitMb * 1024 * 1024, // bez swapu ponad limit
-          ...(spec.cpus ? { NanoCpus: Math.round(spec.cpus * 1e9) } : {}),
-          LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } }, // bez rotacji logi kontenera zapełniłyby dysk hosta
-          RestartPolicy: { Name: 'unless-stopped' },
-          NetworkMode: spec.network,
-          Privileged: false, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges:true'], PidsLimit: 256,
-          ReadonlyRootfs: false,
-        },
-        NetworkingConfig: { EndpointsConfig: { [spec.network]: {} } },
-      }));
+      c = await this.call('create', spec.name, (abortSignal) => this.docker.createContainer(this.createOptions(spec, abortSignal)));
     } catch (e: any) {
       if (e.statusCode === 409) return this.toInfo(this.owned(spec.name, await this.find(spec.name))!.info); // wyścig: ktoś już utworzył (cudzy kontener o tej nazwie => błąd)
       throw e;
     }
     await this.call('start', spec.name, (abortSignal) => c.start({ abortSignal }));
     return this.toInfo(await this.call('inspect', spec.name, (abortSignal) => c.inspect({ abortSignal })));
+  }
+  /**
+   * Próbne create pod nazwą istniejącego kontenera (recreate przez docker-guard bez zmiany nazwy): Docker sprawdza obraz przed nazwą, więc 409
+   * (nazwa zajęta) = obraz jest, a guard przepuścił ciało. Brak obrazu (404) albo odmowa guarda (403) = błąd i nic nie powstaje.
+   */
+  async checkCreatable(spec: ContainerSpec) {
+    try {
+      await this.call('create', spec.name, (abortSignal) => this.docker.createContainer(this.createOptions(spec, abortSignal)));
+    } catch (e: any) {
+      if (e.statusCode === 409) return;
+      throw e;
+    }
+    // nazwa była wolna (kontener zniknął w międzyczasie): nowy, niewystartowany kontener zastąpi następny krok recreate (usuń i utwórz)
+  }
+  /** Ciało POST /containers/create, to samo dla ensureContainer i próbnego create (docker-guard sprawdza je w validateCreateBody). */
+  private createOptions(spec: ContainerSpec, abortSignal: AbortSignal): Docker.ContainerCreateOptions {
+    return {
+      abortSignal,
+      name: spec.name,
+      Image: spec.image,
+      Env: Object.entries(spec.env).map(([k, v]) => `${k}=${v}`),
+      Labels: spec.labels,
+      Healthcheck: {
+        Test: spec.healthcheck.test,
+        Interval: spec.healthcheck.intervalSec * 1e9, Timeout: spec.healthcheck.timeoutSec * 1e9,
+        Retries: spec.healthcheck.retries, StartPeriod: spec.healthcheck.startPeriodSec * 1e9,
+      },
+      HostConfig: {
+        Memory: spec.memLimitMb * 1024 * 1024,
+        MemorySwap: spec.memLimitMb * 1024 * 1024, // bez swapu ponad limit
+        ...(spec.cpus ? { NanoCpus: Math.round(spec.cpus * 1e9) } : {}),
+        LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } }, // bez rotacji logi kontenera zapełniłyby dysk hosta
+        RestartPolicy: { Name: 'unless-stopped' },
+        NetworkMode: spec.network,
+        Privileged: false, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges:true'], PidsLimit: 256,
+        ReadonlyRootfs: false,
+      },
+      NetworkingConfig: { EndpointsConfig: { [spec.network]: {} } },
+    };
   }
   async inspect(name: string) {
     const f = await this.find(name); // tylko odczyt: zwraca też cudzy kontener (etykiety widoczne dla wywołującego)

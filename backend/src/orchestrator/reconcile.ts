@@ -78,8 +78,10 @@ export async function recreateInstance(ctx: Ctx, instanceId: string): Promise<'r
         moved = true;
       } catch (e) {
         if (!(e instanceof ContainerRenameRefused)) throw e;
-        // docker-guard sprzed PR-17 nie przepuszcza zmiany nazwy: jak dotąd usuń i utwórz, bez zapasowego kontenera (brakujący odtworzy reconcile)
+        // docker-guard bez reguły zmiany nazwy: jak dotąd usuń i utwórz, ale najpierw próbne create (brak obrazu albo odmowa guarda = stary zostaje);
+        // nieudany start nowego zostawia instancję bez kontenera, który odtworzy reconcile
         ctx.log.warn({ instanceId }, 'docker-guard refuses container rename: recreating without a fallback container, update docker-guard');
+        await ctx.runtime.checkCreatable(spec);
         await ctx.runtime.remove(spec.name);
       }
     }

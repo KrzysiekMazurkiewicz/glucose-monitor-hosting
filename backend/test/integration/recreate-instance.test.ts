@@ -124,4 +124,16 @@ describe('recreateInstance: stary kontener zostaje do udanej sondy nowego', () =
     expect(c.spec.env.CONNECT_SOURCE).toBe('linkup');
     expect(h.runtime.removed).toEqual([nameOf(o)]);
   });
+
+  it('stary docker-guard i brak obrazu: próbne create pada przed usunięciem, stary kontener działa dalej', async () => {
+    const o = await running();
+    const before = h.runtime.containers.get(nameOf(o))!;
+    await newSource(o);
+    h.runtime.renameRefused = true;
+    h.runtime.failures.failOn('checkCreatable', 1);
+    await expect(recreateInstance(h.ctx, o.instanceId)).rejects.toThrow(/injected failure: checkCreatable/);
+    expect(h.runtime.containers.get(nameOf(o))!.id).toBe(before.id);
+    expect(h.runtime.containers.get(nameOf(o))!.running).toBe(true);
+    expect(h.runtime.removed).toEqual([]);
+  });
 });

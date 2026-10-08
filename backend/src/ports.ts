@@ -205,7 +205,7 @@ export interface ContainerSpec {
   labels: Record<string, string>;
   healthcheck: { test: string[]; intervalSec: number; timeoutSec: number; retries: number; startPeriodSec: number };
 }
-/** docker-guard nie przepuszcza zmiany nazwy (guard sprzed PR-17): recreate wraca do usunięcia i utworzenia kontenera. */
+/** docker-guard nie przepuszcza zmiany nazwy (guard bez reguły rename): recreate wraca do usunięcia i utworzenia kontenera. */
 export class ContainerRenameRefused extends Error {
   constructor(name: string) {
     super(`docker-guard refused renaming container ${name}`);
@@ -221,6 +221,11 @@ export interface ContainerInfo {
 export interface ContainerRuntime {
   /** Idempotentne: istnieje → (opcjonalnie start) i zwraca; brak → tworzy i startuje. Nigdy dwóch kontenerów o tej samej nazwie. */
   ensureContainer(spec: ContainerSpec): Promise<ContainerInfo>;
+  /**
+   * Gdy kontener o tej nazwie istnieje: czy `ensureContainer(spec)` po jego usunięciu mogłoby utworzyć nowy (obraz jest, docker-guard przepuszcza ciało).
+   * Błąd = nie da się; nic nie powstaje. Recreate przez guarda bez zmiany nazwy sprawdza to przed usunięciem starego kontenera.
+   */
+  checkCreatable(spec: ContainerSpec): Promise<void>;
   inspect(name: string): Promise<ContainerInfo | null>;
   start(name: string): Promise<void>;
   /** Zatrzymanie NIE usuwa kontenera ani danych. */
@@ -230,7 +235,7 @@ export interface ContainerRuntime {
   remove(name: string): Promise<void>;
   /**
    * Zmiana nazwy własnego kontenera (saas=true); kontener działa dalej. Recreate: stary jako `ns-<sub>.old`, dopóki nowy nie przejdzie sondy.
-   * docker-guard sprzed PR-17 odmawia = ContainerRenameRefused.
+   * docker-guard bez reguły rename odmawia = ContainerRenameRefused.
    */
   rename(from: string, to: string): Promise<void>;
   /** GET /api/v1/status w sieci ns-saas. */
