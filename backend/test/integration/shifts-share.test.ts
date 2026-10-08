@@ -215,7 +215,7 @@ describe('Udostępnianie (Opieka › Udostępnianie)', () => {
 
     // PIN
     const p = await h.api('POST', `/v1/me/share${q}`, { token: a.token, body: { label: 'dr Nowak', scope: 'report', days: null, pin: true } });
-    expect(p.json.pin).toMatch(/^\d{4}$/);
+    expect(p.json.pin).toMatch(/^\d{6}$/); // PR-24 (AUD-078): nowe linki mają PIN 6-cyfrowy (stare 4-cyfrowe: share-pin.test.ts)
     expect(p.json.link).toMatchObject({ hasPin: true, expiresAt: null });
     const ptok = (p.json.link.url as string).split('/v/')[1]!;
     expect((await h.api('GET', `/v1/share/${ptok}`)).json.code).toBe('pin_required');

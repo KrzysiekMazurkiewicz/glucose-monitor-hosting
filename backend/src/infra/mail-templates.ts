@@ -58,6 +58,13 @@ const TEMPLATES: Record<string, Builder> = {
       t(l, 'Jeśli nie wiesz, o co chodzi, zignoruj tę wiadomość – bez potwierdzenia nie wyślemy na ten adres żadnego powiadomienia.', 'If you do not know what this is about, ignore this message – without the confirmation we will not send any notification to this address.')],
     link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Potwierdź adres', 'Confirm address') } : undefined,
   }),
+  // AUD-078: trzecia blokada PIN-u linku z Udostępniania wyłącza link do decyzji właściciela konta; bez etykiety linku, osoby i odczytów (sam fakt i odnośnik do panelu)
+  share_pin_blocked: (p, l, brand) => ({
+    subject: t(l, `${brand}: link do udostępniania zablokowany po błędnych PIN-ach`, `${brand}: a sharing link was blocked after wrong PINs`),
+    lines: [t(l, 'Ktoś wpisał zły PIN do jednego z Twoich linków z Udostępniania wiele razy z rzędu, więc link został zablokowany. Dopóki go nie odblokujesz, nikt nie zobaczy przez niego żadnych danych.', 'Someone entered a wrong PIN many times in a row for one of your links in Sharing, so the link was blocked. Until you unlock it, nobody can see anything through it.'),
+      t(l, 'Jeśli to Ty albo osoba, której przekazano link i PIN, odblokuj link w panelu. Jeśli nie rozpoznajesz tych prób, odwołaj link i utwórz nowy z nowym PIN-em.', 'If it was you or the person you gave the link and PIN to, unlock the link in the panel. If you do not recognise these attempts, revoke the link and create a new one with a new PIN.')],
+    link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Otwórz Udostępnianie', 'Open Sharing') } : undefined,
+  }),
   magic_link: (p, l, brand) => ({
     subject: t(l, `Twój link do logowania w ${brand}`, `Your ${brand} sign-in link`),
     lines: [t(l, `Kliknij, aby się zalogować. Link jest ważny ${str(p.expiresInMinutes) || '15'} min i działa jednorazowo.`, `Click to sign in. The link is valid for ${str(p.expiresInMinutes) || '15'} minutes and works once.`),

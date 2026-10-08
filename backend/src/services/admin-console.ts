@@ -430,6 +430,8 @@ const LOG_TEXT: Record<string, string> = {
   'school.link_revoked': 'Turned off the school (teacher) link',
   'share.link_created': 'Created a read-only share link',
   'share.link_revoked': 'Revoked a read-only share link',
+  'share.pin_locked': 'A read-only share link was locked after wrong PINs',
+  'share.pin_unlocked': 'Unlocked a read-only share link after wrong PINs',
   'shifts.updated': 'Changed the on-call schedule',
 };
 const SAFE_ACTION = /^[a-z0-9._]{1,80}$/i;
