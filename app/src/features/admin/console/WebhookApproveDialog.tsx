@@ -64,6 +64,8 @@ export function WebhookApproveDialog({ event, onClose, onChanged }: { event: Adm
     }
   }
 
+  // the label of the status of the list; a status the console has no label for stays as the server sent it (a lookup in a record of strings, so the cast only widens the keys)
+  const statusText = data ? (T.whStatus as Record<string, string | undefined>)[data.status] ?? data.status : '';
   const received = data?.received;
   const expected = data?.expected ?? [];
   const same = received ? expected.find((x) => x.currency === received.currency) : undefined;
@@ -78,41 +80,41 @@ export function WebhookApproveDialog({ event, onClose, onChanged }: { event: Adm
           <DialogLoading testId="adm-wh-loading" className="h-32" />
         ) : (
           <div className="grid gap-3" data-testid="adm-wh-review">
-          <p className={`m-0 text-[0.75rem] text-muted ${mono}`} data-testid="adm-wh-event">{fill(W.event, { type: data.type, date: formatDateTime(data.receivedAt, lang) })}</p>
-          <dl className="m-0 grid gap-3 text-[0.85rem]">
-            <div className="flex flex-col gap-0.5">
-              <dt className="text-[0.69rem] font-semibold text-muted">{W.customerL}</dt>
-              <dd className="m-0 font-bold" data-testid="adm-wh-customer">
-                {data.customer ? <>{data.customer.email}{data.customer.subdomain ? <span className={`font-normal text-muted ${mono}`}> · {data.customer.subdomain}</span> : null}</> : <span className="font-normal text-muted">{W.noCustomer}</span>}
-              </dd>
-            </div>
-            {data.reason ? (
+            <p className={`m-0 text-[0.75rem] text-muted ${mono}`} data-testid="adm-wh-event">{fill(W.event, { type: data.type, date: formatDateTime(data.receivedAt, lang) })}</p>
+            <dl className="m-0 grid gap-3 text-[0.85rem]">
               <div className="flex flex-col gap-0.5">
-                <dt className="text-[0.69rem] font-semibold text-muted">{W.whyL}</dt>
-                <dd className="m-0" data-testid="adm-wh-reason-code" data-code={data.reason}>{reasonText(T, data.reason)}</dd>
+                <dt className="text-[0.69rem] font-semibold text-muted">{W.customerL}</dt>
+                <dd className="m-0 font-bold" data-testid="adm-wh-customer">
+                  {data.customer ? <>{data.customer.email}{data.customer.subdomain ? <span className={`font-normal text-muted ${mono}`}> · {data.customer.subdomain}</span> : null}</> : <span className="font-normal text-muted">{W.noCustomer}</span>}
+                </dd>
               </div>
-            ) : null}
-            {received ? (
-              <div className="grid grid-cols-2 gap-3" data-testid="adm-wh-amounts">
+              {data.reason ? (
                 <div className="flex flex-col gap-0.5">
-                  <dt className="text-[0.69rem] font-semibold text-muted">{W.expectedL}</dt>
-                  <dd className="m-0 font-bold tabular-nums" data-testid="adm-wh-expected">{expected.length ? expected.map((x) => money(x.amountMinor, x.currency, lang)).join(W.or) : '—'}</dd>
+                  <dt className="text-[0.69rem] font-semibold text-muted">{W.whyL}</dt>
+                  <dd className="m-0" data-testid="adm-wh-reason-code" data-code={data.reason}>{reasonText(T, data.reason)}</dd>
                 </div>
-                <div className="flex flex-col gap-0.5">
-                  <dt className="text-[0.69rem] font-semibold text-muted">{W.receivedL}</dt>
-                  <dd className="m-0 font-bold tabular-nums text-bad" data-testid="adm-wh-received">{money(received.amountMinor, received.currency, lang)}</dd>
-                </div>
-                {diff !== null && diff !== 0 ? (
-                  <div className="col-span-2 flex flex-col gap-0.5">
-                    <dt className="text-[0.69rem] font-semibold text-muted">{W.diffL}</dt>
-                    <dd className="m-0 tabular-nums" data-testid="adm-wh-diff">{`${diff > 0 ? '+' : '−'}${money(Math.abs(diff), received.currency, lang)}`}</dd>
+              ) : null}
+              {received ? (
+                <div className="grid grid-cols-2 gap-3" data-testid="adm-wh-amounts">
+                  <div className="flex flex-col gap-0.5">
+                    <dt className="text-[0.69rem] font-semibold text-muted">{W.expectedL}</dt>
+                    <dd className="m-0 font-bold tabular-nums" data-testid="adm-wh-expected">{expected.length ? expected.map((x) => money(x.amountMinor, x.currency, lang)).join(W.or) : '—'}</dd>
                   </div>
-                ) : null}
-              </div>
-            ) : null}
-          </dl>
-          {!waits ? <p className="m-0 text-[0.85rem] text-muted" role="status" data-testid="adm-wh-gone">{fill(W.gone, { status: T.whStatus[data.status as keyof typeof T.whStatus] ?? data.status })}</p> : null}
-          {waits && !waiting ? <p className="m-0 text-[0.85rem] text-muted" data-testid="adm-wh-effect">{received ? W.effect : W.noAmount}</p> : null}
+                  <div className="flex flex-col gap-0.5">
+                    <dt className="text-[0.69rem] font-semibold text-muted">{W.receivedL}</dt>
+                    <dd className="m-0 font-bold tabular-nums text-bad" data-testid="adm-wh-received">{money(received.amountMinor, received.currency, lang)}</dd>
+                  </div>
+                  {diff !== null && diff !== 0 ? (
+                    <div className="col-span-2 flex flex-col gap-0.5">
+                      <dt className="text-[0.69rem] font-semibold text-muted">{W.diffL}</dt>
+                      <dd className="m-0 tabular-nums" data-testid="adm-wh-diff">{`${diff > 0 ? '+' : '−'}${money(Math.abs(diff), received.currency, lang)}`}</dd>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </dl>
+            {!waits ? <p className="m-0 text-[0.85rem] text-muted" role="status" data-testid="adm-wh-gone">{fill(W.gone, { status: statusText })}</p> : null}
+            {waits && !waiting ? <p className="m-0 text-[0.85rem] text-muted" data-testid="adm-wh-effect">{received && data.reason === 'amount_or_currency_mismatch' ? W.effect : W.mayNotApply}</p> : null}
           </div>
         )}
         {waiting ? (
