@@ -10,6 +10,7 @@ import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Select } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
@@ -374,12 +375,14 @@ function ChannelChip({ A, r, c, busy, onToggle, onRemove }: { A: AlertsText; r: 
   const Icon = CHANNEL_ICON[c.kind];
   const on = c.enabled && !c.failed;
   const waiting = waitsForConfirmation(c);
+  // push kept after the last device (AUD-026): on, but no alarm reaches anyone – shown like a channel that waits
+  const noDevices = !!c.noDevices && on;
   const address = c.address ?? c.label ?? A.ch[c.kind]!;
   return (
-    <span className="inline-flex items-center gap-0.5" data-testid={`alerts-channel-${c.kind}`} data-on={on} data-verify={c.verifyStatus}>
-      <button type="button" aria-pressed={on} disabled={busy} onClick={onToggle} title={c.failed ? A.chFailed : waiting ? A.verify.chip : address}
-        aria-label={fill(A.chToggle, { ch: A.ch[c.kind]!, address, state: c.failed ? A.chFailed : waiting ? `${on ? A.chOn : A.chOff}, ${A.verify.chip}` : on ? A.chOn : A.chOff })}
-        className={cn('inline-flex h-7 items-center gap-1 rounded-l-full border px-2.5 text-[0.72rem] font-semibold disabled:opacity-50', waiting ? 'border-dashed border-warn bg-surface text-muted' : on ? 'border-primary bg-primary-soft text-primary' : c.failed ? 'border-warn bg-warn-bg text-foreground' : 'border-border bg-surface text-muted')}>
+    <span className="inline-flex items-center gap-0.5" data-testid={`alerts-channel-${c.kind}`} data-on={on} data-verify={c.verifyStatus} data-no-devices={noDevices || undefined}>
+      <button type="button" aria-pressed={on} disabled={busy} onClick={onToggle} title={c.failed ? A.chFailed : waiting ? A.verify.chip : noDevices ? A.chNoDevices : address}
+        aria-label={fill(A.chToggle, { ch: A.ch[c.kind]!, address, state: c.failed ? A.chFailed : waiting ? `${on ? A.chOn : A.chOff}, ${A.verify.chip}` : noDevices ? `${A.chOn}, ${A.chNoDevices}` : on ? A.chOn : A.chOff })}
+        className={cn('inline-flex h-7 items-center gap-1 rounded-l-full border px-2.5 text-[0.72rem] font-semibold disabled:opacity-50', waiting || noDevices ? 'border-dashed border-warn bg-surface text-muted' : on ? 'border-primary bg-primary-soft text-primary' : c.failed ? 'border-warn bg-warn-bg text-foreground' : 'border-border bg-surface text-muted')}>
         <Icon aria-hidden="true" className="h-3 w-3" />{c.address ?? A.ch[c.kind]}
       </button>
       {c.kind !== 'push' || r.isOwner ? (
@@ -436,6 +439,23 @@ function ChannelVerify({ A, r, c, lang, onChanged }: { A: AlertsText; r: AlertRe
       {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
       {problem?.code === 'invalid_code' && typeof problem.attemptsLeft === 'number' ? <span className="font-semibold" data-testid="alerts-verify-attempts">{fill(V.attemptsLeft, { n: problem.attemptsLeft })}</span> : null}
     </div>
+  );
+}
+
+/**
+ * the question before removing a person or the push channel (AUD-153): what goes with it, "Cancel" first (it gets the focus) – at night the trash cans of a person and
+ * of a channel sit next to each other, and the push channel stands for every device of the account
+ */
+function RemoveConfirm({ A, title, body, onCancel, onGo }: { A: AlertsText; title: string; body: string; onCancel: () => void; onGo: () => void }) {
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onCancel(); }}>
+      <DialogContent title={title} description={body} data-testid="alerts-remove-confirm">
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="secondary" onClick={onCancel} data-testid="alerts-remove-cancel">{A.cancel}</Button>
+          <Button variant="outlineDanger" onClick={onGo} data-testid="alerts-remove-go">{A.removeAsk.go}</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -515,6 +535,8 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
   const [link, setLink] = useState<{ url: string; before: number; recipientId: string | null; name: string | null } | null>(null);
   const [adding, setAdding] = useState(false);
   const [addingChannelFor, setAddingChannelFor] = useState<string | null>(null);
+  // a person or the push channel waiting for "Remove" in the question (AUD-153)
+  const [removing, setRemoving] = useState<{ r: AlertRecipientDto; c?: AlertChannelDto } | null>(null);
   const tg = d.channels.telegram;
   const sms = d.channels.sms;
   const recipientCount = d.recipients.length;
@@ -539,6 +561,18 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
   const remove = (r: AlertRecipientDto) => run(async () => { await api.deleteAlertRecipient(r.id); toast(fill(A.removed, { name: r.name })); onChanged(); });
   const toggleChannel = (r: AlertRecipientDto, c: AlertChannelDto) => run(async () => { await api.updateAlertChannel(r.id, c.id, { enabled: !(c.enabled && !c.failed) }); onChanged(); });
   const removeChannel = (r: AlertRecipientDto, c: AlertChannelDto) => run(async () => { await api.deleteAlertChannel(r.id, c.id); toast(A.channelRemoved); onChanged(); });
+  const devices = d.channels.push.devices;
+  const ask = removing
+    ? removing.c
+      ? { title: A.removeAsk.pushH, body: fill(A.removeAsk.pushP, { n: devices }) }
+      : { title: fill(A.removeAsk.recipientH, { name: removing.r.name }), body: [fill(A.removeAsk.recipientP, { name: removing.r.name }), removing.r.isOwner && devices > 0 ? fill(A.removeAsk.ownerP, { n: devices }) : ''].filter(Boolean).join(' ') }
+    : null;
+  function confirmRemove() {
+    if (!removing) return;
+    const { r, c } = removing;
+    setRemoving(null);
+    void (c ? removeChannel(r, c) : remove(r));
+  }
   async function copy(url: string) {
     try {
       await navigator.clipboard.writeText(url);
@@ -566,10 +600,10 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
                   {r.locale || r.units ? <span className="font-normal text-muted"> · {[r.locale ? LOCALE_NAMES[r.locale as Locale] ?? r.locale : null, r.units === 'mmol' ? 'mmol/L' : r.units === 'mg/dl' ? 'mg/dL' : null].filter(Boolean).join(', ')}</span> : null}
                 </span>
                 <button type="button" onClick={() => void toggle(r)} disabled={busy} className="h-8 rounded-[9px] border border-border px-2.5 text-[0.75rem] font-semibold hover:bg-surface2">{r.enabled ? A.mute : A.unmute}<span className="sr-only">: {r.name}</span></button>
-                <button type="button" onClick={() => void remove(r)} disabled={busy} aria-label={`${A.remove}: ${r.name}`} className="grid h-8 w-8 place-items-center rounded-[9px] border border-border text-muted hover:bg-surface2"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" /></button>
+                <button type="button" onClick={() => setRemoving({ r })} disabled={busy} aria-label={`${A.remove}: ${r.name}`} className="grid h-8 w-8 place-items-center rounded-[9px] border border-border text-muted hover:bg-surface2"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" /></button>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 pl-10">
-                {r.channels.length ? r.channels.map((c) => <ChannelChip key={c.id} A={A} r={r} c={c} busy={busy} onToggle={() => void toggleChannel(r, c)} onRemove={() => void removeChannel(r, c)} />) : <span className="text-[0.75rem] text-muted" data-testid="alerts-no-channels">{A.noChannels}</span>}
+                {r.channels.length ? r.channels.map((c) => <ChannelChip key={c.id} A={A} r={r} c={c} busy={busy} onToggle={() => void toggleChannel(r, c)} onRemove={() => (c.kind === 'push' ? setRemoving({ r, c }) : void removeChannel(r, c))} />) : <span className="text-[0.75rem] text-muted" data-testid="alerts-no-channels">{A.noChannels}</span>}
                 {addingChannelFor === r.id ? null : (
                   <button type="button" disabled={busy} onClick={() => { setAddingChannelFor(r.id); setAdding(false); }} aria-label={fill(A.addChannelFor, { name: r.name })} className="inline-flex h-7 items-center gap-1 rounded-full border border-dashed border-border px-2.5 text-[0.72rem] font-semibold text-muted hover:bg-surface2" data-testid="alerts-add-channel-open"><Plus aria-hidden="true" className="h-3 w-3" />{A.addChannel}</button>
                 )}
@@ -577,6 +611,9 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
               {r.channels.filter((c) => (c.kind === 'sms' || c.kind === 'email') && c.verifyStatus !== 'verified').map((c) => (
                 <div key={`verify-${c.id}`} className="pl-10"><ChannelVerify A={A} r={r} c={c} lang={lang} onChanged={onChanged} /></div>
               ))}
+              {r.channels.some((c) => c.kind === 'push' && c.noDevices && c.enabled && !c.failed) ? (
+                <div className="pl-10"><p className="m-0 rounded-xl border border-warn bg-warn-bg px-3 py-2 text-[0.8rem]" role="status" data-testid="alerts-push-no-devices">{A.pushNoDevices}</p></div>
+              ) : null}
               {addingChannelFor === r.id ? <div className="pl-10"><AddChannel A={A} r={r} channels={d.channels} onDone={() => { setAddingChannelFor(null); toast(A.channelAdded); onChanged(); }} onCancel={() => setAddingChannelFor(null)} onTelegram={() => void newLink(r)} /></div> : null}
             </li>
           ))}
@@ -619,6 +656,7 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
         <span className="text-[0.8rem] text-muted">{A.emailHint}</span>
       </div>
       {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
+      {ask ? <RemoveConfirm A={A} title={ask.title} body={ask.body} onCancel={() => setRemoving(null)} onGo={confirmRemove} /> : null}
     </section>
   );
 }

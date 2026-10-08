@@ -2042,6 +2042,11 @@ export interface AlertChannelDto {
   verified: boolean;
   /** a permanent failure (bot blocked, the last push device expired, bad number): skipped until enabled again */
   failed: boolean;
+  /**
+   * AUD-026: the push channel, and the account has no device with a push subscription (the last one signed out with "Turn off"): the channel keeps its
+   * settings, but a push alarm reaches nobody – the history shows `skipped` with `no_devices`. Other kinds: false. Older backends: missing (= false)
+   */
+  noDevices?: boolean;
   createdAt: string;
   /** AUD-006: whether the address may get alarms – see AlertChannelVerifyStatus (Telegram and push: always `verified`) */
   verifyStatus: AlertChannelVerifyStatus;

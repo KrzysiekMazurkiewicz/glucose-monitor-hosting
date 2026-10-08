@@ -15,6 +15,7 @@ import { actionOf, isGranted, isTrial, monthlyPlan, rowsOf, trialEndOf, type Row
 import { ShowFirstStepsLink } from '../onboarding/ShowFirstStepsLink';
 import { useAccountMe, useGlucose, useNow } from './hooks';
 import { personName, statusOf } from './model';
+import { PushDeviceBanner } from './PushDeviceBanner';
 import { fill, liveText, type LiveText } from './text';
 import { usePayDialog } from './usePayDialog';
 
@@ -83,6 +84,7 @@ export function StartPage() {
     <AccountShell current="start" me={me.data}>
       <div className="flex flex-col gap-5" data-testid="start">
         {heading}
+        <PushDeviceBanner />
         {rows.length === 0 ? (
           <section className="flex flex-col items-start gap-3 rounded-[22px] bg-[#14201E] p-7 text-[#F6F4EF] dark:border dark:border-white/10" data-testid="start-empty">
             <span className="text-[clamp(1.6rem,3vw,2.25rem)] font-extrabold leading-[1.08] tracking-[-0.035em]">{L.home.emptyH}</span>

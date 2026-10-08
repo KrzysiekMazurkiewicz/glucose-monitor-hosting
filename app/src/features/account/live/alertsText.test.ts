@@ -36,3 +36,29 @@ describe('alertsText: SMS limit used up', () => {
     expect(alertsText('de').addressSmsHintNoReplies).not.toBe(alertsText('en').addressSmsHintNoReplies);
   });
 });
+
+describe('alertsText: push without devices and the removal questions (AUD-026, AUD-153)', () => {
+  const texts = (lang: string) => {
+    const A = alertsText(lang);
+    return [A.chNoDevices, A.pushNoDevices, A.pushBanner.title, A.pushBanner.other, A.pushBanner.none, A.pushBanner.cta, A.removeAsk.recipientH, A.removeAsk.recipientP, A.removeAsk.ownerP, A.removeAsk.pushH, A.removeAsk.pushP, A.removeAsk.go, A.deliveryError.no_devices];
+  };
+
+  it('pl, en and de each have their own text (English does not fall back to Polish, German not to English)', () => {
+    const [pl, en, de] = [texts('pl'), texts('en'), texts('de')];
+    en.forEach((t, i) => {
+      expect(pl[i], `pl #${i}`).toBeTruthy();
+      expect(t, `en #${i}`).not.toBe(pl[i]);
+      expect(de[i], `de #${i}`).not.toBe(t);
+    });
+  });
+
+  it('the push question names the number of devices of the account, the person question names the person', () => {
+    for (const lang of ['pl', 'en', 'de']) {
+      const A = alertsText(lang).removeAsk;
+      expect(A.pushP, lang).toContain('{n}');
+      expect(A.ownerP, lang).toContain('{n}');
+      expect(A.recipientH, lang).toContain('{name}');
+      expect(A.recipientP, lang).toContain('{name}');
+    }
+  });
+});

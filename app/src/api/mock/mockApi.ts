@@ -2224,13 +2224,14 @@ export class MockApi implements GlucoApi {
       const first = Math.min(...today.map((h) => Date.parse(h.at)));
       fail('test_daily_limit', 429, 'At most 20 tests a day', { retryAfterSeconds: Math.max(1, Math.ceil((first + 86_400_000 - Date.now()) / 1000)) } as Partial<ProblemDetails>);
     }
-    // every enabled recipient on every working channel (the demo has no limit on SMS until 100 this month); an unconfirmed e-mail / SMS is skipped (AUD-006)
+    // every enabled recipient on every working channel (the demo has no limit on SMS until 100 this month); an unconfirmed e-mail / SMS is skipped (AUD-006),
+    // and so is push without a single device of the account (AUD-026)
     const at = new Date().toISOString();
     const label: Record<string, string> = { telegram: 'Telegram', sms: 'SMS', push: 'push', email: 'e-mail' };
     const deliveries: AlertHistoryDto['deliveries'] = [];
     const parts: string[] = [];
     for (const r of a.recipients.map(normRecipient).filter((x) => x.enabled)) {
-      for (const c of r.channels.filter((x) => x.enabled && !x.failed && !deliverable(x))) deliveries.push({ recipientId: r.id, recipient: r.name, channel: c.kind, status: 'skipped', error: 'unverified', at, updatedAt: at });
+      for (const c of r.channels.filter((x) => x.enabled && !x.failed && !deliverable(x))) deliveries.push({ recipientId: r.id, recipient: r.name, channel: c.kind, status: 'skipped', error: c.noDevices ? 'no_devices' : 'unverified', at, updatedAt: at });
     }
     for (const r of reachable(a.recipients)) {
       const kinds = r.channels.filter(deliverable).map((c) => c.kind);
@@ -2713,11 +2714,14 @@ export class MockApi implements GlucoApi {
     this.persist(this.db);
   }
 
-  /** the owner's push channel stands for the account's devices (db.push): created with the first one, gone with the last (the server's ensurePushChannel / prunePushChannel) */
+  /**
+   * the owner's push channel stands for the account's devices (db.push): created with the first one; after the last one it stays with its settings, marked
+   * `noDevices` (AUD-026) – like the server's ensurePushChannel / prunePushChannel
+   */
   private syncOwnerPush(): void {
     const owner = this.alertsDb().recipients.find((r) => r.isOwner);
     if (!(this.db.push ?? []).length) {
-      if (owner) owner.channels = normRecipient(owner).channels.filter((c) => c.kind !== 'push');
+      if (owner) owner.channels = normRecipient(owner).channels.map((c) => (c.kind === 'push' ? { ...c, noDevices: true } : c));
       return;
     }
     const o = this.ownerRecipient();
@@ -2726,8 +2730,9 @@ export class MockApi implements GlucoApi {
     if (have) {
       have.enabled = true;
       have.failed = false;
+      have.noDevices = false;
     } else {
-      o.channels.push({ id: crypto.randomUUID(), kind: 'push', address: null, label: null, priority: 5, enabled: true, verified: true, failed: false, createdAt: new Date().toISOString(), verifyStatus: 'verified', verifySentAt: null, verifyDeadline: null });
+      o.channels.push({ id: crypto.randomUUID(), kind: 'push', address: null, label: null, priority: 5, enabled: true, verified: true, failed: false, noDevices: false, createdAt: new Date().toISOString(), verifyStatus: 'verified', verifySentAt: null, verifyDeadline: null });
     }
     if (!o.enabled && !o.channels.some((c) => c.kind !== 'push' && c.enabled && !c.failed)) o.enabled = true;
   }

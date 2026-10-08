@@ -172,6 +172,10 @@ function Sidebar({ screen, open, onClose }: { screen: Screen; open: boolean; onC
   async function adminSignOut() {
     setSigningOut(true);
     const revoked = await signOut();
+    if (revoked === null) {
+      setSigningOut(false); // the push question was closed: still signed in (AUD-026)
+      return;
+    }
     toast(revoked ? t('a_signout_done') : t('a_signout_failed'));
     nav('/admin/login', { replace: true });
   }
