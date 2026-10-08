@@ -1,15 +1,17 @@
 import { spawn } from 'node:child_process';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Ctx } from '../ctx.js';
 import { DAY_MS } from '../domain/time.js';
 import { audit } from '../services/audit.js';
-import { decryptBackup, encryptBackup, sha256 } from './crypto.js';
+import { decryptBackup, encryptBackupFile, sha256, sha256File } from './crypto.js';
 
 /** Źródło danych tenanta: produkcja = mongodump/mongorestore, test = fake. */
 export interface TenantDumper {
-  dump(i: { db: string; user: string; password: string }): Promise<Buffer>;
+  /** Zrzut bazy do pliku `out` (nie do pamięci procesu – AUD-120). */
+  dumpToFile(i: { db: string; user: string; password: string }, out: string): Promise<void>;
   restore(i: { targetUri: string; db: string; data: Buffer }): Promise<void>;
 }
 
@@ -26,6 +28,9 @@ export interface BackupReport {
  * Nocny backup per klient. Instancje `running`: zawsze nowy dump. Instancje `stopped` (zawieszone): dane się nie zmieniają –
  * dump tylko jeśli brak jakiegokolwiek backupu. Retencja: kasujemy kopie starsze niż N dni, ALE ZAWSZE zostaje najnowsza kopia
  * każdej instancji (zawieszenie nie może skasować ostatniej kopii – „dane i backupy zostają”).
+ * Dump idzie przez pliki, nie przez pamięć (działa w procesie alarmów z mem_limit, AUD-120): mongodump → plik w katalogu z mkdtemp
+ * (0700, w os.tmpdir(), czyli TMPDIR) → openssl plik → plik → magazyn z pliku; sha256 jawnego dumpu liczony strumieniem z pliku.
+ * Na dysku naraz najwyżej jedna instancja (jawny + zaszyfrowany); katalog znika po każdej instancji, także po błędzie.
  */
 export async function runBackups(ctx: Ctx, dumper: TenantDumper): Promise<BackupReport> {
   const rep: BackupReport = { created: 0, skipped: 0, pruned: 0, failed: [] };
@@ -43,14 +48,23 @@ export async function runBackups(ctx: Ctx, dumper: TenantDumper): Promise<Backup
         }
       }
       const pass = ctx.secretBox.decrypt(i.mongo_password_enc, `instances.mongo_password:${i.id}`);
-      const plain = await dumper.dump({ db: i.mongo_db, user: i.mongo_user, password: pass });
-      const enc = await encryptBackup(plain, ctx.config.backupPassphrase);
-      const key = backupKey(i.id, now);
-      await ctx.storage.put(key, enc);
-      await ctx.db.query(
-        `INSERT INTO backups(instance_id, account_id, object_key, size_bytes, sha256, created_at) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (object_key) DO NOTHING`,
-        [i.id, i.account_id, key, enc.length, sha256(plain), now],
-      );
+      const dir = await mkdtemp(join(tmpdir(), 'gh-backup-')); // mkdtemp: tryb 0700
+      try {
+        const plain = join(dir, 'dump.archive');
+        const enc = join(dir, 'dump.archive.enc');
+        await dumper.dumpToFile({ db: i.mongo_db, user: i.mongo_user, password: pass }, plain);
+        const digest = await sha256File(plain);
+        await encryptBackupFile(plain, enc, ctx.config.backupPassphrase);
+        const { size } = await stat(enc);
+        const key = backupKey(i.id, now);
+        await ctx.storage.putFile(key, enc);
+        await ctx.db.query(
+          `INSERT INTO backups(instance_id, account_id, object_key, size_bytes, sha256, created_at) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (object_key) DO NOTHING`,
+          [i.id, i.account_id, key, size, digest, now],
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
       rep.created++;
     } catch (e) {
       rep.failed.push({ instanceId: i.id, error: (e as Error).message });
@@ -79,7 +93,10 @@ export async function pruneBackups(ctx: Ctx): Promise<number> {
   return old.length;
 }
 
-/** Test restore: odszyfruj, zweryfikuj sha256, odtwórz na CZYSTEJ instancji (targetUri) – nigdy na produkcyjnym Mongo. */
+/**
+ * Test restore: odszyfruj, zweryfikuj sha256, odtwórz na CZYSTEJ instancji (targetUri) – nigdy na produkcyjnym Mongo.
+ * Zostaje na Bufferze (cała kopia w pamięci): woła go tylko ręczny skrypt `scripts/restore-test.ts` w osobnym procesie, nie orchestrator.
+ */
 export async function restoreTest(ctx: Ctx, dumper: TenantDumper, backupId: string, targetUri: string) {
   const b = (await ctx.db.query('SELECT b.*, i.mongo_db FROM backups b JOIN instances i ON i.id=b.instance_id WHERE b.id=$1', [backupId])).rows[0];
   if (!b) throw new Error('no such backup');
@@ -137,9 +154,10 @@ export class MongodumpDumper implements TenantDumper {
       rmSync(dir, { recursive: true, force: true });
     });
   }
-  dump(i: { db: string; user: string; password: string }) {
+  /** `--archive=<plik>`: mongodump pisze archiwum prosto do pliku, stdout zostaje pusty (nic nie zbiera się w pamięci). */
+  async dumpToFile(i: { db: string; user: string; password: string }, out: string) {
     const uri = `mongodb://${encodeURIComponent(i.user)}:${encodeURIComponent(i.password)}@${this.host}/${i.db}?authSource=${i.db}`;
-    return this.withConfig(uri, 'mongodump', ['--archive', '--gzip', '--quiet']);
+    await this.withConfig(uri, 'mongodump', [`--archive=${out}`, '--gzip', '--quiet']);
   }
   async restore(i: { targetUri: string; db: string; data: Buffer }) {
     await this.withConfig(i.targetUri, 'mongorestore', ['--archive', '--gzip', '--drop', '--quiet'], i.data);

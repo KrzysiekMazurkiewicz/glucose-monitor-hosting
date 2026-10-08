@@ -279,10 +279,12 @@ printf '%s\\n' "$0" >> "${log}.argv"
 printf '%s\\n' "$*" >> "${log}.argv"
 cat /proc/self/environ > "${log}.env"
 cfg=""
+arch=""
 prev=""
 for a in "$@"; do
   case "$a" in
     --config=*) cfg="\${a#--config=}" ;;
+    --archive=*) arch="\${a#--archive=}" ;;
   esac
   if [ "$prev" = "--config" ]; then cfg=$a; fi
   prev=$a
@@ -293,7 +295,7 @@ if [ -n "$cfg" ] && [ -f "$cfg" ]; then
   printf '%s\\n' "$cfg" > "${log}.path"
 fi
 cat > "${log}.stdin" || true
-printf 'archived'
+if [ -n "$arch" ]; then printf 'archived' > "$arch"; else printf 'archived'; fi
 exit 0
 `;
   }
@@ -314,8 +316,10 @@ exit 0
       expect(src).not.toContain('--uri');
 
       const dumper = new MongodumpDumper('mongo.internal:27017');
-      const out = await dumper.dump({ db: 'ns_a', user: 'owner', password: PASS });
-      expect(out.toString()).toBe('archived');
+      // AUD-120: archiwum prosto do pliku (--archive=<plik>), nie przez stdout do pamięci
+      const archiveFile = join(dir, 'dump.archive');
+      await dumper.dumpToFile({ db: 'ns_a', user: 'owner', password: PASS }, archiveFile);
+      expect(readFileSync(archiveFile, 'utf8')).toBe('archived');
       const argv = readFileSync(`${log}.argv`, 'utf8');
       expect(argv).not.toContain('Qa70');
       expect(argv).toContain('--config=');
