@@ -73,9 +73,14 @@ if [ -L "$RUNNOW" ]; then
 elif [ -f "$RUNNOW" ]; then
   rm -f -- "$RUNNOW"
   log "run-now -> backup manual"
-  if "$APP_DIR/backup.sh" manual; then
+  # ten sam limit czasu co nocna kopia (AUD-124): zawieszona kopia z panelu nie trzyma blokady (i kolejnych nocy) bez końca
+  T_RUN=$(date +%s)
+  timeout -k "${BACKUP_TIMEOUT_KILL_S:-300}" "${BACKUP_TIMEOUT_S:-14400}" "$APP_DIR/backup.sh" manual
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
     req_result run_now "" ok ""
   else
+    if backup_hit_timeout "$rc" "$T_RUN"; then backup_timed_out manual; fi
     req_result run_now "" error "kopia nieudana"
   fi
 fi

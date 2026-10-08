@@ -1,5 +1,7 @@
 # Local time of the container (TZ=Europe/Warsaw).
 0 1 * * * /app/backup.sh scheduled
+# Catch-up: a backup like the nightly one when the last good copy is older than 25 h (skipped or failed night), hourly outside the night window.
+15 2-23 * * * /app/backup.sh catchup
 * * * * * /app/requests.sh
 5 * * * * /app/alarm.sh
 # Off-site catch-up and token check, hourly except 00:00-01:59 (offsite.sh itself also stays out of 00:15-01:40: the nightly backup owns run.lock).

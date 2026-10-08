@@ -15,7 +15,7 @@ const STATE_KEY = 'host_backup_alert';
 export interface HostBackupAlertReport {
   checked: boolean;
   sent: number;
-  reason: 'unconfigured' | 'interval' | 'invalid' | 'fresh' | 'cooldown' | 'sent' | 'alert_disabled';
+  reason: 'unconfigured' | 'interval' | 'fresh' | 'cooldown' | 'sent' | 'alert_disabled';
 }
 
 interface AlertState {
@@ -31,7 +31,9 @@ interface AlertState {
 /**
  * Reads the manifest (when the panel is configured) and queues a mail to `BACKUP_ALERT_EMAIL` when the local backup is stale,
  * the latest restore test failed, or any other critical alert is active (`assessHostAlerts`: no off-device copy for 26 h,
- * an expired off-device login, a full quota). Warnings never send a mail: they are in the admin "needs attention" list.
+ * an expired off-device login, a full quota). A manifest that cannot be read (missing file, wrong mount, permissions, broken JSON) is the
+ * critical code `manifest_unreadable` with the same cooldown: nobody knows whether backups run (AUD-123; it used to be a warning in the log only).
+ * Warnings never send a mail: they are in the admin "needs attention" list.
  * No address = the alert is off (a warning in the log, no error).
  * The "last checked / last sent" stamps and the last critical codes live in `admin_settings`, not in memory.
  * The mail has no error text and no paths: only flags and codes from a closed vocabulary.
@@ -81,9 +83,9 @@ async function checkLocked(ctx: Ctx): Promise<HostBackupAlertReport> {
       restoreFailed = restoreTestFailed(manifest);
       codes = assessHostAlerts(manifest, now).filter((a) => a.severity === 'critical').map((a) => a.code);
     } catch {
-      await saveState(tx, now, keep());
-      ctx.log.warn({ task: 'hostBackup' }, 'host backup manifest unreadable');
-      return { checked: true, sent: 0, reason: 'invalid' };
+      // bez ścieżki i treści błędu (mogłyby trafić do logu z danymi hosta)
+      ctx.log.error({ task: 'hostBackup', code: 'manifest_unreadable' }, 'host backup manifest unreadable');
+      codes = ['manifest_unreadable'];
     }
     if (!stale && !restoreFailed && codes.length === 0) {
       await saveState(tx, now, keep({ lastCodes: [] }));

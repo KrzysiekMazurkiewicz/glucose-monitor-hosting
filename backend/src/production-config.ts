@@ -27,6 +27,9 @@ export function checkProductionConfig(config: AppConfig, o: { fakes: boolean }):
       if (!value.trim()) errors.push(`${name} is empty while paid plans are enabled (set it, or FREE_PLAN_ONLY_TEST_MODE=true)`);
     }
   }
+  if (config.hostBackup.manifestPath && !config.hostBackup.alertEmail) {
+    errors.push('BACKUP_ALERT_EMAIL is empty while BACKUP_MANIFEST_PATH is set (a stale or failed host backup, or an unreadable manifest, would alert nobody)');
+  }
   if (config.s3.bucket.trim() && !config.backupPassphrase.trim()) {
     errors.push('BACKUP_PASSPHRASE is empty while S3_BUCKET is set (backups cannot be encrypted, so none would be stored)');
   }
