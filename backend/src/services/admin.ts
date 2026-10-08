@@ -5,7 +5,7 @@ import { toClientStatus } from '../domain/client-status.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
 import { applyEvent, lockSub } from './subscriptions.js';
-import { processWebhookEvent } from './webhooks.js';
+import { processWebhookEvent, recordWebhookFailure } from './webhooks.js';
 import { retryFailedProvisioning } from '../orchestrator/provisioning.js';
 import { capacitySnapshot } from '../orchestrator/capacity.js';
 
@@ -49,16 +49,27 @@ export async function adminListInstances(ctx: Ctx, q: { limit: number; offset: n
   };
 }
 
-export async function adminListWebhooks(ctx: Ctx, q: { status?: string; limit: number }) {
-  const r = await ctx.db.query(
-    `SELECT id, provider, event_id, type, status, received_at, processed_at, attempts, last_error, review_resolution FROM webhook_events
-      WHERE ($1::text IS NULL OR status=$1) ORDER BY id DESC LIMIT $2`,
-    [q.status ?? null, q.limit],
-  );
-  return r.rows.map((w) => ({
-    id: w.id, provider: w.provider, eventId: w.event_id, type: w.type, status: w.status, receivedAt: w.received_at,
-    processedAt: w.processed_at, attempts: w.attempts, lastError: w.last_error, resolution: w.review_resolution,
-  }));
+/**
+ * Zdarzenia dostawcy płatności od najnowszego; `status` zawęża, `offset` stronicuje, `total` to wszystkie zdarzenia w tym statusie (albo w ogóle).
+ * „Wymaga uwagi” czyta `manual_review` i `failed` właśnie tak, a nie z okna najnowszych N: zdarzenie czekające na człowieka nie wypada z widoku
+ * pod nowszymi, zignorowanymi i przetworzonymi (AUD-020).
+ */
+export async function adminListWebhooks(ctx: Ctx, q: { status?: string; limit: number; offset?: number }) {
+  const [r, t] = await Promise.all([
+    ctx.db.query(
+      `SELECT id, provider, event_id, type, status, received_at, processed_at, attempts, last_error, review_resolution FROM webhook_events
+        WHERE ($1::text IS NULL OR status=$1) ORDER BY id DESC LIMIT $2 OFFSET $3`,
+      [q.status ?? null, q.limit, q.offset ?? 0],
+    ),
+    ctx.db.query(`SELECT count(*)::int AS n FROM webhook_events WHERE ($1::text IS NULL OR status=$1)`, [q.status ?? null]),
+  ]);
+  return {
+    items: r.rows.map((w) => ({
+      id: w.id, provider: w.provider, eventId: w.event_id, type: w.type, status: w.status, receivedAt: w.received_at,
+      processedAt: w.processed_at, attempts: w.attempts, lastError: w.last_error, resolution: w.review_resolution,
+    })),
+    total: t.rows[0].n as number,
+  };
 }
 
 /** Ręczny review zdarzenia w `manual_review`: approve = zastosuj mimo niezgodności (force), reject = odnotuj bez skutku. */
@@ -79,6 +90,41 @@ export async function adminResolveWebhook(ctx: Ctx, adminId: string, id: number,
   const out = await processWebhookEvent(ctx, id, { force: true });
   await ctx.db.query(`UPDATE webhook_events SET review_resolution='approved', reviewed_by=$2, reviewed_at=$3, review_reason=$4 WHERE id=$1`, [id, adminId, now, reason]);
   await audit(ctx.db, now, { actorType: 'admin', actorId: adminId, action: 'webhook.review_approved', entityType: 'webhook_event', entityId: String(id), meta: { reason, outcome: out } });
+  return { id, status: out };
+}
+
+/** Tylko właściciel panelu (role support i finance dostają 403), jak zapis ustawień i usunięcie konta; rola jest sprawdzana przed odczytem czegokolwiek. */
+async function assertPanelOwner(ctx: Ctx, adminId: string, message: string): Promise<void> {
+  const row = (await ctx.db.query(`SELECT panel_role FROM accounts WHERE id=$1 AND role='admin' AND deleted_at IS NULL`, [adminId])).rows[0] as { panel_role: string | null } | undefined;
+  if (!row || row.panel_role === 'support' || row.panel_role === 'finance') throw new ProblemError(403, 'forbidden', message);
+}
+
+/**
+ * Ponowienie zdarzenia `failed` (AUD-061): kolejka wyczerpała próby (baza, Stripe API przy zwrotach i sporach, błąd w kodzie), więc efekt wpłaty
+ * (przedłużenie okresu, aktywacja) nie został zastosowany. To samo `processWebhookEvent` co worker i ręczne zatwierdzenie, ale BEZ `force`: reguły
+ * `manual_review` bez zmian (niezgodna kwota znów trafi do przeglądu, a nie zostanie przyjęta po cichu). Jedno przetworzenie na zdarzenie:
+ * `processWebhookEvent` bierze FOR UPDATE na wierszu i sprawdza status POD blokadą, więc dwa kliknięcia albo dwa żądania naraz dają jedno przetworzenie
+ * (drugie widzi `processed` i dostaje 409 `not_failed`), a efekt jest zapisany razem ze statusem zdarzenia (jedna wpłata). Rola: owner. Audyt:
+ * `webhook.retried` (wynik) albo `webhook.retry_failed`. Błąd przetwarzania zostaje na zdarzeniu (attempts, last_error), a zdarzenie dalej jest `failed`.
+ */
+export async function adminRetryWebhook(ctx: Ctx, adminId: string, id: number) {
+  await assertPanelOwner(ctx, adminId, 'Only the owner of the panel can process a failed event again');
+  const ev = (await ctx.db.query('SELECT id, status, type FROM webhook_events WHERE id=$1', [id])).rows[0];
+  if (!ev) throw new ProblemError(404, 'webhook_event_not_found', 'No such event');
+  if (ev.status !== 'failed') throw new ProblemError(409, 'not_failed', 'Only an event that failed can be processed again');
+  let out: Awaited<ReturnType<typeof processWebhookEvent>>;
+  try {
+    out = await processWebhookEvent(ctx, id);
+  } catch (e) {
+    await recordWebhookFailure(ctx, id, e as Error, true).catch(() => {});
+    // najlepszym wysiłkiem: awaria bazy w tej ścieżce nie może zasłonić właściwego błędu
+    await audit(ctx.db, ctx.clock.now(), { actorType: 'admin', actorId: adminId, action: 'webhook.retry_failed', entityType: 'webhook_event', entityId: String(id), meta: { type: ev.type } }).catch(() => {});
+    ctx.log.warn({ eventRowId: id, type: ev.type }, 'failed webhook event could not be processed again');
+    throw new ProblemError(502, 'webhook_retry_failed', 'The event could not be processed again; the error is stored on the event');
+  }
+  // ktoś był pierwszy (drugie kliknięcie, inny admin): efekt zastosowany raz, tu nic się nie stało
+  if (out === 'already_done' || out === 'not_found') throw new ProblemError(409, 'not_failed', 'Only an event that failed can be processed again');
+  await audit(ctx.db, ctx.clock.now(), { actorType: 'admin', actorId: adminId, action: 'webhook.retried', entityType: 'webhook_event', entityId: String(id), meta: { outcome: out, type: ev.type } });
   return { id, status: out };
 }
 

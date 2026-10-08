@@ -24,6 +24,7 @@ import { aapsHousekeeping, type HousekeepingReport } from '../services/aaps/clea
 import { containerNameFor } from '../services/instance-spec.js';
 import { checkHostBackupAlerts, type HostBackupAlertReport } from '../backup/host-alert.js';
 import { checkGlucoseOutage } from '../services/glucose-outage.js';
+import { sendAttentionDigest, type AttentionDigestReport } from '../services/attention-digest.js';
 import { randomUUID } from 'node:crypto';
 import { pingAlertsHeartbeat } from './heartbeat-ping.js';
 import { checkQueueHealth } from './queue-health.js';
@@ -58,6 +59,8 @@ export interface TickReport {
   emails: { sent: number; failed: number };
   /** Panel backupów hosta: sprawdzenie manifestu (co 30 min) i mail do admina (raz na 24 h). */
   hostBackup?: HostBackupAlertReport;
+  /** Dzienny mail do właściciela o sprawach płatniczych czekających na człowieka (PR-19): liczba spraw i czy mail poszedł. */
+  attentionDigest?: AttentionDigestReport;
   webhooksSwept: number;
   recovered: number;
   idempotencyPurged: number;
@@ -152,6 +155,8 @@ export async function runMaintenanceTick(ctx: Ctx): Promise<MaintenanceReport> {
   await safe('retention', async () => { await runRetention(ctx); });
   // przed opróżnieniem outboxu, żeby mail o backupie wyszedł w tym samym ticku
   await safe('hostBackup', async () => { rep.hostBackup = await checkHostBackupAlerts(ctx); });
+  // dzienny mail o sprawach płatniczych czekających na człowieka (manual_review, nieudane webhooki, tworzenie usługi, zlecenia do dostawcy): też przed outboxem
+  await safe('attentionDigest', async () => { rep.attentionDigest = await sendAttentionDigest(ctx); });
   // kanały odbiorców (AUD-006): prośba o potwierdzenie dla kanałów sprzed 056, wyłączenie po 14 dniach bez potwierdzenia, kody SMS czekające na Twilio
   await safe('alertChannelVerification', async () => { await maintainChannelVerification(ctx); });
   await safe('outbox', async () => { rep.emails = await flushOutbox(ctx); });
