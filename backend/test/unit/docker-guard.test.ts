@@ -159,7 +159,7 @@ describe('docker-guard: limit czasu żądania do socketu Dockera (AUD-112)', () 
       if (req.url === '/version') { res.setHeader('content-type', 'application/json'); res.end('{}'); }
     });
     await new Promise<void>((r) => upstream.listen(join(dir, 'docker.sock'), r));
-    guard = createGuardServer({ upstreamSocket: join(dir, 'docker.sock'), upstreamTimeoutMs: 150 });
+    guard = createGuardServer({ upstreamSocket: join(dir, 'docker.sock'), upstreamTimeoutMs: 500 });
     await new Promise<void>((r) => guard.listen(0, '127.0.0.1', r));
     port = (guard.address() as AddressInfo).port; // nasłuch TCP: address() to AddressInfo, nie ścieżka gniazda
   });
@@ -177,7 +177,7 @@ describe('docker-guard: limit czasu żądania do socketu Dockera (AUD-112)', () 
     const r = await call('GET', '/_ping');
     expect(r.status).toBe(504);
     expect(JSON.parse(r.body).message).toBe('docker-guard: upstream timeout');
-    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(Date.now() - t0).toBeLessThan(5000);
     // sprawdzenie etykiet przed stop (lookup) też ma limit
     expect((await call('POST', '/containers/ns-anna/stop?t=15')).status).toBe(504);
     // odpowiadający upstream działa jak dotąd

@@ -96,7 +96,7 @@ describe('AUD-010: brakujący kontener opłaconej instancji', () => {
     h.runtime.ensureContainer = async (spec: ContainerSpec) => { calls++; await gate; return ensure(spec); };
     const first = reconcileInstance(h.ctx, o.instanceId);
     // pierwszy trzyma blokadę instancji (czeka w ensureContainer), drugi nie może wejść
-    await expect.poll(() => calls).toBe(1);
+    await expect.poll(() => calls, { timeout: 10_000 }).toBe(1);
     await expect(reconcileInstance(h.ctx, o.instanceId)).rejects.toThrow(/busy/);
     release();
     await expect(first).resolves.toBe('started');

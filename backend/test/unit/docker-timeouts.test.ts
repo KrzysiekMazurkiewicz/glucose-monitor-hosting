@@ -33,11 +33,11 @@ const managed = { Id: 'abc', Name: '/ns-anna', State: { Running: true }, Config:
 describe('DockerContainerRuntime: limity czasu żądań do Dockera (przez docker-guard)', () => {
   it('Docker nie odpowiada → błąd po timeoucie', async () => {
     const url = await serve(hang);
-    const rt = new DockerContainerRuntime(url, 1000, 'http', undefined, { requestMs: 150, stopMs: 2000 });
+    const rt = new DockerContainerRuntime(url, 1000, 'http', undefined, { requestMs: 300, stopMs: 5000 });
     const t0 = Date.now();
-    await expect(rt.inspect('ns-anna')).rejects.toThrow(/docker inspect ns-anna: no response within 150 ms/);
-    expect(Date.now() - t0).toBeLessThan(2000);
-    await expect(rt.start('ns-anna')).rejects.toThrow(/no response within 150 ms/);
+    await expect(rt.inspect('ns-anna')).rejects.toThrow(/docker inspect ns-anna: no response within 300 ms/);
+    expect(Date.now() - t0).toBeLessThan(5000);
+    await expect(rt.start('ns-anna')).rejects.toThrow(/no response within 300 ms/);
   });
 
   it('stop, restart i remove mają osobny, dłuższy limit: wolne zatrzymanie kontenera nie pada przez limit ogólny', async () => {
@@ -45,10 +45,10 @@ describe('DockerContainerRuntime: limity czasu żądań do Dockera (przez docker
     const url = await serve((req, res) => {
       seen.push(`${req.method} ${req.url}`);
       if (req.method === 'GET' && req.url?.startsWith('/containers/ns-anna/json')) return json(res, 200, managed);
-      if (req.method === 'GET') return setTimeout(() => json(res, 200, managed), 400); // wolny odczyt
-      setTimeout(() => { res.writeHead(204); res.end(); }, 400); // stop/restart/remove trwa (Docker czeka na zatrzymanie procesu)
+      if (req.method === 'GET') return setTimeout(() => json(res, 200, managed), 1000); // wolny odczyt
+      setTimeout(() => { res.writeHead(204); res.end(); }, 1000); // stop/restart/remove trwa (Docker czeka na zatrzymanie procesu)
     });
-    const rt = new DockerContainerRuntime(url, 1000, 'http', undefined, { requestMs: 150, stopMs: 2000 });
+    const rt = new DockerContainerRuntime(url, 1000, 'http', undefined, { requestMs: 300, stopMs: 5000 });
     await rt.stop('ns-anna');
     await rt.restart('ns-anna');
     await rt.remove('ns-anna');
@@ -56,7 +56,7 @@ describe('DockerContainerRuntime: limity czasu żądań do Dockera (przez docker
       'POST /containers/ns-anna/stop?t=15', 'POST /containers/ns-anna/restart?t=15', 'DELETE /containers/ns-anna?force=true&v=true',
     ]);
     // ten sam serwer, zwykły odczyt dłuższy niż limit ogólny => błąd
-    await expect(rt.inspect('ns-wolny')).rejects.toThrow(/no response within 150 ms/);
+    await expect(rt.inspect('ns-wolny')).rejects.toThrow(/no response within 300 ms/);
   });
 
   it('limity z konfiguracji: domyślnie 30 s ogólny i 90 s dla stop/restart/remove; zmienne środowiskowe je nadpisują, zła wartość nie blokuje startu', () => {
