@@ -47,7 +47,19 @@ export function deviceLabel(ua: string = navigator.userAgent): string {
   return [browser, os].filter(Boolean).join(' · ') || 'browser';
 }
 
-/** asks for permission, registers the service worker, subscribes and saves the subscription on the account */
+/**
+ * the browser's subscription was made with another server key than `key` (the VAPID pair changed, e.g. a move to a new server): the push service refuses every
+ * send to it, so it has to be replaced (AUD-150). A browser without `PushSubscription.options` gives nothing to compare: its subscription is kept, as before.
+ */
+function madeWithOtherKey(sub: PushSubscription, key: Uint8Array): boolean {
+  const options: PushSubscriptionOptions | undefined = sub.options;
+  if (!options) return false;
+  if (!options.applicationServerKey) return true;
+  const have = new Uint8Array(options.applicationServerKey);
+  return have.length !== key.length || have.some((b, i) => b !== key[i]);
+}
+
+/** asks for permission, registers the service worker, subscribes (again, when the server key changed) and saves the subscription on the account */
 export async function subscribePush(api: Pick<GlucoApi, 'savePushSubscription'>, publicKey: string): Promise<PushOutcome> {
   if (!pushSupported()) return 'unsupported';
   let permission: NotificationPermission;
@@ -61,8 +73,14 @@ export async function subscribePush(api: Pick<GlucoApi, 'savePushSubscription'>,
   try {
     const reg = await navigator.serviceWorker.register(SW_PATH, { scope: '/' });
     const ready = await navigator.serviceWorker.ready.then(() => reg, () => reg);
-    const existing = await ready.pushManager.getSubscription();
-    const sub = existing ?? (await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: vapidKeyBytes(publicKey) }));
+    const key = vapidKeyBytes(publicKey);
+    let existing = await ready.pushManager.getSubscription();
+    // saving the old one again would show "on" while no alarm reaches this device: drop it and subscribe with the current key (AUD-150)
+    if (existing && madeWithOtherKey(existing, key)) {
+      await existing.unsubscribe();
+      existing = null;
+    }
+    const sub = existing ?? (await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
     const json = sub.toJSON();
     if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) return 'failed';
     await api.savePushSubscription({ endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth }, expirationTime: json.expirationTime ?? null, device: deviceLabel() });
@@ -80,6 +98,20 @@ export async function currentPushSubscription(): Promise<PushSubscription | null
     return (await reg?.pushManager.getSubscription()) ?? null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * this browser holds a push subscription – the sign-out asks before turning it off (AUD-026). Bounded: a service worker that does not answer within `timeoutMs`
+ * counts as none, so the sign-out never waits on it and leaves push as it is.
+ */
+export async function hasPushSubscription(timeoutMs = 1500): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); });
+  try {
+    return !!(await Promise.race([currentPushSubscription(), limit]));
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -107,8 +139,8 @@ export async function unsubscribePush(api: Pick<GlucoApi, 'deletePushSubscriptio
 }
 
 /**
- * sign-out: takes THIS browser off the account's push devices before the session goes, so the alarms of this account stop reaching a shared
- * computer after "Sign out". Best effort and bounded: it never fails the sign-out and never holds it for longer than `timeoutMs`.
+ * sign-out with "Turn off the alarms here" (AUD-026: only on that answer): takes THIS browser off the account's push devices before the session goes, so
+ * the alarms of this account stop reaching a shared computer. Best effort and bounded: it never fails the sign-out and never holds it for longer than `timeoutMs`.
  */
 export async function releasePushOnSignOut(api: Pick<GlucoApi, 'deletePushSubscription'>, timeoutMs = 3000): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;

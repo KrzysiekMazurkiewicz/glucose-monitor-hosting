@@ -56,6 +56,7 @@ function NavBody({ current, me, idPrefix }: { current: string; me?: MeDto | null
   const days = trialDaysLeft(me);
   async function doSignOut() {
     const revoked = await signOut();
+    if (revoked === null) return; // the push question was closed: still signed in (AUD-026)
     toast(revoked ? t('signout_done') : t('signout_failed'));
     // same place the account pages send a signed-out visitor to
     nav('/login', { replace: true });

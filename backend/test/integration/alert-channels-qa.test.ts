@@ -569,14 +569,15 @@ describe('Q17: wyścig zapisu nowego urządzenia push z wyrejestrowaniem ostatni
     expect(await pushChannels(h, a.accountId)).toEqual([{ enabled: true, failed_at: null }]);
   });
 
-  it('zwykłe wyrejestrowanie ostatniego urządzenia nadal zdejmuje kanał push, a konto bez właściciela nie rzuca', async () => {
+  it('zwykłe wyrejestrowanie ostatniego urządzenia zostawia kanał push z ustawieniami (AUD-026), a konto bez właściciela nie rzuca', async () => {
     h = await createHarness({ env: CHANNELS_ENV });
     const a = await h.signup();
     await prunePushChannel(h.ctx.db, a.accountId); // jeszcze nie ma odbiorcy-właściciela
     expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: `${FCM}/solo`, keys: KEYS, device: 'QA' } })).status).toBe(200);
     expect(await pushChannels(h, a.accountId)).toHaveLength(1);
     expect((await h.api('DELETE', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: `${FCM}/solo` } })).status).toBe(204);
-    expect(await pushChannels(h, a.accountId)).toEqual([]);
+    // CONTRACT CHANGE (AUD-026): kanał zostaje („bez urządzeń” w GET /v1/me/alerts); dotąd znikał razem z ostatnim urządzeniem
+    expect(await pushChannels(h, a.accountId)).toEqual([{ enabled: true, failed_at: null }]);
   });
 });
 

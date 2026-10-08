@@ -13,7 +13,8 @@ import { ProblemError } from './errors.js';
  * Doręczenia są liczone per (alarm, kanał) w alert_deliveries – historia, kafelek Start i koszt SMS-ów per konto.
  * Push: urządzenia konta leżą TYLKO w push_subscriptions (services/push.ts, migracja 042). Kanał push w alert_channels to jeden wiersz
  * odbiorcy-właściciela (`address` = PUSH_DEVICES_ADDRESS), który te urządzenia włącza / wyłącza i nosi ich błąd trwały; przy wysyłce
- * `targetsOf` rozwija go na urządzenia (`Target.device`). Osoba bez konta nie ma urządzeń, więc push ma tylko właściciel.
+ * `targetsOf` rozwija go na urządzenia (`Target.device`). Osoba bez konta nie ma urządzeń, więc push ma tylko właściciel. Bez żadnego
+ * urządzenia kanał zostaje z ustawieniami jako „bez urządzeń” (`noDevices`, AUD-026), a alarm zapisuje w historii pominięcie `no_devices`.
  */
 
 export const CHANNEL_KINDS = ['telegram', 'sms', 'push', 'email'] as const;
@@ -40,7 +41,10 @@ export const PUSH_DEVICES_ADDRESS = 'devices';
 export interface RecipientView {
   id: string; name: string; enabled: boolean; createdAt: Date; locale: string | null; units: Units | null; isOwner: boolean;
   channels: {
-    id: string; kind: ChannelKind; address: string | null; label: string | null; priority: number; enabled: boolean; verified: boolean; failed: boolean; createdAt: Date;
+    id: string; kind: ChannelKind; address: string | null; label: string | null; priority: number; enabled: boolean; verified: boolean; failed: boolean;
+    /** kanał push, a konto nie ma żadnego urządzenia z subskrypcją: ustawienia zostają, ale alarm push nigdzie nie dojdzie (AUD-026); inne rodzaje – false */
+    noDevices: boolean;
+    createdAt: Date;
     verifyStatus: VerifyStatus; verifySentAt: Date | null; verifyDeadline: Date | null;
   }[];
 }
@@ -126,10 +130,13 @@ export async function loadRecipients(q: Queryable, accountId: string, now: Date)
     `SELECT * FROM alert_channels WHERE recipient_id = ANY($1::uuid[]) ORDER BY priority, ${KIND_ORDER_SQL}, created_at, id`,
     [rec.map((r) => r.id)],
   )).rows as ChannelRow[];
+  // kanał push zostaje po ostatnim urządzeniu (AUD-026): flaga „bez urządzeń” liczona z push_subscriptions, więc zawsze zgodna z urządzeniami konta
+  const noDevices = ch.some((c) => c.kind === 'push') && !(await q.query('SELECT 1 FROM push_subscriptions WHERE account_id=$1 LIMIT 1', [accountId])).rowCount;
   return rec.map((r) => ({
     id: r.id, name: r.name, enabled: r.enabled, createdAt: r.created_at, locale: r.locale, units: r.units, isOwner: r.is_owner,
     channels: ch.filter((c) => c.recipient_id === r.id).map((c) => ({
-      id: c.id, kind: c.kind, address: maskAddress(c.kind, c.address), label: c.label, priority: c.priority, enabled: c.enabled, verified: !!c.verified_at, failed: !!c.failed_at, createdAt: c.created_at,
+      id: c.id, kind: c.kind, address: maskAddress(c.kind, c.address), label: c.label, priority: c.priority, enabled: c.enabled, verified: !!c.verified_at, failed: !!c.failed_at,
+      noDevices: c.kind === 'push' && noDevices, createdAt: c.created_at,
       verifyStatus: verifyStatusOf(c, now), verifySentAt: c.verify_sent_at, verifyDeadline: c.verify_deadline,
     })),
   }));
@@ -139,9 +146,10 @@ export async function loadRecipients(q: Queryable, accountId: string, now: Date)
  * Cele wysyłki konta: włączeni odbiorcy × włączone kanały z potwierdzonym adresem (po trwałym błędzie – `failed_at` – kanał czeka na odnowienie;
  * niepotwierdzony e-mail / SMS nie dostaje niczego, AUD-006). `onlyRecipient` = dyżur (alarm tylko do osoby na dyżurze). Kolejność: odbiorcy wg
  * dołączenia, kanały wg priorytetu. `unverified: true` – odwrotnie: tylko włączone kanały e-mail / SMS, które czekają na potwierdzenie (do historii
- * „pominięte – niepotwierdzony”, nigdy do wysyłki).
+ * „pominięte – niepotwierdzony”, nigdy do wysyłki). `noDevices: true` – tylko kanał push właściciela, gdy konto nie ma żadnego urządzenia: jeden cel
+ * bez `device` (do historii „pominięte – brak urządzeń”, AUD-026, nigdy do wysyłki). Bez tej opcji taki kanał nie daje celu (dyżur go nie liczy).
  */
-export async function targetsOf(q: Queryable, accountId: string, onlyRecipient: string | null, kinds: ChannelKind[], now: Date, opts: { unverified?: boolean } = {}): Promise<Target[]> {
+export async function targetsOf(q: Queryable, accountId: string, onlyRecipient: string | null, kinds: ChannelKind[], now: Date, opts: { unverified?: boolean; noDevices?: boolean } = {}): Promise<Target[]> {
   if (!kinds.length) return [];
   const rows = (await q.query(
     `SELECT row_to_json(c) AS channel, row_to_json(r) AS recipient
@@ -158,12 +166,16 @@ export async function targetsOf(q: Queryable, accountId: string, onlyRecipient: 
     const channel = dates(x.channel, ['created_at', 'verified_at', 'failed_at', 'verify_sent_at', 'verify_deadline', 'unsubscribed_at']);
     const recipient = dates(x.recipient, ['created_at']);
     if (channel.kind !== 'push') {
-      out.push({ channel, recipient });
+      if (!opts.noDevices) out.push({ channel, recipient });
       continue;
     }
     // kanał push właściciela = jego urządzenia; urządzenie należy do konta, więc push innego odbiorcy nie ma sensu (i nie powstaje)
     if (!recipient.is_owner) continue;
     devices ??= await pushDevicesOf(q, accountId);
+    if (opts.noDevices) {
+      if (!devices.length) out.push({ channel, recipient });
+      continue;
+    }
     for (const device of devices) out.push({ channel, recipient, device });
   }
   return out;
@@ -221,7 +233,7 @@ export async function ownerRecipient(q: Queryable, accountId: string, now: Date)
  * Zapis nowego urządzenia (`ensurePushChannel`) i wyrejestrowanie ostatniego (`prunePushChannel`) tego samego konta idą po kolei: obie funkcje zaczynają od
  * blokady wiersza właściciela do końca swojej transakcji. Bez niej prune liczył urządzenia PRZED commitem zapisu, a jego DELETE kanału czekał na blokadzie
  * wiersza kanału i kasował go PO commicie: urządzenie było zapisane, a kanału push nie było (panel: „push włączony”, alarm tam nie szedł; QA Q17).
- * Po blokadzie każde zapytanie (READ COMMITTED) widzi już zatwierdzony stan drugiej strony.
+ * Po blokadzie każde zapytanie (READ COMMITTED) widzi już zatwierdzony stan drugiej strony. Od AUD-026 prune niczego nie kasuje (kanał zostaje „bez urządzeń”).
  */
 async function lockOwner(q: Queryable, ownerId: string): Promise<void> {
   await q.query('SELECT 1 FROM alert_recipients WHERE id=$1 FOR UPDATE', [ownerId]);
@@ -248,14 +260,16 @@ export async function ensurePushChannel(q: Queryable, accountId: string, now: Da
   );
 }
 
-/** konto nie ma już urządzeń push (ktoś je wyrejestrował albo przeglądarka przeszła na inne konto): znika też kanał push właściciela */
+/**
+ * Konto straciło urządzenie push (ktoś je wyrejestrował, np. wylogowanie z „Wyłącz alarmy”, albo przeglądarka przeszła na inne konto). Kanał push właściciela
+ * ZOSTAJE z ustawieniami (włączenie, priorytet) także po ostatnim urządzeniu (AUD-026; wcześniej znikał tu po cichu): jest wtedy „bez urządzeń” (`noDevices`
+ * w widoku kanałów, ostrzeżenie w panelu), alarm zapisuje w historii pominięcie `no_devices`, a następne urządzenie (ensurePushChannel) znowu z niego korzysta.
+ * Kanał znika tylko po jawnym „Usuń” w panelu (kanał albo właściciel). Blokada właściciela zostaje jak dotąd: ta sama kolejność z ensurePushChannel (QA Q17).
+ */
 export async function prunePushChannel(q: Queryable, accountId: string): Promise<void> {
   const owner = (await q.query('SELECT id FROM alert_recipients WHERE account_id=$1 AND is_owner ORDER BY created_at LIMIT 1', [accountId])).rows[0] as { id: string } | undefined;
-  if (!owner) return; // bez właściciela nie ma kanału push do zdjęcia
+  if (!owner) return; // bez właściciela nie ma kanału push
   await lockOwner(q, owner.id);
-  const left = (await q.query('SELECT count(*)::int AS n FROM push_subscriptions WHERE account_id=$1', [accountId])).rows[0]!.n as number;
-  if (left > 0) return;
-  await q.query(`DELETE FROM alert_channels c USING alert_recipients r WHERE c.recipient_id = r.id AND r.account_id=$1 AND c.kind='push'`, [accountId]);
 }
 
 /** usługa push zgłosiła 404 / 410: urządzenie wygasło na stałe i znika z push_subscriptions; zwraca, ile urządzeń konta zostało */

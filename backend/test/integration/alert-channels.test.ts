@@ -445,7 +445,7 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     expect((await recipientsOf(h, a.token))[0]).toMatchObject({ enabled: true, channels: [{ kind: 'push', enabled: true, failed: false }] }); // kanał i właściciel zostają: poprawne urządzenie działa
   });
 
-  it('wyrejestrowanie: DELETE /v1/me/push-subscriptions zdejmuje kanał z ostatnim urządzeniem; usunięcie kanału push albo właściciela w panelu wyrejestrowuje urządzenia; endpoint przechodzi na inne konto razem z kanałem', async () => {
+  it('wyrejestrowanie: po DELETE /v1/me/push-subscriptions ostatniego urządzenia kanał push zostaje „bez urządzeń” (AUD-026); usunięcie kanału push albo właściciela w panelu wyrejestrowuje urządzenia; endpoint przechodzi na inne konto, a stare zostaje z kanałem bez urządzeń', async () => {
     h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
     await ownerPush(h, a.token, 'Kamil', PUSH);
@@ -453,7 +453,8 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     expect((await h.api('DELETE', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: PUSH.endpoint } })).status).toBe(204);
     expect((await recipientsOf(h, a.token))[0].channels).toHaveLength(1); // zostało drugie urządzenie
     expect((await h.api('DELETE', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: PUSH2.endpoint } })).status).toBe(204);
-    expect((await recipientsOf(h, a.token))[0].channels).toEqual([]); // właściciel zostaje, bez kanałów
+    // CONTRACT CHANGE (AUD-026): właściciel zostaje z kanałem push i jego ustawieniami, oznaczonym „bez urządzeń” (dotąd kanał znikał po cichu)
+    expect((await recipientsOf(h, a.token))[0].channels).toMatchObject([{ kind: 'push', enabled: true, failed: false, noDevices: true }]);
     expect((await h.api('GET', '/v1/me/onboarding', { token: a.token })).json.steps.find((s: any) => s.key === 'app')).toMatchObject({ state: 'todo', pushDevices: 0 });
 
     // kosz przy kanale push w panelu = wszystkie urządzenia konta
@@ -468,11 +469,11 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     expect((await h.ctx.db.query('SELECT 1 FROM push_subscriptions WHERE account_id=$1', [a.accountId])).rowCount).toBe(0);
     expect((await recipientsOf(h, a.token))).toEqual([]);
 
-    // ta sama przeglądarka loguje się na inne konto: stare traci urządzenie i kanał push, nowe dostaje kanał
+    // ta sama przeglądarka loguje się na inne konto: stare traci urządzenie (kanał push zostaje „bez urządzeń”), nowe dostaje kanał
     await ownerPush(h, a.token, 'Kamil', PUSH);
     const b = await trial(h);
     expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: b.token, body: PUSH })).json).toEqual({ devices: 1 });
-    expect((await recipientsOf(h, a.token))[0].channels).toEqual([]);
+    expect((await recipientsOf(h, a.token))[0].channels).toMatchObject([{ kind: 'push', enabled: true, noDevices: true }]);
     expect((await recipientsOf(h, b.token))[0]).toMatchObject({ isOwner: true, channels: [{ kind: 'push', enabled: true }] });
   });
 

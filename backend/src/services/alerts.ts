@@ -1352,6 +1352,13 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
       fresh.push({ recipient: t.recipient, channel: t.channel, kind: t.channel.kind, name: t.recipient.name, status: 'skipped', error: 'unverified' });
       ctx.log.info({ tick: tickId, alert_id: String(r.id), instance_id: r.instance_id, rule: r.rule, channel: t.channel.kind, channel_id: t.channel.id, outcome: 'skipped', error: 'unverified' }, 'alerts: delivery');
     }
+    // kanał push właściciela bez żadnego urządzenia (AUD-026: ostatnie wyrejestrowane, np. wylogowanie z „Wyłącz alarmy”) – w historii „pominięte – brak urządzeń”, raz na wiersz
+    for (const t of kinds.includes('push') ? await targetsOf(ctx.db, x.account_id, r.only_recipient, ['push'], now, { noDevices: true }) : []) {
+      if (d.ch[keyOf(t)]) continue;
+      d.ch[keyOf(t)] = 'skipped';
+      fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'push', name: t.recipient.name, status: 'skipped', error: 'no_devices' });
+      ctx.log.info({ tick: tickId, alert_id: String(r.id), instance_id: r.instance_id, rule: r.rule, channel: 'push', channel_id: t.channel.id, outcome: 'skipped', error: 'no_devices' }, 'alerts: delivery');
+    }
     if (fresh.length) await saveProgress();
     const sms = kinds.includes('sms') && targets.some((t) => t.channel.kind === 'sms') ? await smsUsage(ctx, x.account_id, now) : null;
     let smsLeft = sms ? sms.limit - sms.used : 0;

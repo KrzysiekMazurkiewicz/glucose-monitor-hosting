@@ -129,7 +129,9 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     expect(subscription.unsubscribe).toHaveBeenCalled();
     await waitFor(() => expect(within(card).queryByTestId('alerts-push-on')).not.toBeInTheDocument());
     expect((await api.getAlerts()).channels.push.devices).toBe(0);
-    expect((await api.getAlerts()).recipients[0]!.channels).toEqual([]);
+    // CONTRACT CHANGE (AUD-026): the owner keeps the push channel and its settings, marked "no devices" (it used to vanish with the last device)
+    expect((await api.getAlerts()).recipients[0]!.channels).toMatchObject([{ kind: 'push', enabled: true, noDevices: true }]);
+    expect(await within(list).findByTestId('alerts-push-no-devices')).toBeInTheDocument();
   });
 
   it('push: a server without VAPID keys says so instead of offering the switch', async () => {
@@ -210,6 +212,70 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     expect(await within(card).findByTestId('alerts-push-enable')).toBeInTheDocument();
     expect(within(card).queryByTestId('alerts-push-on')).not.toBeInTheDocument();
     expect(within(card).getByRole('alert')).toBeInTheDocument(); // the failure is reported, not swallowed
+  });
+
+  it('kosz odbiorcy otwiera potwierdzenie, Anuluj nic nie usuwa (AUD-153): the question names the person and what goes with them; only "Remove" removes', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedCustomer(db));
+    await api.addAlertRecipient({ name: 'Babcia Zosia', locale: null, units: null, channel: { kind: 'sms', address: '+48 500 100 200' } });
+    const del = vi.spyOn(api, 'deleteAlertRecipient');
+    renderApp('/dashboard/alerts', api);
+    const list = await screen.findByTestId('alerts-recipients');
+    await user.click(within(list).getByRole('button', { name: 'Usuń: Babcia Zosia' }));
+    const ask = await screen.findByTestId('alerts-remove-confirm');
+    expect(ask).toHaveTextContent('Babcia Zosia');
+    expect(ask).toHaveTextContent('Dyżur');
+    await user.click(within(ask).getByTestId('alerts-remove-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('alerts-remove-confirm')).not.toBeInTheDocument());
+    expect(del).not.toHaveBeenCalled();
+    expect(within(list).getByText('Babcia Zosia')).toBeInTheDocument();
+
+    await user.click(within(list).getByRole('button', { name: 'Usuń: Babcia Zosia' }));
+    await user.click(within(await screen.findByTestId('alerts-remove-confirm')).getByTestId('alerts-remove-go'));
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByText('Babcia Zosia')).not.toBeInTheDocument());
+  });
+
+  it('kosz kanału push asks first and says it removes push from ALL devices of the account (with their number); Cancel keeps them (AUD-153)', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedCustomer(db));
+    for (const name of ['phone', 'laptop']) await api.savePushSubscription({ endpoint: `https://fcm.googleapis.com/fcm/send/${name}`, keys: { p256dh: 'p', auth: 'a' }, expirationTime: null, device: name });
+    const owner = (await api.getAlerts()).recipients.find((r) => r.isOwner)!;
+    const del = vi.spyOn(api, 'deleteAlertChannel');
+    renderApp('/dashboard/alerts', api);
+    const list = await screen.findByTestId('alerts-recipients');
+    await user.click(within(list).getByRole('button', { name: `Usuń kanał Push: ${owner.name}` }));
+    const ask = await screen.findByTestId('alerts-remove-confirm');
+    expect(ask).toHaveTextContent('wszystkich urządzeń konta (2)');
+    await user.click(within(ask).getByTestId('alerts-remove-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('alerts-remove-confirm')).not.toBeInTheDocument());
+    expect(del).not.toHaveBeenCalled();
+    expect((await api.getAlerts()).channels.push.devices).toBe(2);
+
+    await user.click(within(list).getByRole('button', { name: `Usuń kanał Push: ${owner.name}` }));
+    await user.click(within(await screen.findByTestId('alerts-remove-confirm')).getByTestId('alerts-remove-go'));
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
+    expect((await api.getAlerts()).channels.push.devices).toBe(0);
+  });
+
+  it('a push channel without devices (AUD-026): the owner shows a warning, and a test alarm puts "skipped (no devices)" for push in the history', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedCustomer(db));
+    await api.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/phone', keys: { p256dh: 'p', auth: 'a' }, expirationTime: null, device: 'phone' });
+    await api.deletePushSubscription('https://fcm.googleapis.com/fcm/send/phone');
+    const owner = (await api.getAlerts()).recipients.find((r) => r.isOwner)!;
+    renderApp('/dashboard/alerts', api);
+    const list = await screen.findByTestId('alerts-recipients');
+    expect(await within(list).findByTestId('alerts-push-no-devices')).toHaveTextContent('żadne urządzenie');
+    expect(within(list).getByTestId('alerts-channel-push')).toHaveAttribute('data-no-devices', 'true');
+    await user.click(screen.getByTestId('alerts-test'));
+    const hist = screen.getByTestId('alerts-history');
+    await waitFor(() => expect(within(hist).getByTestId('alert-events-toggle')).toBeInTheDocument());
+    await user.click(within(hist).getByTestId('alert-events-toggle'));
+    expect(within(hist).getByTestId('alert-deliveries')).toHaveTextContent(`${owner.name} · Push · pominięte (brak urządzeń)`);
   });
 
   it('a test alarm lists deliveries per channel in the history; the owner e-mail is one of them', async () => {
