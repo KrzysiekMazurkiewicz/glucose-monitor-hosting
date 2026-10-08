@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parse } from 'yaml';
 import { loadConfig } from '../../src/config.js';
 import { generateKeyB64 } from '../../src/crypto/secretbox.js';
 import { assertProductionConfig, checkProductionConfig, isPinnedImage } from '../../src/production-config.js';
@@ -15,8 +16,9 @@ const prod = {
   ...secrets, ...deployed, NODE_ENV: 'production', APP_URL: 'https://app.example.com', CORS_ORIGIN: 'https://app.example.com', BASE_DOMAIN: 'ns.example.com',
   TRAEFIK_MODE: 'file', STRIPE_SECRET_KEY: 'sk_live_TOPSECRETVALUE1', STRIPE_WEBHOOK_SECRET: 'whsec_TOPSECRETVALUE2', NS_IMAGE: 'nightscout/cgm-remote-monitor:15.0.8',
 };
-const check = (env: Record<string, string>, fakes = false) => checkProductionConfig(loadConfig(env), { fakes });
-const errors = (env: Record<string, string>, fakes = false) => check(env, fakes).errors;
+/** domyślnie orchestrator – proces z kompletem reguł (API nie ma reguły MONGO_ADMIN_URI) */
+const check = (env: Record<string, string>, fakes = false, role: 'api' | 'orchestrator' = 'orchestrator') => checkProductionConfig(loadConfig(env), { fakes, role });
+const errors = (env: Record<string, string>, fakes = false, role: 'api' | 'orchestrator' = 'orchestrator') => check(env, fakes, role).errors;
 
 describe('production config guard (NODE_ENV=production)', () => {
   it('poprawna konfiguracja produkcyjna: bez błędów i ostrzeżeń; poza production reguły nie obowiązują', () => {
@@ -52,6 +54,10 @@ describe('production config guard (NODE_ENV=production)', () => {
     one({ TRAEFIK_MODE: 'labels' }, /^TRAEFIK_MODE=labels/);
     one({ MONGO_ADMIN_URI: 'mongodb://mongo-saas:27017' }, /^MONGO_ADMIN_URI has no user and password/);
     one({ MONGO_ADMIN_URI: 'mongodb://root@mongo-saas:27017' }, /^MONGO_ADMIN_URI/);
+    // API nie łączy się z Mongo, a compose podaje MONGO_ADMIN_URI tylko orchestratorowi: API bez niej startuje (wdrożenie 8.10.2026 padło na tej regule)
+    expect(errors({ ...prod, MONGO_ADMIN_URI: '' }, false, 'api')).toEqual([]);
+    expect(errors({ ...prod, MONGO_ADMIN_URI: 'mongodb://mongo-saas:27017' }, false, 'api')).toEqual([]);
+    expect(errors({ ...prod, REDIS_URL: 'redis://redis:6379' }, false, 'api')).toEqual([expect.stringMatching(/^REDIS_URL has no password/)]);
     one({ REDIS_URL: 'redis://redis:6379' }, /^REDIS_URL has no password/);
     // backup per instancja nie jest wymagany (pełną kopię robi kontener kopii hosta; decyzja właściciela 8.10): brak celu zapisu to nie błąd startu
     expect(errors({ ...prod, BACKUP_LOCAL_DIR: '', BACKUP_PASSPHRASE: '' })).toEqual([]);
@@ -120,7 +126,7 @@ describe('production config guard (NODE_ENV=production)', () => {
     expect(r.errors).toEqual([]);
     expect(r.warnings).toEqual([expect.stringMatching(/^SESSION_BEARER_ENABLED=true in production/)]);
     const warn = vi.fn();
-    expect(() => assertProductionConfig(loadConfig({ ...prod, SESSION_BEARER_ENABLED: 'true' }), { fakes: false }, warn)).not.toThrow();
+    expect(() => assertProductionConfig(loadConfig({ ...prod, SESSION_BEARER_ENABLED: 'true' }), { fakes: false, role: 'api' }, warn)).not.toThrow();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]![1]).toMatch(/SESSION_BEARER_ENABLED=true/);
   });
@@ -128,7 +134,7 @@ describe('production config guard (NODE_ENV=production)', () => {
   it('assertProductionConfig: jeden wyjątek ze wszystkimi naruszeniami, bez wartości sekretów', () => {
     const env = { ...prod, STRIPE_WEBHOOK_SECRET: '', S3_BUCKET: 'bucket-name-1', S3_SECRET_ACCESS_KEY: 'S3TOPSECRETVALUE3', BACKUP_PASSPHRASE: '', NS_IMAGE: 'nightscout/cgm-remote-monitor:latest', COOKIE_SECURE: 'false' };
     let message = '';
-    try { assertProductionConfig(loadConfig(env), { fakes: false }, vi.fn()); } catch (e) { message = (e as Error).message; }
+    try { assertProductionConfig(loadConfig(env), { fakes: false, role: 'orchestrator' }, vi.fn()); } catch (e) { message = (e as Error).message; }
     expect(message).toMatch(/^Refusing to start with NODE_ENV=production:/);
     for (const name of ['STRIPE_WEBHOOK_SECRET', 'BACKUP_PASSPHRASE', 'NS_IMAGE', 'COOKIE_SECURE']) expect(message).toContain(name);
     for (const value of ['TOPSECRETVALUE', 'bucket-name-1', 'S3TOPSECRET', env.JWT_SECRET, env.ENCRYPTION_KEY]) expect(message).not.toContain(value);
@@ -142,6 +148,11 @@ describe('production config guard w punktach startu', () => {
     const { buildFromEnv } = await import('../../src/runtime.js');
     for (const [k, v] of Object.entries({ ...prod, STRIPE_SECRET_KEY: '', REDIS_URL: 'redis://127.0.0.1:1' })) vi.stubEnv(k, v);
     expect(() => buildFromEnv('api')).toThrow(/STRIPE_SECRET_KEY is empty/);
+    // API bez MONGO_ADMIN_URI (compose podaje ją tylko orchestratorowi): reguła Mongo nie zatrzymuje API, zatrzymuje orchestrator
+    vi.stubEnv('MONGO_ADMIN_URI', '');
+    expect(() => buildFromEnv('api')).toThrow(/^(?![\s\S]*MONGO_ADMIN_URI)[\s\S]*STRIPE_SECRET_KEY is empty/);
+    expect(() => buildFromEnv('orchestrator')).toThrow(/MONGO_ADMIN_URI has no user and password/);
+    vi.stubEnv('MONGO_ADMIN_URI', prod.MONGO_ADMIN_URI);
     vi.stubEnv('STRIPE_SECRET_KEY', prod.STRIPE_SECRET_KEY);
     vi.stubEnv('NS_IMAGE', 'nightscout/cgm-remote-monitor:latest');
     expect(() => buildFromEnv('orchestrator')).toThrow(/NS_IMAGE must be pinned/);
@@ -173,7 +184,7 @@ describe('wzory env przechodzą guard produkcyjny', () => {
   it('deploy/staging/.env.staging.example (fake\'i, LAN po HTTP)', () => {
     const cfg = loadConfig({ ...envFile('deploy/staging/.env.staging.example'), ...secrets });
     expect(cfg).toMatchObject({ env: 'production', devFakes: true, cookieSecure: false });
-    expect(checkProductionConfig(cfg, { fakes: cfg.devFakes })).toEqual({ errors: [], warnings: [] });
+    expect(checkProductionConfig(cfg, { fakes: cfg.devFakes, role: 'api' })).toEqual({ errors: [], warnings: [] });
   });
 
   it('.env.staging + .env.testmode (prawdziwe instancje, tylko plan darmowy, HTTPS przez NPM)', () => {
@@ -181,7 +192,7 @@ describe('wzory env przechodzą guard produkcyjny', () => {
     // AUD-114: klucz Resend i hasła w URI Mongo i Redis podaje .env serwera (wzory ich nie mają – PR opisuje krok)
     const cfg = loadConfig({ ...envFile('deploy/staging/.env.staging.example'), ...envFile('deploy/staging/.env.testmode.example'), ...https, ...secrets, ...deployed });
     expect(cfg).toMatchObject({ devFakes: false, freePlanOnlyTestMode: true, cookieSecure: true, instanceRuntime: 'docker' });
-    expect(checkProductionConfig(cfg, { fakes: false })).toEqual({ errors: [], warnings: [] });
+    expect(checkProductionConfig(cfg, { fakes: false, role: 'orchestrator' })).toEqual({ errors: [], warnings: [] });
   });
 
   it('.env.example: po wpisaniu kluczy Stripe przechodzi; puste klucze to jedyne błędy wzoru', () => {
@@ -190,5 +201,40 @@ describe('wzory env przechodzą guard produkcyjny', () => {
     const env = { ...envFile('.env.example'), ...secrets };
     expect(errors(env).map((e) => e.split(' ')[0])).toEqual(['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'RESEND_API_KEY', 'TRAEFIK_MODE=labels:', 'REDIS_URL']);
     expect(check({ ...env, ...deployed, STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_WEBHOOK_SECRET: 'whsec_x', ALLOW_TRAEFIK_LABELS: 'true' })).toEqual({ errors: [], warnings: [] });
+  });
+
+  /*
+   * Wdrożenie 8.10.2026: nowe API odmówiło startu (MONGO_ADMIN_URI), bo test wyżej dokładał hasła Mongo i Redisa każdemu procesowi, a compose stagingu
+   * podaje MONGO_ADMIN_URI tylko orchestratorowi. Tu env każdego kontenera powstaje tak jak w compose: env_file usługi (wzory .env) + jej `environment:`
+   * z plików compose stosu (podstawienia ${VAR}, ${VAR:-domyślna}, ${VAR:?komunikat}). Z .env serwera dochodzą tylko wartości, których wzory nie mają:
+   * klucz Resend i hasła baz (z nich compose składa URI).
+   */
+  it('kontenery api i orchestrator ze zmiennymi z compose stagingu (+ .env serwera) przechodzą reguły startu', () => {
+    const files = ['docker-compose.yml', 'docker-compose.test-mode.yml', 'docker-compose.stripe.yml', 'docker-compose.traefik-only.yml'].map((f) => parse(read(`deploy/staging/${f}`)) as { services?: Record<string, { env_file?: string | string[]; environment?: Record<string, unknown> | string[] }> });
+    const server = { ...secrets, RESEND_API_KEY: 're_TOPSECRETVALUE3', POSTGRES_PASSWORD: 'a'.repeat(48), REDIS_PASSWORD: 'b'.repeat(48), MONGO_INITDB_ROOT_PASSWORD: 'c'.repeat(48) };
+    const https = { APP_URL: 'https://app.glucarehub.com', CORS_ORIGIN: 'https://app.glucarehub.com', BASE_DOMAIN: 'glucarehub.com' };
+    const sources: Record<string, Record<string, string>> = {
+      '.env.staging': { ...envFile('deploy/staging/.env.staging.example'), ...https, ...server },
+      '.env.testmode': envFile('deploy/staging/.env.testmode.example'),
+    };
+    const vars = { ...sources['.env.staging'], ...sources['.env.testmode'] };
+    const interpolate = (v: string) => v.replace(/\$\{([A-Z0-9_]+)(?::?([-?])([^}]*))?\}/g, (_m, name: string, op?: string, alt?: string) => vars[name] ?? (op === '-' ? alt ?? '' : ''));
+    for (const role of ['api', 'orchestrator'] as const) {
+      let envFiles: string[] = [];
+      const environment: Record<string, string> = {};
+      for (const f of files) {
+        const svc = f.services?.[role];
+        if (!svc) continue;
+        if (svc.env_file) envFiles = ([] as string[]).concat(svc.env_file);
+        const e = svc.environment ?? {};
+        for (const [k, v] of Array.isArray(e) ? e.map((x) => x.split(/=(.*)/s) as [string, string]) : Object.entries(e)) environment[k] = interpolate(String(v ?? ''));
+      }
+      expect(envFiles.length, role).toBeGreaterThan(0);
+      const env = Object.assign({}, ...envFiles.map((f) => sources[f] ?? {}), environment) as Record<string, string>;
+      if (role === 'api') expect(env.MONGO_ADMIN_URI, 'compose nie daje API hasła admina Mongo').toBeUndefined();
+      const cfg = loadConfig(env);
+      expect(cfg.env, role).toBe('production');
+      expect(checkProductionConfig(cfg, { fakes: cfg.devFakes, role }), role).toEqual({ errors: [], warnings: [] });
+    }
   });
 });

@@ -38,7 +38,7 @@ export interface Built {
 /** Składanie zależności z env. `needDocker`: API nie potrzebuje Dockera/Mongo – dostaje implementacje leniwe (nigdy nie wołane). */
 export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
   const config = loadConfig(process.env, appLog.warn, appLog.error);
-  assertProductionConfig(config, { fakes: false }, appLog.warn);
+  assertProductionConfig(config, { fakes: false, role }, appLog.warn);
   const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: null });
   const bull = new BullQueue(redis as any);
   const orchestrator = role === 'orchestrator';
@@ -49,7 +49,7 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
   const mongo: MongoAdmin = useFakeRuntime ? new FakeMongoAdmin() : orchestrator ? new MongoAdminImpl(config.mongoAdminUri) : (new Proxy({}, { get: () => () => { throw new Error('MongoAdmin is only available in the orchestrator'); } }) as MongoAdmin);
   const storage: ObjectStorage = config.s3.bucket
     ? new S3Storage({ ...config.s3 })
-    : new LocalDirStorage(config.backupLocalDir ?? './.backups'); // bez S3: BACKUP_LOCAL_DIR na wolumenie (produkcja wymaga jednego z nich), dev: ./.backups
+    : new LocalDirStorage(config.backupLocalDir ?? './.backups'); // bez S3: BACKUP_LOCAL_DIR na wolumenie, dev: ./.backups (backup per instancja jest opcjonalny, startNightlyBackups)
   const logger = { info: log('info'), warn: log('warn'), error: log('error') };
   // real dependencies: never log the payload (magic-link tokens); dev-runtime (DEV_FAKES) keeps it, it is the only way to sign in there
   const mail = mailerFromConfig(config, () => new LoggingFakeMailer(logger.info, { withPayload: false }), logger);
