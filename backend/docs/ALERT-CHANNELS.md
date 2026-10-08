@@ -42,10 +42,22 @@ highest limit of the account's live plans, `SMS_MONTHLY_LIMITS` (default `trial=
 When it is used up, SMS is skipped (`skipped` / `sms_limit`), the alarm still goes by the free channels and the panel shows the limit and
 the reset date (`channels.sms` in `GET /v1/me/alerts`).
 
-**"No readings" (`no_data`) after the first day: SMS at most once a day** (owner's decision, 6 Oct 2026). The alarm repeats every hour
-until someone taps "On it", so a sensor that is off for days used to send an SMS every hour, also at night, and could use up the monthly
-limit before a later "very low". In the first 24 h of an episode nothing changes. After that, a repeat row carries SMS only when no SMS of
-this episode went out in the last 24 h: "went out" = a delivery `sms` with status `sent`, `delivered` or `confirmed` (counted from the time
+**"Very low" (`urgent_low`) always goes by SMS, outside the limit** (owner's decision, 8 Oct 2026, PR-12 / AUD-073): the limit does not
+block it and it does not count towards it (`SMS_OUTSIDE_LIMIT`; `channels.sms.used` leaves it out), also the "X is on it" note sent by
+SMS after it. Its cost is recorded in `alert_deliveries` like any SMS, so the monthly limit no longer caps the SMS cost of an account
+(budget on Twilio's side, see the conditions below). "No readings" stays within the limit.
+
+**The owner gets one notice when the limit runs out** (same decision): the first SMS skipped for the limit in a month sends the account
+owner a short message by a free channel – Telegram and push of the owner recipient (`is_owner`), or, without them, an e-mail to the
+confirmed account address (template `sms_limit_reached`). Once per limit month: `sms_limit_notices` (migration 055) holds one row per
+(account, month); when nothing could be sent, the row is dropped and the next skipped SMS tries again. The text has no names, numbers
+or values: the limit, the reset date, "very low still goes by SMS", and a hint to add Telegram or push for people who have SMS only.
+
+**"No readings" (`no_data`): SMS at most every 3 h on the first day, then at most once a day** (owner's decisions, 6 and 8 Oct 2026).
+The alarm repeats every hour until someone taps "On it", so a sensor that is off for days used to send an SMS every hour, also at night,
+and could use up the monthly limit before a later "very low". The first alarm of an episode always carries SMS. In the first 24 h of an
+episode a repeat row carries SMS only when no SMS of this episode went out in the last 3 h (`NO_DATA_SMS_FIRST_DAY_MS`), after that only
+when none went out in the last 24 h: "went out" = a delivery `sms` with status `sent`, `delivered` or `confirmed` (counted from the time
 of its alarm row); `skipped` (limit, no sender) and `failed` (also Twilio's "undelivered") do not count, so the next hourly repeat tries
 SMS again. Telegram, push and e-mail keep repeating every hour; the first alarm of an episode, the on-call escalation and the
 "alarm over" message (never by SMS) are unchanged; other rules are unchanged. Replies by SMS still work for 12 h after the SMS
@@ -53,6 +65,14 @@ SMS again. Telegram, push and e-mail keep repeating every hour; the first alarm 
 
 **An SMS never carries the glucose value** (unencrypted transport, visible on the lock screen): only the person, the kind of alarm and how
 to reply.
+
+**Alphanumeric sender: no reply instruction** (owner's decision, 8 Oct 2026, PR-12). In production the sender is the name "GlucareHub"
+(`TWILIO_FROM=GlucareHub`, sending to Poland only), which cannot receive SMS, so "1" / "2" would never arrive. When the sender of a
+message is not an E.164 number (`smsSenderTakesReplies`), the alarm and test SMS leave out "Reply 1 = on it, 2 = snooze"; the panel link
+stays. `GET /v1/me/alerts` → `channels.sms.replies` is `true` only when every configured sender is a number (`smsRepliesWork`); the panel
+shows the hint "Reply "1" to the SMS = On it" at the phone field only then, otherwise a hint that an alarm SMS cannot be answered. With a number in `TWILIO_FROM` / `TWILIO_SENDERS` replies work as before. "On it" for an SMS-only person then needs another
+channel (the on-call escalation still fires after `escalateMin`); a tokenised "On it" link in the SMS is a separate topic (longer SMS,
+higher cost).
 
 ## Push: one store of devices
 
@@ -89,6 +109,12 @@ staging no internet). Two consequences:
   stop at once, but the API cannot edit the Telegram copies or send "X is on it" to the rest of the family. It writes one row to `alert_followups`
   and the orchestrator does that in the care tick (`flushFollowups`), from the **current** state of the alarm (an action overtaken by a later one
   leaves no stale line). Telegram buttons are handled by the orchestrator itself and do it immediately.
+- When an episode ends with "alarm over", the evaluation queues one `resolved` row per alarm of that episode in `alert_followups` (migration 052),
+  and `flushFollowups` edits the Telegram copies of those alarms for everyone who got one (on-call person and escalation included): the original
+  text, "✋ X is on it since HH:MM" if someone took it, and "✅ Alarm over at HH:MM" (PL „✅ Alarm minął o HH:MM”), with only "Open the chart" left
+  – no "On it", "Snooze" or "Undo". Once per episode (a retried "alarm over" does not repeat it), an edit error is only logged, and an old button
+  still answers "This alarm is already over". Follow-ups of actions go first and the step has a 15 s budget per tick (the rest waits for the next).
+  Push notifications and SMS cannot be edited; the test alarm has no episode.
 
 ## Permanent failures
 
@@ -137,7 +163,7 @@ No new dependencies: Twilio is a `fetch` to the REST API (`src/infra/twilio.ts`)
 - `alert_events`: `channel` also `sms` / `push`, `+via`.
 - `alert_deliveries`, `sms_inbound` (dedupe of Twilio inbound webhooks by `MessageSid`).
 - `telegram_link_codes.+recipient_id` (a link that attaches Telegram to an existing person).
-- `alert_followups` (alert_id, action, actor_name, actor_channel_id, notify, at, done_at): the queue above.
+- `alert_followups` (alert_id, action, actor_name, actor_channel_id, notify, at, done_at): the queue above. Migration 052 adds `action = 'resolved'` (end of episode, `actor_name` empty).
 
 Down steps are in the comment at the end of the migration file.
 
@@ -150,6 +176,13 @@ Changed: `GET /v1/me/alerts` (`channels.sms`, `channels.push`, recipients with `
 `POST /v1/me/alerts/telegram/link` (optional `recipientId`), `GET /v1/me/shifts` (`channelsAvailable`, `channels`),
 `GET /v1/me/onboarding` (`channels`, step `channels.sms/push`; the second-caregiver step counts recipients of any channel and no longer
 disappears without a Telegram bot), `GET /v1/me/glucose` (`alerts14`). Details: `openapi.yaml`.
+
+AUD-006 (PR-13, migration 056): an e-mail or SMS channel of a recipient gets alarms (and the panel test) only after the address is confirmed –
+e-mail by a one-time link (`/#/alerts/confirm?token=…`, 7 days, `POST /v1/alerts/confirm`), SMS by a 6-digit code typed by the owner
+(`POST …/channels/{channelId}/verify`; new link or code: `POST …/channels/{channelId}/resend`). Actions (`POST /v1/alerts/act`, SMS replies) count only from a
+confirmed channel (`reason: unverified` otherwise). Every alarm e-mail carries an unsubscribe link and `List-Unsubscribe` (one-click `POST /v1/alerts/unsubscribe`).
+Channels from before the migration keep getting alarms, get one request and are switched off 14 days after it without a confirmation. Limits:
+`ALERT_TEST_DAILY_LIMIT` (tests per account per day, default 20), `ALERT_EMAIL_DAILY_LIMIT` (alarm e-mails per address per day, default 100).
 
 ## Front-end
 
@@ -181,7 +214,8 @@ kont próbnych idą na koszt firmy); po wyczerpaniu alarm idzie kanałami bezpł
 `PUSH_VAPID_*`, `PUBLIC_API_URL` (tabela wyżej; niepełny albo błędny zestaw nie zatrzymuje startu: kanał jest niedostępny, błąd w logu zawiera same nazwy zmiennych, a panel pokazuje „Kanał X: niepełna konfiguracja serwera”); webhook Twilio dla numeru: `POST <PUBLIC_API_URL>/v1/webhooks/twilio/sms`. Push z PWA nie
 przebija na iPhonie „Nie przeszkadzać” – panel to pokazuje i kieruje do SMS / eskalacji (P6).
 Wysyła wyłącznie orchestrator (bot, Twilio, klucz VAPID); API zapisuje akcje z SMS, push i e-maila oraz test z panelu, a edycje kopii w Telegramie, notki
-„X zajmuje się” i sam test wysyła orchestrator z kolejki w najbliższym ticku (`alert_followups`, `flushFollowups`).
+„X zajmuje się” i sam test wysyła orchestrator z kolejki w najbliższym ticku (`alert_followups`, `flushFollowups`). Po „koniec alarmu” kopie alarmów epizodu
+w Telegramie tracą „Zajmuję się” i „Drzemkę” (zostaje „Otwórz wykres”) i dostają dopisek „✅ Alarm minął o HH:MM” – raz na epizod, z tej samej kolejki (AUD-065).
 
 ---
 
@@ -199,7 +233,7 @@ Ustalenia przeglądu QA (qa-p15) świadomie niepoprawiane przed scaleniem. Czę�
 - **Kolejka dostarcza „co najmniej raz”.** `delivery` zapisuje się dopiero na końcu wiersza, więc po padzie procesu albo po przekroczeniu dzierżawy (2 min) każdy kanał może pójść drugi raz (SMS = koszt).
   Wysyłka jest sekwencyjna: wolny dostawca (Twilio, usługa push) wydłuża tik dla wszystkich kont (budżet 30 s liczy się tylko między wierszami). Restart orchestratora: `docs/DEPLOY.md`.
 - **Przyciski push na iPhonie i stare powiadomienia (Q16).** „Zajmuję się” / „Drzemka” w powiadomieniu push na iOS mogą nie działać (Web Push na iOS prawdopodobnie bez przycisków akcji, niezweryfikowane
-  na prawdziwym iPhonie; zostaje link w e-mailu i SMS). Stare powiadomienie push z przyciskami zostaje na ekranie po „koniec alarmu”. Podpowiedź `almost` w Pierwszych krokach nadal mówi
+  na prawdziwym iPhonie; zostaje link w e-mailu i SMS). Stare powiadomienie push z przyciskami zostaje na ekranie po „koniec alarmu” (kopie w Telegramie tracą wtedy przyciski – AUD-065; stary przycisk push odpowiada „Ten alarm już minął”). Podpowiedź `almost` w Pierwszych krokach nadal mówi
   „dodaj odbiorcę (Telegram, SMS, push)”, a push dostaje tylko właściciel. Telegram: `delivery.messages` i `delivery.chats` są kluczowane samym `message_id` (unikalnym tylko w obrębie czatu; zachowanie
   sprzed P15, atrapa w testach ma globalne id), do sprawdzenia na prawdziwym Telegramie.
 - **Przycisk Telegrama czeka na wysyłkę notek (Q13).** `answerCallbackQuery` idzie po `tellFamily`, które wysyła SMS i push (do 10 s każdy), a `pollTelegram` jest sekwencyjny, więc awaria Twilio spowalnia
@@ -208,7 +242,7 @@ Ustalenia przeglądu QA (qa-p15) świadomie niepoprawiane przed scaleniem. Czę�
 ### SMS: treść i koszt (Q12)
 - Wszystkie szablony SMS idą w UCS-2 (półpauza „–” i polskie znaki), więc 112–131 znaków to 2 segmenty = dwukrotny koszt; tekst z samego ASCII mieści się w jednym segmencie.
 - Notki „X zajmuje się” wysyłane SMS-em nie mają `statusCallbackUrl`: ich koszt i status nigdy nie dopiszą się do `alert_deliveries`.
-- „Odpowiedz 1 = zajmuję się, 2 = drzemka” jest w treści także przy nadawcy alfanumerycznym, który nie odbiera odpowiedzi; odpowiedzi działają z numerem w `TWILIO_FROM` / `TWILIO_SENDERS`.
+- ~~„Odpowiedz 1 = zajmuję się, 2 = drzemka” jest w treści także przy nadawcy alfanumerycznym~~ – od PR-12 SMS z nadawcy alfanumerycznego jej nie ma (odpowiedzi działają tylko z numerem w `TWILIO_FROM` / `TWILIO_SENDERS`), a podpowiedź w panelu przy polu numeru obiecuje odpowiedź tylko przy `channels.sms.replies: true`.
 
 ### Push: urządzenia i klucze
 - **Limit 10 urządzeń (F3):** przy zapisie 11. wypada najdawniej ZAPISANE urządzenie. Front woła `PUT /v1/me/push-subscriptions` tylko przy ręcznym włączeniu, więc `last_seen_at` to czas zapisu,
@@ -228,11 +262,16 @@ Ustalenia przeglądu QA (qa-p15) świadomie niepoprawiane przed scaleniem. Czę�
   i na stronie Powiadomień (`misconfigured`); docelowo powinien być też wiersz w widoku admina (zdrowie systemu), żeby literówka w `.env` nie czekała na zauważenie w logu.
 
 ### Warunki przed włączeniem SMS na produkcji (Q15; nie blokują scalenia)
-Dziś numer odbiorcy nie jest weryfikowany (żaden opt-in), przyjmuje się dowolny numer E.164 (także premium i zagraniczny), a jedynym ogranicznikiem jest limit miesięczny per konto bez limitu globalnego:
-to wektor kosztu (SMS pumping) i spamu (np. nękanie przyciskiem „Test”). Przed włączeniem Twilio na produkcji:
-1. weryfikacja numeru (kod weryfikacyjny albo SMS powitalny z opt-out), zanim numer dostanie alarmy;
-2. `SMS_MONTHLY_LIMITS` świadomie: trial 10–20 (np. `trial=15,standard=30,plus=100`), bo SMS-y kont próbnych idą na koszt firmy (DECYZJA właściciela: limit zostaje po stronie właściciela, kod bez zmian);
-3. Twilio Geo Permissions ograniczone do krajów obsługiwanych (PL / EU / US) i budżet dzienny (Usage Triggers);
+Przyjmuje się dowolny numer E.164 (także premium i zagraniczny), a limit miesięczny jest per konto, bez limitu globalnego: to wektor kosztu (SMS pumping).
+Od AUD-006 (PR-13, migracja 056) numer dostaje alarmy dopiero po potwierdzeniu kodem, a test z panelu ma limit dobowy. Przed włączeniem Twilio na produkcji:
+1. ✅ weryfikacja numeru (PR-13): po dodaniu numer dostaje SMS z 6-cyfrowym kodem (24 h, bez danych osoby), właściciel wpisuje kod w panelu
+   (`POST …/channels/{id}/verify`; 5 błędnych = blokada kodu, nowy kod najwyżej raz na minutę, 5 na dobę na numer, 30 na dobę na konto); do potwierdzenia
+   numer nie dostaje alarmów ani testu, a jego „1” / „2” nic nie zapisuje (odpowiedź z wyjaśnieniem); „STOP” / „0” działa zawsze. Numery dodane przed
+   migracją dostają jedną prośbę, gdy Twilio zacznie działać, i 14 dni na potwierdzenie (potem kanał wyłączony z audytem). Zostaje: SMS z kodem nie liczy się
+   do `SMS_MONTHLY_LIMITS` (koszt ogranicza limit próśb), a Geo Permissions (pkt 3) chronią przed numerami premium;
+2. `SMS_MONTHLY_LIMITS` świadomie: trial 10–20 (np. `trial=15,standard=30,plus=100`), bo SMS-y kont próbnych idą na koszt firmy (DECYZJA właściciela: limit zostaje po stronie właściciela, kod bez zmian). PR-12: limity planów bez zmian, ale „brak danych” zużywa ich mniej (pierwsza doba: SMS co 3 h zamiast co godzinę, czyli do 8 na odbiorcę; potem raz na dobę), a bardzo niski cukier idzie poza limitem – limit nie ogranicza już kosztu SMS konta, więc budżet dzienny w Twilio (p. 3) jest jedynym górnym ogranicznikiem;
+3. Twilio Geo Permissions ograniczone do krajów obsługiwanych (na start tylko Polska, nadawca alfanumeryczny „GlucareHub” – decyzja właściciela 8.10.2026) i budżet dzienny (Usage Triggers);
 4. umowa powierzenia przetwarzania (DPA) z Twilio, jak z Resend;
-5. pamiętać, że test z panelu liczy się do limitu i może go wyczerpać;
-6. odbiorca tylko-SMS po wyczerpaniu limitu dostaje `skipped` / `sms_limit` bez powiadomienia właściciela (widać to tylko w panelu): rozważyć wyjątek limitu dla `no_data` i `urgent_low`.
+5. test z panelu liczy się do limitu SMS, ale od PR-13 ma limit `ALERT_TEST_DAILY_LIMIT` (domyślnie 20 na dobę na konto, 429 `test_daily_limit`; nadal raz na minutę
+   na osobę) i idzie tylko na potwierdzone numery – przy limicie planu 30 SMS / miesiąc kilka testów nadal może go wyczerpać, więc limit planu ustawiać świadomie (pkt 2);
+6. ~~odbiorca tylko-SMS po wyczerpaniu limitu dostaje `skipped` / `sms_limit` bez powiadomienia właściciela~~ – zrobione w PR-12: bardzo niski cukier idzie SMS-em zawsze (poza limitem), a właściciel dostaje raz na miesiąc limitu powiadomienie bezpłatnym kanałem (Telegram / push, inaczej e-mail). „Brak danych” zostaje w limicie (decyzja do potwierdzenia, czy pierwsza doba też ma iść poza limitem); pozostałe reguły po wyczerpaniu dalej `skipped` / `sms_limit`.

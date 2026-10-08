@@ -37,7 +37,7 @@ import { EmailCheck } from '../EmailCheck';
  * (POST /v1/signup, once), then POST /v1/checkout (Idempotency-Key) and performs ONE redirect to `payment.checkoutUrl`
  * (Stripe Checkout). A free plan is provisioned straight away (no redirect).
  * A new account has an unconfirmed address (AUD-001): after the sign-up the step shows "Check your inbox" (EmailCheck) and the same button
- * continues to payment once the link from the e-mail was clicked (409 `email_not_verified` until then).
+ * continues to payment once the link from the e-mail was clicked (409 `email_not_verified` until then); the code from that e-mail typed in the panel continues at once.
  */
 export function StepPayment() {
   const { t, i18n } = useTranslation();
@@ -335,7 +335,7 @@ export function StepPayment() {
         </>
       )}
 
-      {emailCheck ? <EmailCheck email={draft.email.trim()} notYet={emailCheck === 'not_yet'} onDemoConfirmed={() => void submit()} /> : null}
+      {emailCheck ? <EmailCheck email={draft.email.trim()} notYet={emailCheck === 'not_yet'} onConfirmed={() => void submit()} /> : null}
 
       <p className="sr-only" role="status" aria-live="polite" data-testid="pay-status">
         {busy ? t('pay_creating') : ''}

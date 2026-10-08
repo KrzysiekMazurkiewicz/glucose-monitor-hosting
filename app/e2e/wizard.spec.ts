@@ -28,6 +28,28 @@ test.describe('wizard', () => {
     await expect(page.getByTestId('start')).toBeVisible();
   });
 
+  test('the code from the confirmation e-mail typed in the step (mail read on another device): the address is confirmed and the order goes on at once', async ({ page }) => {
+    await fillWizardToPayment(page, { plan: 'trial' });
+    await page.locator('#c-renew').click();
+    await page.getByTestId('pay-submit').click();
+    const panel = page.getByTestId('email-check');
+    await expect(panel).toBeVisible();
+    // the demo build has no mailbox: the note under the panel shows the code from the e-mail
+    const code = ((await page.getByTestId('email-check-demo-code').textContent()) ?? '').match(/\d{6}/)?.[0] ?? '';
+    expect(code).toMatch(/^\d{6}$/);
+    const field = panel.locator('#email-check-code-input');
+    await field.fill(code === '111111' ? '222222' : '111111');
+    await field.press('Enter');
+    await expect(panel.getByTestId('problem-alert')).toHaveAttribute('data-problem-code', 'verification_code_invalid');
+    await expect(page).toHaveURL(/\/order\/4$/);
+    await field.fill(code);
+    await panel.getByTestId('email-check-code-submit').click();
+    await expect(page).toHaveURL(/\/provision\/ins_/);
+    await expect(page.getByTestId('prov-ready')).toBeVisible();
+    const db = await mockDb(page);
+    expect(db.counters['signups']).toBe(1);
+  });
+
   test('paid path (card): step 4 = summary → ONE redirect to Stripe Checkout → back → "Confirming your payment" → provisioning → ready', async ({ page }) => {
     const sub = await fillWizardToPayment(page, { plan: 'standard' });
     await expect(page.getByTestId('step-heading')).toHaveText('Payment');

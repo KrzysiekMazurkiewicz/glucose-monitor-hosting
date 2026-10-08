@@ -82,13 +82,13 @@ describe('TRAEFIK_MODE=file w sadze i cyklu życia instancji', () => {
     expect(h.routes.removes).toContain('route-purge');
     expect(await h.routes.listRoutes()).toEqual([]);
   });
-  it('reconcileRoutes: dopisuje brakującą trasę running i usuwa osieroconą; w trybie labels nic nie robi', async () => {
+  it('reconcileRoutes: dopisuje brakującą trasę running, plik bez wiersza w bazie zostawia; w trybie labels nic nie robi', async () => {
     h = await createHarness({ env: fileMode });
     await active('route-keep');
     h.routes.routes.delete('route-keep');        // plik zniknął
-    h.routes.routes.add('route-orphan');         // plik bez instancji
-    expect(await reconcileRoutes(h.ctx)).toEqual({ written: 1, removed: 1 });
-    expect(await h.routes.listRoutes()).toEqual(['route-keep']);
+    h.routes.routes.add('route-orphan');         // plik bez instancji: baza go nie zna, więc zostaje (AUD-092; usuwane są stopped/failed/deleted)
+    expect(await reconcileRoutes(h.ctx)).toEqual({ written: 1, removed: 0 });
+    expect(await h.routes.listRoutes()).toEqual(['route-keep', 'route-orphan']);
     expect(await reconcileRoutes(h.ctx)).toEqual({ written: 0, removed: 0 });
     await h.close();
     h = await createHarness();
@@ -119,6 +119,52 @@ describe('TRAEFIK_MODE=file w sadze i cyklu życia instancji', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('reconcileRoutes przy złym HOST_ID albo starszej bazie (AUD-092)', () => {
+  /** ctx z innym HOST_ID i podsłuchem warn (jak orchestrator uruchomiony z literówką albo ALLOW_HOST_ID_CHANGE) */
+  function asHost(hostId: string) {
+    const warns: unknown[] = [];
+    const ctx = { ...h!.ctx, config: { ...h!.ctx.config, hostId }, log: { ...h!.ctx.log, warn: (obj: unknown) => { warns.push(obj); } } };
+    return { ctx, warns };
+  }
+
+  it('instancja running na hoście A i jej plik; reconcileRoutes z HOST_ID=B zostawia plik (warn z samą liczbą)', async () => {
+    h = await createHarness({ env: fileMode });
+    await active('route-host-a');
+    const b = asHost('host-b');
+    expect(await reconcileRoutes(b.ctx)).toEqual({ written: 0, removed: 0 });
+    expect(await h.routes.listRoutes()).toEqual(['route-host-a']);
+    expect(h.routes.removes).toEqual([]);
+    expect(b.warns).toEqual([expect.objectContaining({ hostId: 'host-b', kept: 1, otherHost: 1, unknown: 0 })]);
+    expect(JSON.stringify(b.warns)).not.toContain('route-host-a'); // subdomena bywa imieniem osoby: w logu tylko liczby
+    expect(await reconcileRoutes(h.ctx)).toEqual({ written: 0, removed: 0 }); // właściwy HOST_ID: wszystko na miejscu
+  });
+
+  it('plik subdomeny nieznanej bazie (przywrócona starsza baza) i plik instancji jeszcze nieutworzonej zostają', async () => {
+    h = await createHarness({ env: fileMode });
+    await active('route-known');
+    h.routes.routes.add('route-newer');                // instancja założona po zrzucie bazy: kontener i plik są, wiersza nie ma
+    await placeOrder(h, { subdomain: 'route-pending' }); // w tej bazie dopiero `requested` (bez kontenera), a plik już jest
+    h.routes.routes.add('route-pending');
+    const self = asHost(h.config.hostId);
+    expect(await reconcileRoutes(self.ctx)).toEqual({ written: 0, removed: 0 });
+    expect(await h.routes.listRoutes()).toEqual(['route-known', 'route-newer', 'route-pending']);
+    expect(self.warns).toEqual([expect.objectContaining({ kept: 2, otherHost: 0, unknown: 1 })]);
+  });
+
+  it('instancja zatrzymana, nieudana albo usunięta na tym hoście: plik usunięty jak dotąd, bez warn', async () => {
+    h = await createHarness({ env: fileMode });
+    for (const s of ['route-stopped', 'route-failed', 'route-deleted', 'route-live']) await active(s);
+    await h.ctx.db.query(
+      `UPDATE instances SET status = CASE subdomain WHEN 'route-stopped' THEN 'stopped' WHEN 'route-failed' THEN 'failed' ELSE 'deleted' END
+        WHERE subdomain IN ('route-stopped', 'route-failed', 'route-deleted')`,
+    );
+    const self = asHost(h.config.hostId);
+    expect(await reconcileRoutes(self.ctx)).toEqual({ written: 0, removed: 3 });
+    expect(await h.routes.listRoutes()).toEqual(['route-live']);
+    expect(self.warns).toEqual([]);
   });
 });
 

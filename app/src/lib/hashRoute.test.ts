@@ -59,6 +59,17 @@ describe('normalizeHashRoute', () => {
     }
   });
 
+  it('the recipient confirmation and unsubscribe links (AUD-006) move their token into the fragment too, also in the path form', () => {
+    for (const page of ['confirm', 'unsubscribe']) {
+      const a = fakeWindow('', `#/alerts/${page}?token=AbC_123-x`);
+      expect(normalizeHashRoute(a.w)).toBe(true);
+      expect(a.calls).toEqual([{ state: null, url: `/alerts/${page}#token=AbC_123-x` }]);
+      const b = fakeWindow('?token=u1.chan.sig', '', `/alerts/${page}`);
+      expect(normalizeHashRoute(b.w)).toBe(true);
+      expect(b.calls).toEqual([{ state: null, url: `/alerts/${page}#token=u1.chan.sig` }]);
+    }
+  });
+
   it('leaves every other hash alone', () => {
     for (const hash of ['', '#', '#main', '#/dashboard', '#/auth/verifyx', '#/auth/verify/extra']) {
       const { w, calls } = fakeWindow('', hash);

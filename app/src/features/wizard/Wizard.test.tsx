@@ -309,6 +309,44 @@ describe('wizard – the e-mail address is confirmed before the payment (AUD-001
     expect(await api.getMe()).toMatchObject({ emailVerified: true });
   });
 
+  it('the code from the e-mail typed in the step confirms the address without losing the password; a wrong code says how many tries are left; the order goes on to Stripe', async () => {
+    const user = userEvent.setup();
+    const go = vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const api = makeApi();
+    const verify = vi.spyOn(api, 'verifyEmailCode');
+    renderApp('/order/1', api);
+    await toPaymentStep(user, 'unit-email-code', false);
+    await user.click(screen.getByRole('checkbox', { name: /authorize automatic renewal/i }));
+    await user.click(screen.getByTestId('pay-submit'));
+    const panel = await screen.findByTestId('email-check');
+    const code = api.getDb().account!.verifyCode!;
+    expect(code).toMatch(/^\d{6}$/);
+    const field = within(panel).getByLabelText('Code from the e-mail');
+    expect(field).toHaveAttribute('autocomplete', 'one-time-code');
+    expect(field).toHaveAttribute('inputmode', 'numeric');
+    await user.type(field, code === '111111' ? '222222' : '111111');
+    await user.click(within(panel).getByTestId('email-check-code-submit'));
+    expect(await within(panel).findByTestId('problem-alert')).toHaveTextContent('This code does not match. Tries left: 4.');
+    expect(go).not.toHaveBeenCalled();
+    await user.clear(field);
+    await user.type(field, `${code.slice(0, 3)} ${code.slice(3)}`);
+    await user.click(within(panel).getByTestId('email-check-code-submit'));
+    await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
+    expect(verify).toHaveBeenLastCalledWith(`${code.slice(0, 3)} ${code.slice(3)}`);
+    expect(await api.getMe()).toMatchObject({ emailVerified: true, passwordSet: true });
+    expect(api.getDb().counters.signups).toBe(1);
+  });
+
+  it('pl and de: the code field and its refusals are translated', async () => {
+    for (const [lang, code, wrong] of [['pl', 'Kod z maila', 'Ten kod nie pasuje. Pozostałe próby: 2.'], ['de', 'Code aus der E-Mail', 'Dieser Code passt nicht. Verbleibende Versuche: 2.']] as const) {
+      await setupI18n(lang);
+      expect(i18n.t('email_check_code_label')).toBe(code);
+      expect(i18n.t('problem_verification_code_invalid_n', { n: 2 })).toBe(wrong);
+      for (const k of ['email_check_code_p', 'email_check_code_submit', 'problem_verification_code_invalid', 'problem_verification_code_locked'] as const) expect(i18n.t(k), `${lang}:${k}`).not.toBe(k);
+    }
+    await setupI18n('en');
+  });
+
   it('pl and de: the step and the refusal are translated', async () => {
     for (const [lang, h, notYet] of [['pl', 'Sprawdź skrzynkę', 'Adres nie jest jeszcze potwierdzony'], ['de', 'Bitte prüfen Sie Ihr Postfach', 'Die Adresse ist noch nicht bestätigt']] as const) {
       await setupI18n(lang);

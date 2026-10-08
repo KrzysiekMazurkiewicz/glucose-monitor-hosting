@@ -306,6 +306,10 @@ const schema = z.object({
   TWILIO_SENDERS: z.string().trim().default(''),
   // Limit SMS na miesiąc per konto wg planu (klucz = id planu; po P2: solo=30, family=100). Po wyczerpaniu alarm idzie kanałami bezpłatnymi.
   SMS_MONTHLY_LIMITS: z.string().trim().default('trial=100,standard=30,plus=100'),
+  // Hamulce nadużyć kanałów alarmów (AUD-006): test z panelu najwyżej tyle razy na dobę na konto (429 test_daily_limit) i najwyżej tyle maili alarmowych
+  // na dobę na jeden adres (ponad limit e-mail jest pomijany – `skipped` / `email_daily_limit` w historii; pozostałe kanały bez zmian).
+  ALERT_TEST_DAILY_LIMIT: z.coerce.number().int().min(1).max(1000).default(20),
+  ALERT_EMAIL_DAILY_LIMIT: z.coerce.number().int().min(1).max(10000).default(100),
   // Publiczny adres API (webhooki Twilio, przyciski push wołające /v1/alerts/act). Puste = APP_URL (front i /v1 pod jedną domeną). Błędny adres (nie http:// ani https://):
   // wraca APP_URL, a SMS (podpis webhooków liczy się z tego adresu) jest niedostępny.
   PUBLIC_API_URL: z.string().trim().default(''),
@@ -415,11 +419,18 @@ const schema = z.object({
   BACKUP_REQUESTS_DIR: optionalPath('BACKUP_REQUESTS_DIR'),
   // Jeden adres alarmu o backupie hosta. Puste = alarm wyłączony (warn w logu orchestratora, proces wstaje).
   BACKUP_ALERT_EMAIL: optionalAlertEmail('BACKUP_ALERT_EMAIL'),
+  // Alarm operatora o masowej awarii pobierania z Nightscoutów (AUD-030): jeden adres; puste = BACKUP_ALERT_EMAIL, oba puste = bez maila
+  // (log error i zadanie z błędem w heartbeat zostają). Awaria = w jednym ticku co najmniej GLUCOSE_OUTAGE_MIN_FAILED instancji z błędem
+  // pobrania i co najmniej połowa odpytanych (jedna zepsuta instancja jej nie wyzwala).
+  OPS_ALERT_EMAIL: optionalAlertEmail('OPS_ALERT_EMAIL'),
+  GLUCOSE_OUTAGE_MIN_FAILED: z.coerce.number().int().min(2).max(1000).default(3),
   // Retencja danych technicznych w dniach (scheduler `retention`, services/retention.ts); 0 = nie kasuj.
   OUTBOX_RETENTION_DAYS: z.coerce.number().int().min(0).default(30),
   WEBHOOK_EVENTS_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
   ALERT_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
   AUDIT_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).default(365),
+  // Konto z niepotwierdzonym adresem i bez osób znika po tylu dniach (AUD-001: krótsze okno na „pre-account hijacking”, adres wraca do puli); 0 = nie kasuj.
+  UNVERIFIED_ACCOUNT_TTL_DAYS: z.coerce.number().int().min(0).default(7),
   // Ważność linku dla nauczycielki (Pakiet szkolny); po terminie 404 jak wyłączony, rodzic tworzy nowy.
   SCHOOL_LINK_TTL_DAYS: z.coerce.number().int().min(1).max(730).default(180),
 
@@ -548,6 +559,8 @@ export type AppConfig = {
   telegram: { token: string | null; bot: string | null };
   /** SMS przez Twilio: accountSid pusty = kanał niedostępny; senders = nadawca per region (`default` dla reszty); monthlyLimits per id planu */
   sms: { accountSid: string; authToken: string; senders: Record<string, string>; monthlyLimits: Record<string, number> };
+  /** limity kanałów alarmów (AUD-006): testy z panelu na dobę na konto, maile alarmowe na dobę na adres */
+  alertLimits: { testsPerDay: number; emailsPerAddressPerDay: number };
   /** Web Push (VAPID): klucz publiczny dla frontu, prywatny i nadawca tylko do wysyłki; komplet albo nic, brak (także po błędzie konfiguracji) = kanał push niedostępny */
   push: { publicKey: string | null; privateKey: string | null; subject: string | null };
   /** publiczny adres API (webhooki, akcje z push); domyślnie appUrl */
@@ -614,8 +627,10 @@ export type AppConfig = {
   backupRetentionDays: number;
   /** Panel backupów hosta. manifestPath i requestsDir null = funkcja wyłączona. alertEmail null = brak maila. */
   hostBackup: { manifestPath: string | null; requestsDir: string | null; alertEmail: string | null };
+  /** Masowa awaria pobierania z Nightscoutów (AUD-030): adres operatora (OPS_ALERT_EMAIL, inaczej BACKUP_ALERT_EMAIL; null = bez maila) i próg instancji z błędem. */
+  glucoseOutage: { alertEmail: string | null; minFailed: number };
   /** retencja w dniach (0 = bez kasowania): outbox sent/failed, przetworzone webhooki, historia alarmów, audyt */
-  retention: { outboxDays: number; webhookEventsDays: number; alertLogDays: number; auditLogDays: number };
+  retention: { outboxDays: number; webhookEventsDays: number; alertLogDays: number; auditLogDays: number; unverifiedAccountDays: number };
   schoolLinkTtlDays: number;
   rateLimit: {
     /** żądania bez sesji per IP: max w window */
@@ -818,6 +833,7 @@ export function loadConfig(
       ...channels.sms,
       monthlyLimits: Object.fromEntries(Object.entries(parseKeyValues(e.SMS_MONTHLY_LIMITS)).map(([k, v]) => [k, Math.max(0, Number(v) || 0)])),
     },
+    alertLimits: { testsPerDay: e.ALERT_TEST_DAILY_LIMIT, emailsPerAddressPerDay: e.ALERT_EMAIL_DAILY_LIMIT },
     push: channels.push,
     publicApiUrl: channels.publicApiUrl,
     channelIssues: channels.issues,
@@ -889,9 +905,10 @@ export function loadConfig(
       requestsDir: e.BACKUP_REQUESTS_DIR ?? null,
       alertEmail: e.BACKUP_ALERT_EMAIL ?? null,
     },
+    glucoseOutage: { alertEmail: e.OPS_ALERT_EMAIL ?? e.BACKUP_ALERT_EMAIL ?? null, minFailed: e.GLUCOSE_OUTAGE_MIN_FAILED },
     retention: {
       outboxDays: e.OUTBOX_RETENTION_DAYS, webhookEventsDays: e.WEBHOOK_EVENTS_RETENTION_DAYS,
-      alertLogDays: e.ALERT_LOG_RETENTION_DAYS, auditLogDays: e.AUDIT_LOG_RETENTION_DAYS,
+      alertLogDays: e.ALERT_LOG_RETENTION_DAYS, auditLogDays: e.AUDIT_LOG_RETENTION_DAYS, unverifiedAccountDays: e.UNVERIFIED_ACCOUNT_TTL_DAYS,
     },
     schoolLinkTtlDays: e.SCHOOL_LINK_TTL_DAYS,
     rateLimit: {

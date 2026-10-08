@@ -27,7 +27,8 @@ import { fill } from './text';
  * (POST /v1/me/alerts/recipients, PATCH/DELETE …/:id) with their channels (POST/PATCH/DELETE …/:id/channels, P15: Telegram, SMS, push,
  * e-mail), push of this device (PUT/DELETE /v1/me/push-subscriptions: the owner's devices are the one push channel). Rules of the person (safety rules free and through quiet hours), each with
  * its threshold and channels; quiet hours, a test and the history with deliveries per channel. The orchestrator evaluates and sends –
- * an extra to the CGM app alarms.
+ * an extra to the CGM app alarms. An e-mail or SMS of a recipient gets alarms only once the address is confirmed (AUD-006): the list says what each such channel waits for,
+ * sends the request again (…/channels/:id/resend) and takes the code from the confirmation SMS (…/channels/:id/verify).
  */
 
 const GROUPS: { key: keyof AlertsText['groups']; rules: AlertRuleDto['rule'][] }[] = [
@@ -303,7 +304,8 @@ function AddRecipient({ A, channels, onDone, onCancel }: { A: AlertsText; channe
       {kind !== 'none' ? (
         <label className="flex flex-col gap-1 text-[0.8rem] font-semibold">{kind === 'sms' ? A.addressSms : A.addressEmail}
           <Input value={address} onChange={(e) => setAddress(e.target.value)} type={kind === 'sms' ? 'tel' : 'email'} inputMode={kind === 'sms' ? 'tel' : 'email'} placeholder={kind === 'sms' ? A.addressSmsPh : 'name@example.com'} required data-testid="alerts-add-address" />
-          {kind === 'sms' ? <span className="text-[0.75rem] font-normal text-muted">{A.addressSmsHint}</span> : null}
+          {kind === 'sms' ? <span className="text-[0.75rem] font-normal text-muted" data-testid="alerts-add-sms-hint">{channels.sms?.replies ? A.addressSmsHint : A.addressSmsHintNoReplies}</span> : null}
+          <span className="text-[0.75rem] font-normal text-muted" data-testid="alerts-add-verify-hint">{A.verify.addHint}</span>
         </label>
       ) : null}
       <div className="grid grid-cols-2 gap-2">
@@ -356,6 +358,7 @@ function AddChannel({ A, r, channels, onDone, onCancel, onTelegram }: { A: Alert
         </label>
         <Button type="submit" size="sm" disabled={busy || !address.trim()} data-testid="alerts-channel-submit">{A.create}</Button>
       </div>
+      <span className="text-[0.75rem] text-muted">{A.verify.addHint}</span>
       {!hasTelegram && channels.telegram.available ? <button type="button" onClick={onTelegram} className="self-start text-[0.8rem] font-semibold text-primary underline-offset-2 hover:underline" data-testid="alerts-channel-telegram">{A.addTelegram}</button> : null}
       <span className="text-[0.75rem] text-muted">{A.addPushHint}</span>
       {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
@@ -364,21 +367,75 @@ function AddChannel({ A, r, channels, onDone, onCancel, onTelegram }: { A: Alert
   );
 }
 
+/** the address does not get alarms until the recipient confirms it (AUD-006): new, past its transition period or unsubscribed */
+const waitsForConfirmation = (c: AlertChannelDto) => c.verifyStatus === 'pending' || c.verifyStatus === 'lapsed' || c.verifyStatus === 'unsubscribed';
+
 function ChannelChip({ A, r, c, busy, onToggle, onRemove }: { A: AlertsText; r: AlertRecipientDto; c: AlertChannelDto; busy: boolean; onToggle: () => void; onRemove: () => void }) {
   const Icon = CHANNEL_ICON[c.kind];
   const on = c.enabled && !c.failed;
+  const waiting = waitsForConfirmation(c);
   const address = c.address ?? c.label ?? A.ch[c.kind]!;
   return (
-    <span className="inline-flex items-center gap-0.5" data-testid={`alerts-channel-${c.kind}`} data-on={on}>
-      <button type="button" aria-pressed={on} disabled={busy} onClick={onToggle} title={c.failed ? A.chFailed : address}
-        aria-label={fill(A.chToggle, { ch: A.ch[c.kind]!, address, state: c.failed ? A.chFailed : on ? A.chOn : A.chOff })}
-        className={cn('inline-flex h-7 items-center gap-1 rounded-l-full border px-2.5 text-[0.72rem] font-semibold disabled:opacity-50', on ? 'border-primary bg-primary-soft text-primary' : c.failed ? 'border-warn bg-warn-bg text-foreground' : 'border-border bg-surface text-muted')}>
+    <span className="inline-flex items-center gap-0.5" data-testid={`alerts-channel-${c.kind}`} data-on={on} data-verify={c.verifyStatus}>
+      <button type="button" aria-pressed={on} disabled={busy} onClick={onToggle} title={c.failed ? A.chFailed : waiting ? A.verify.chip : address}
+        aria-label={fill(A.chToggle, { ch: A.ch[c.kind]!, address, state: c.failed ? A.chFailed : waiting ? `${on ? A.chOn : A.chOff}, ${A.verify.chip}` : on ? A.chOn : A.chOff })}
+        className={cn('inline-flex h-7 items-center gap-1 rounded-l-full border px-2.5 text-[0.72rem] font-semibold disabled:opacity-50', waiting ? 'border-dashed border-warn bg-surface text-muted' : on ? 'border-primary bg-primary-soft text-primary' : c.failed ? 'border-warn bg-warn-bg text-foreground' : 'border-border bg-surface text-muted')}>
         <Icon aria-hidden="true" className="h-3 w-3" />{c.address ?? A.ch[c.kind]}
       </button>
       {c.kind !== 'push' || r.isOwner ? (
         <button type="button" disabled={busy} onClick={onRemove} aria-label={`${fill(A.chRemove, { ch: A.ch[c.kind]! })}: ${r.name}`} className="grid h-7 w-7 place-items-center rounded-r-full border border-l-0 border-border text-muted hover:bg-surface2 disabled:opacity-50"><Trash2 aria-hidden="true" className="h-3 w-3" /></button>
       ) : null}
     </span>
+  );
+}
+
+/**
+ * an e-mail / SMS of a recipient that is not confirmed (AUD-006): what happens with the alarms now, "Send again" (a new link or code) and – for SMS – the code from the
+ * confirmation text message (the recipient reads it out to the account owner)
+ */
+function ChannelVerify({ A, r, c, lang, onChanged }: { A: AlertsText; r: AlertRecipientDto; c: AlertChannelDto; lang: string; onChanged: () => void }) {
+  const api = useApi();
+  const { toast } = useLive();
+  const { busy, problem, run } = useRun();
+  const [code, setCode] = useState('');
+  const V = A.verify;
+  const digits = code.replace(/\s/g, '');
+  const date = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'long' });
+  const sent = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const text = c.verifyStatus === 'grace' ? (c.verifyDeadline ? fill(V.grace, { date: date.format(new Date(c.verifyDeadline)) }) : V.graceSoon)
+    : c.verifyStatus === 'lapsed' ? V.lapsed : c.verifyStatus === 'unsubscribed' ? V.unsubscribed : c.kind === 'sms' ? V.pendingSms : V.pendingEmail;
+  async function resend() {
+    if (await run(() => api.resendAlertChannelVerification(r.id, c.id))) {
+      toast(V.resent);
+      onChanged();
+    }
+  }
+  async function verify(e: React.FormEvent) {
+    e.preventDefault();
+    if (await run(() => api.verifyAlertChannel(r.id, c.id, digits))) {
+      setCode('');
+      toast(V.confirmed);
+      onChanged();
+    }
+  }
+  return (
+    <div className={cn('flex flex-col gap-2 rounded-xl border px-3 py-2 text-[0.8rem]', c.verifyStatus === 'grace' ? 'border-border bg-surface2' : 'border-warn bg-warn-bg')} data-testid="alerts-verify" data-channel-id={c.id} data-status={c.verifyStatus}>
+      <p className="m-0">
+        <b>{A.ch[c.kind]} {c.address}</b> · {text}
+        {c.verifySentAt && c.verifyStatus !== 'unsubscribed' ? <span className="text-muted"> {fill(V.sentAt, { time: sent.format(new Date(c.verifySentAt)) })}</span> : null}
+      </p>
+      {c.kind === 'sms' && c.verifyStatus !== 'unsubscribed' ? (
+        <form onSubmit={(e) => void verify(e)} className="flex flex-wrap items-end gap-2">
+          <label className="flex flex-col gap-1 font-semibold">{V.codeLabel}
+            <Input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={7} placeholder="123456" className="h-9 w-32" data-testid="alerts-verify-code" />
+          </label>
+          <Button type="submit" size="sm" disabled={busy || !/^\d{6}$/.test(digits)} data-testid="alerts-verify-submit">{V.codeSubmit}</Button>
+        </form>
+      ) : null}
+      <Button type="button" size="sm" variant="secondary" className="self-start" disabled={busy} onClick={() => void resend()} data-testid="alerts-verify-resend">{V.resend}</Button>
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
+      {problem?.code === 'invalid_code' && typeof problem.attemptsLeft === 'number' ? <span className="font-semibold" data-testid="alerts-verify-attempts">{fill(V.attemptsLeft, { n: problem.attemptsLeft })}</span> : null}
+    </div>
   );
 }
 
@@ -517,6 +574,9 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
                   <button type="button" disabled={busy} onClick={() => { setAddingChannelFor(r.id); setAdding(false); }} aria-label={fill(A.addChannelFor, { name: r.name })} className="inline-flex h-7 items-center gap-1 rounded-full border border-dashed border-border px-2.5 text-[0.72rem] font-semibold text-muted hover:bg-surface2" data-testid="alerts-add-channel-open"><Plus aria-hidden="true" className="h-3 w-3" />{A.addChannel}</button>
                 )}
               </div>
+              {r.channels.filter((c) => (c.kind === 'sms' || c.kind === 'email') && c.verifyStatus !== 'verified').map((c) => (
+                <div key={`verify-${c.id}`} className="pl-10"><ChannelVerify A={A} r={r} c={c} lang={lang} onChanged={onChanged} /></div>
+              ))}
               {addingChannelFor === r.id ? <div className="pl-10"><AddChannel A={A} r={r} channels={d.channels} onDone={() => { setAddingChannelFor(null); toast(A.channelAdded); onChanged(); }} onCancel={() => setAddingChannelFor(null)} onTelegram={() => void newLink(r)} /></div> : null}
             </li>
           ))}

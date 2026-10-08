@@ -16,7 +16,8 @@ import {
 import { checkDataSource, dataSourceBody, listDataSources, setDataSource, uploaderConfig } from '../../services/data-sources.js';
 import { addDelivery, deliveryBody, listGear, reminderBody, setSupplyItem, setSupplyReminder, supplyItemBody } from '../../services/supplies.js';
 import { addChannel, addRecipient, alertsBody, createTelegramLink, deleteChannel, deleteRecipient, getAlerts, recipientPatch, sendTest, updateAlerts, updateChannel, updateRecipient } from '../../services/alerts.js';
-import { channelBody, channelPatch, recipientBody } from '../../services/alert-channels.js';
+import { channelBody, channelPatch, recipientBody, verifyCodeBody } from '../../services/alert-channels.js';
+import { resendChannelVerification, verifyChannelCode } from '../../services/alert-verify.js';
 import { createSchoolLink, listSchool, revokeSchoolLink, saveSchool, schoolBody } from '../../services/school.js';
 import { createIceLink, iceBody, iceLinkBody, listIce, revokeIceLink, saveIce } from '../../services/ice.js';
 
@@ -28,8 +29,11 @@ import { setOwnCountry } from '../../services/account-country.js';
 import { getOwnLocale, setOwnLocale } from '../../services/account-locale.js';
 import { withIdempotency } from '../../services/idempotency.js';
 import { ProblemError } from '../../services/errors.js';
-import { checkoutBody, countryBody, deleteMeBody, localeBody, removeInstanceQuery, renewBody, subscriptionQuery, upgradeBody } from '../schemas.js';
+import { checkoutBody, countryBody, deleteMeBody, localeBody, passwordChangeBody, removeInstanceQuery, renewBody, subscriptionQuery, upgradeBody } from '../schemas.js';
 import { principalOf } from '../app.js';
+import { accountThrottle } from '../account-throttle.js';
+import { changePassword } from '../../services/auth.js';
+import { startSession } from '../session.js';
 import { enableNoDataAlarm, onboardingBody, onboardingView, updateOnboarding } from '../../services/onboarding.js';
 import { deletePushSubscription, pushSubscriptionBody, pushUnsubscribeBody, savePushSubscription } from '../../services/push.js';
 
@@ -79,6 +83,15 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   // język i formaty konta (podgląd i zapis); zmiana JĘZYKA przy odbiorcach, którzy za nim idą, pyta najpierw (409 recipients_follow_account)
   app.get('/v1/me/locale', async (req) => getOwnLocale(ctx, principalOf(req).accountId));
   app.put('/v1/me/locale', async (req) => setOwnLocale(ctx, principalOf(req).accountId, localeBody.parse(req.body ?? {})));
+
+  // hasło konta (AUD-001): obecne albo świeże logowanie linkiem z maila; złe obecne hasło liczy się do limitu per konto jak nieudane logowanie
+  const rl = ctx.config.rateLimit;
+  const passwordPerAccount = accountThrottle(app, {
+    scope: 'password', max: rl.loginAccountMax, timeWindow: rl.accountWindow, count: 'failures', failureStatus: 403, key: (req) => req.principal?.accountId ?? null,
+  });
+  app.put('/v1/me/password', { config: { rateLimit: { max: rl.authMax, timeWindow: rl.strictWindow } }, ...passwordPerAccount }, async (req, reply) => (
+    { session: startSession(ctx, reply, await changePassword(ctx, principalOf(req), passwordChangeBody.parse(req.body ?? {}))) }
+  ));
 
   app.post('/v1/me/renew', async (req, reply) => {
     const accountId = principalOf(req).accountId;
@@ -311,6 +324,13 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     await deleteChannel(ctx, principalOf(req).accountId, uuidParam(req.params.id), channelIdParam(req.params.channelId));
     return reply.status(204).send();
   });
+  // potwierdzenie adresu odbiorcy (AUD-006): kod z SMS-a i ponowne wysłanie linku / kodu; ostry limit per sesja (jak checkout) obok limitów w serwisie
+  // (5 błędnych kodów = blokada kodu; prośba najwyżej raz na minutę na kanał, 5 na dobę na adres, 30 na dobę na konto)
+  const strict = { config: { rateLimit: { max: ctx.config.rateLimit.authMax, timeWindow: ctx.config.rateLimit.strictWindow } } };
+  app.post<{ Params: { id: string; channelId: string } }>('/v1/me/alerts/recipients/:id/channels/:channelId/verify', strict, async (req) =>
+    verifyChannelCode(ctx, principalOf(req).accountId, uuidParam(req.params.id), channelIdParam(req.params.channelId), verifyCodeBody.parse(req.body ?? {}).code));
+  app.post<{ Params: { id: string; channelId: string } }>('/v1/me/alerts/recipients/:id/channels/:channelId/resend', strict, async (req, reply) =>
+    reply.status(202).send(await resendChannelVerification(ctx, principalOf(req).accountId, uuidParam(req.params.id), channelIdParam(req.params.channelId))));
   // Tryby (Opieka › Tryby): progi alarmów low i high osoby na czas sportu, choroby, nocy. Funkcja screen_modes sprawdzana w serwisie.
   app.get('/v1/me/modes', async (req) => getModes(ctx, principalOf(req).accountId, subOf(req.query)));
   app.post('/v1/me/modes', async (req, reply) => reply.status(201).send(await createMode(ctx, principalOf(req).accountId, subOf(req.query), modeBody.parse(req.body ?? {}))));

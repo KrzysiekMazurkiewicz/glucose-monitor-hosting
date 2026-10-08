@@ -196,6 +196,7 @@ W artefakcie obok paczki leży `<paczka>.sha256` do kontroli po skopiowaniu. Job
 | `LOG_LEVEL` | `info` | logi JSON (`docker compose logs api`): access-log (metoda, ścieżka bez query, status, czas, `requestId`) i błędy 500; sekrety redagowane |
 | `BACKUP_MANIFEST_PATH`, `BACKUP_REQUESTS_DIR` | puste | panel backupów hosta; puste = wyłączony (`503 backup_not_configured`). Patrz niżej |
 | `BACKUP_ALERT_EMAIL` | puste | jeden adres alarmu o backupie hosta; puste = alarm wyłączony (warn w logu, start bez błędu). Nie trzymaj tu prawdziwego adresu |
+| `OPS_ALERT_EMAIL`, `GLUCOSE_OUTAGE_MIN_FAILED` | puste, `3` | alarm operatora o masowej awarii pobierania z Nightscoutów (AUD-030, `docs/ORCHESTRATOR.md` › Skróty glukozy): jeden adres; puste = `BACKUP_ALERT_EMAIL`, oba puste = bez maila (log `error` i heartbeat zostają). Próg instancji z błędem w jednym ticku, najmniej 2. Nie trzymaj tu prawdziwego adresu |
 | `COOKIE_SECURE` | `false` | staging po HTTP; **nigdy `false` na publicznym HTTPS** |
 | `SESSION_BEARER_ENABLED` | `false` | front używa wyłącznie cookie; `true` dodaje Bearer (np. do skryptów curl) |
 | `RETENTION_DAYS`, `DELETION_WARNING_DAYS` | `60`, `14` | konfigurowalne; na stagingu **bez efektu** (brak schedulera), widoczne tylko w `GET /v1/me` |

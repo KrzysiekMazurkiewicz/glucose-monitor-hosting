@@ -63,9 +63,14 @@ export async function unpublishRoute(ctx: Ctx, subdomain: string): Promise<void>
   await ctx.routes.removeRoute(subdomain);
 }
 
+/** Statusy instancji, przy których kod sam zdejmuje trasę: zawieszenie (`stopped`), rollback sagi (`failed`), purge (`deleted`). */
+const ROUTE_REMOVED_STATUSES = ['stopped', 'failed', 'deleted'];
+
 /**
  * Uzgadnianie plików routingu z bazą (po utracie katalogu, restarcie, ręcznym skasowaniu): każda instancja `running` tego węzła ma plik,
- * a plik zarządzany przez orchestrator bez instancji running/provisioning jest usuwany. Pliki bez znacznika orchestratora (cudze) nigdy nie są ruszane.
+ * a plik zarządzany przez orchestrator jest usuwany tylko wtedy, gdy baza zna jego subdomenę na TYM hoście ze statusem stopped/failed/deleted.
+ * Plik subdomeny innego hosta (zły HOST_ID) albo nieznanej bazie (przywrócona starsza baza) zostaje z ostrzeżeniem (AUD-092): skasowanie
+ * zdjęłoby adresy wszystkich Nightscoutów. Pliki bez znacznika orchestratora (cudze) nigdy nie są ruszane.
  */
 export async function reconcileRoutes(ctx: Ctx): Promise<{ written: number; removed: number }> {
   if (ctx.config.traefik.mode !== 'file' || !ctx.routes) return { written: 0, removed: 0 };
@@ -98,7 +103,24 @@ export async function reconcileRoutes(ctx: Ctx): Promise<{ written: number; remo
     await ctx.routes.writeRoute(row.subdomain, writeOpts);
     written++;
   }
-  for (const sub of present) if (!keep.has(sub)) { await ctx.routes.removeRoute(sub); removed++; }
+  const extra = [...present].filter((sub) => !keep.has(sub));
+  if (!extra.length) return { written, removed };
+  // stan z bazy jeszcze raz, dopiero teraz: instancja mogła w międzyczasie wejść w provisioning (saga zapisuje plik przed `running`)
+  const found: { subdomain: string; host_id: string; status: string }[] = (await ctx.db.query(
+    `SELECT subdomain, host_id, status FROM instances WHERE subdomain = ANY($1::text[])`,
+    [extra],
+  )).rows;
+  const known = new Map(found.map((r) => [r.subdomain, r]));
+  let otherHost = 0, unknown = 0;
+  for (const sub of extra) {
+    const row = known.get(sub);
+    if (row?.host_id === ctx.config.hostId && ROUTE_REMOVED_STATUSES.includes(row.status)) { await ctx.routes.removeRoute(sub); removed++; continue; }
+    if (!row) unknown++;
+    else if (row.host_id !== ctx.config.hostId) otherHost++;
+  }
+  const kept = extra.length - removed;
+  // bez subdomen w logu (bywają imieniem osoby): tylko liczby; plik usuń ręcznie, gdy instancji naprawdę nie ma (docs/ORCHESTRATOR.md)
+  if (kept) ctx.log.warn({ check: 'routes', hostId: ctx.config.hostId, kept, otherHost, unknown }, 'reconcileRoutes: kept managed route files the database does not tie to a stopped/failed/deleted instance of this host (wrong HOST_ID or an older database?)');
   return { written, removed };
 }
 export { containerNameFor };

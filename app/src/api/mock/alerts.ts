@@ -18,14 +18,25 @@ export const RULE_DEFS: Record<AlertRule, Def> = {
 export type MockRecipient = Pick<AlertRecipientDto, 'id' | 'name' | 'enabled' | 'createdAt'> & Partial<Pick<AlertRecipientDto, 'locale' | 'units' | 'isOwner' | 'channels'>>;
 
 export const telegramChannel = (r: Pick<MockRecipient, 'id' | 'enabled' | 'createdAt'>): AlertChannelDto =>
-  ({ id: `${r.id}-tg`, kind: 'telegram', address: null, label: null, priority: 10, enabled: r.enabled, verified: true, failed: false, createdAt: r.createdAt });
+  ({ id: `${r.id}-tg`, kind: 'telegram', address: null, label: null, priority: 10, enabled: r.enabled, verified: true, failed: false, createdAt: r.createdAt, verifyStatus: 'verified', verifySentAt: null, verifyDeadline: null });
 
+/**
+ * a channel as the demo stored it: demo data saved before the confirmations (AUD-006) has no `verifyStatus` – an unconfirmed e-mail / SMS of then gets the
+ * transition period like the server's migration 056, the rest is confirmed
+ */
+function normChannel(c: AlertChannelDto): AlertChannelDto {
+  if (c.verifyStatus) return c;
+  const confirmed = c.verified || (c.kind !== 'sms' && c.kind !== 'email');
+  return { ...c, verified: confirmed || c.verified, verifyStatus: confirmed ? 'verified' : 'grace', verifySentAt: null, verifyDeadline: null };
+}
 /** full DTO: a seed without channels is a person who joined on Telegram */
 export function normRecipient(r: MockRecipient): AlertRecipientDto {
-  return { locale: null, units: null, isOwner: false, ...r, channels: r.channels ?? [telegramChannel(r)] } as AlertRecipientDto;
+  return { locale: null, units: null, isOwner: false, ...r, channels: (r.channels ?? [telegramChannel(r)]).map(normChannel) } as AlertRecipientDto;
 }
+/** the channel may get alarms: a confirmed address, or a channel from before the confirmations in its transition period (AUD-006) */
+export const deliverable = (c: AlertChannelDto) => c.enabled && !c.failed && (c.verifyStatus === 'verified' || c.verifyStatus === 'grace');
 /** enabled recipients with at least one working channel */
-export const reachable = (rs: MockRecipient[]) => rs.map(normRecipient).filter((r) => r.enabled && r.channels.some((c) => c.enabled && !c.failed));
+export const reachable = (rs: MockRecipient[]) => rs.map(normRecipient).filter((r) => r.enabled && r.channels.some(deliverable));
 export const ALERT_RULES = Object.keys(RULE_DEFS) as AlertRule[];
 
 export interface MockAlerts {
@@ -48,6 +59,13 @@ export interface MockAlerts {
   smsMisconfigured?: boolean;
   /** SMS sent this month (the plan limit in the demo is 100) */
   smsUsed?: number;
+  /**
+   * confirmation codes of SMS channels (AUD-006), per channel id: wrong attempts and when the code went out. The demo code is always `123456` (the mock sends no SMS);
+   * an e-mail channel is confirmed with the link token `demo-confirm.<channelId>` and unsubscribed with `demo-unsub.<channelId>`
+   */
+  codes?: Record<string, { attempts: number; sentAt: number }>;
+  /** the SMS sender takes replies "1" / "2" (a phone number); missing / false = a named sender "GlucareHub", like production (PR-12) */
+  smsReplies?: boolean;
 }
 
 export const emptyAlerts = (): MockAlerts => ({ rules: {}, quiet: {}, recipients: [], history: [] });

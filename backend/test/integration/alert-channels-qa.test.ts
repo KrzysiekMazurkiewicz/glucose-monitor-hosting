@@ -137,6 +137,7 @@ describe('Q5: link „do istniejącej osoby” otwarty z czatu, który ma już i
     const a = await trial(h);
     await joinTelegram(h, a.token, '111', 'Kamil'); // osoba X, czat 111
     const y = await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } });
+    await h.confirmChannels();
     expect(y.status).toBe(201);
     const link = await h.api('POST', '/v1/me/alerts/telegram/link', { token: a.token, body: { recipientId: y.json.id } });
     const code = new URL(link.json.url).searchParams.get('start')!;
@@ -276,6 +277,7 @@ describe('Q4: jednostka odbiorcy przy instancji z instanceSettings.units', () =>
     expect((await h.api('PUT', `/v1/me/alerts${q}`, { token: u.token, body: { quiet: { enabled: false, start: '22:00', end: '07:00' } } })).status).toBe(200);
     await joinTelegram(h, u.token, '111', 'Mama');
     const tata = (await h.api('POST', '/v1/me/alerts/recipients', { token: u.token, body: { name: 'Tata', locale: 'en', units: 'mmol', channel: { kind: 'email', address: 'tata@example.test' } } })).json.id as string;
+    await h.confirmChannels();
     await joinTelegram(h, u.token, '222', 'Tata', tata);
     expect((await rules(h, u.token, q, onlyUrgentLow())).status).toBe(200);
     await setReadings(h, r.json.instanceId, [90, 75, 62, 52]);
@@ -296,6 +298,7 @@ describe('Q6: odpowiedź SMS „1” nie ginie po chwilowym błędzie obsługi',
   async function smsAlarm(hh: Harness) {
     const a = await trial(hh);
     expect((await hh.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } })).status).toBe(201);
+    await hh.confirmChannels();
     expect((await rules(hh, a.token, a.q, onlyUrgentLow({ sms: true, push: false }))).status).toBe(200);
     await setReadings(hh, a.instanceId, [90, 75, 62, 52]);
     await evaluateAlerts(hh.ctx);
@@ -393,6 +396,7 @@ describe('Q8: Dyżury a reguły bez kanału odbiorców i dyżurny bez kanału dl
     const a = await trial(h);
     await joinTelegram(h, a.token, '222', 'Ola');
     const kamil = (await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Kamil', channel: { kind: 'sms', address: '+48500100200' } } })).json.id as string;
+    await h.confirmChannels();
     await onDuty(h, a.token, kamil);
     expect((await rules(h, a.token, a.q, onlyLow())).status).toBe(200); // Kamil ma tylko SMS, a „niski” jest tylko na Telegram
     await setReadings(h, a.instanceId, [100, 80, 66, 64]);
@@ -407,6 +411,7 @@ describe('Q8: Dyżury a reguły bez kanału odbiorców i dyżurny bez kanału dl
     const a = await trial(h);
     await joinTelegram(h, a.token, '222', 'Ola');
     const kamil = (await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Kamil', channel: { kind: 'email', address: 'kamil@example.test' } } })).json.id as string;
+    await h.confirmChannels();
     await onDuty(h, a.token, kamil);
     expect((await rules(h, a.token, a.q, onlyLow({ email: true }))).status).toBe(200);
     await setReadings(h, a.instanceId, [100, 80, 66, 64]);
@@ -425,6 +430,7 @@ describe('Q8: Dyżury a reguły bez kanału odbiorców i dyżurny bez kanału dl
     await joinTelegram(h, a.token, '222', 'Ola');
     const [kamil] = await recipientsOf(h, a.token);
     expect((await h.api('POST', `/v1/me/alerts/recipients/${kamil.id}/channels`, { token: a.token, body: { kind: 'email', address: 'kamil@example.test' } })).status).toBe(201);
+    await h.confirmChannels();
     await onDuty(h, a.token, kamil.id);
     expect((await rules(h, a.token, a.q, onlyLow({ email: true }))).status).toBe(200);
     await setReadings(h, a.instanceId, [100, 80, 66, 64]);
@@ -439,6 +445,7 @@ describe('Q8: Dyżury a reguły bez kanału odbiorców i dyżurny bez kanału dl
     const a = await trial(h);
     await joinTelegram(h, a.token, '222', 'Ola');
     const kamil = (await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Kamil', channel: { kind: 'sms', address: '+48500100200' } } })).json.id as string;
+    await h.confirmChannels();
     await onDuty(h, a.token, kamil);
     expect((await rules(h, a.token, a.q, onlyLow({ sms: true }))).status).toBe(200);
     h.sms.invalid.add('+48500100200');
@@ -464,6 +471,7 @@ describe('Q9: ten sam adres e-mail u właściciela i u odbiorcy', () => {
     h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ja', channel: { kind: 'email', address: a.email.toUpperCase() } } })).status).toBe(201);
+    await h.confirmChannels();
     expect((await rules(h, a.token, a.q, onlyLow({ telegram: false, email: true }))).status).toBe(200);
     await setReadings(h, a.instanceId, [100, 80, 66, 64]);
     await evaluateAlerts(h.ctx);
@@ -479,6 +487,7 @@ describe('Q9: ten sam adres e-mail u właściciela i u odbiorcy', () => {
     h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ja', channel: { kind: 'email', address: a.email } } })).status).toBe(201);
+    await h.confirmChannels();
     expect((await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token })).status).toBe(202);
     await flushOutbox(h.ctx);
     expect(mailsTo(h, a.email)).toHaveLength(1);
@@ -488,8 +497,10 @@ describe('Q9: ten sam adres e-mail u właściciela i u odbiorcy', () => {
     h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
     const me = (await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ja', channel: { kind: 'email', address: a.email } } })).json;
+    await h.confirmChannels();
     expect((await h.api('PATCH', `/v1/me/alerts/recipients/${me.id}/channels/${me.channels[0].id}`, { token: a.token, body: { enabled: false } })).status).toBe(200);
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Tata', channel: { kind: 'email', address: 'tata@example.test' } } })).status).toBe(201);
+    await h.confirmChannels();
     expect((await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token })).status).toBe(202);
     await flushOutbox(h.ctx);
     expect({ wlasciciel: mailsTo(h, a.email).length, tata: mailsTo(h, 'tata@example.test').length }).toEqual({ wlasciciel: 1, tata: 1 });
@@ -645,6 +656,7 @@ describe('Dodatkowe scenariusze z przeglądu QA (od początku zielone, zostają 
     const a = await trial(h);
     await joinTelegram(h, a.token, '111', 'Kamil');
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } })).status).toBe(201);
+    await h.confirmChannels();
     expect((await rules(h, a.token, a.q, onlyUrgentLow({ sms: true, push: true }))).status).toBe(200);
     await setReadings(h, a.instanceId, [90, 75, 62, 52]);
     await evaluateAlerts(h.ctx);
@@ -658,6 +670,7 @@ describe('Dodatkowe scenariusze z przeglądu QA (od początku zielone, zostają 
     const a = await trial(h);
     await joinTelegram(h, a.token, '111', 'Kamil');
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } })).status).toBe(201);
+    await h.confirmChannels();
     expect((await rules(h, a.token, a.q, onlyUrgentLow({ sms: true }))).status).toBe(200);
     h.sms.failing.add('+48600100200');
     await setReadings(h, a.instanceId, [90, 75, 62, 52]);
@@ -668,7 +681,10 @@ describe('Dodatkowe scenariusze z przeglądu QA (od początku zielone, zostają 
     await flushAlerts(h.ctx);
     expect(alarmsTo(h, '111')).toHaveLength(1);
     expect(h.sms.sent).toHaveLength(1);
-    expect((await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels.sms.used).toBe(1);
+    // ZMIANA (PR-12, decyzja właściciela 8.10.2026): koszt SMS zapisany raz (jeden wiersz doręczenia), ale bardzo niski idzie poza limitem planu,
+    // więc licznik panelu go nie liczy (wcześniej: used = 1)
+    expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM alert_deliveries WHERE kind='sms' AND status IN ('sent','delivered','confirmed')`)).rows[0].n).toBe(1);
+    expect((await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels.sms.used).toBe(0);
   });
 
   it('QA-13: anonimizacja konta (eraseAccount) usuwa odbiorców, kanały i doręczenia', async () => {
@@ -676,6 +692,7 @@ describe('Dodatkowe scenariusze z przeglądu QA (od początku zielone, zostają 
     const a = await trial(h);
     await joinTelegram(h, a.token, '111', 'Kamil');
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } })).status).toBe(201);
+    await h.confirmChannels();
     expect((await rules(h, a.token, a.q, onlyUrgentLow({ sms: true }))).status).toBe(200);
     await setReadings(h, a.instanceId, [90, 75, 62, 52]);
     await evaluateAlerts(h.ctx);
@@ -690,6 +707,7 @@ describe('Dodatkowe scenariusze z przeglądu QA (od początku zielone, zostają 
     h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } })).status).toBe(201);
+    await h.confirmChannels();
     await joinTelegram(h, a.token, '111', 'Kamil');
     expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: 'https://fcm.googleapis.com/fcm/send/qa-race-device', keys: { p256dh: generateVapidKeys().publicKey, auth: 'a'.repeat(22) }, device: 'iPhone' } })).status).toBe(200);
     expect((await rules(h, a.token, a.q, onlyUrgentLow({ sms: true, push: true }))).status).toBe(200);
@@ -765,6 +783,7 @@ describe('R2: scenariusze uzupełniające z drugiego przeglądu QA (Q4, Q6, Q9, 
     h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } })).status).toBe(201);
+    await h.confirmChannels();
     expect((await rules(h, a.token, a.q, onlyUrgentLow({ sms: true }))).status).toBe(200);
     await setReadings(h, a.instanceId, [90, 75, 62, 52]);
     await evaluateAlerts(h.ctx);
@@ -782,7 +801,9 @@ describe('R2: scenariusze uzupełniające z drugiego przeglądu QA (Q4, Q6, Q9, 
     const a = await trial(h);
     const [local, domain] = a.email.split('@');
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ja', channel: { kind: 'email', address: `  ${a.email.toUpperCase()} ` } } })).status).toBe(201);
+    await h.confirmChannels();
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Plus', channel: { kind: 'email', address: `${local}+alarmy@${domain}` } } })).status).toBe(201);
+    await h.confirmChannels();
     expect((await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token })).status).toBe(202);
     await flushOutbox(h.ctx);
     const to = h.mailer.sent.filter((m) => m.template === 'glucose_alert').map((m) => m.to.toLowerCase());
@@ -804,6 +825,7 @@ describe('R2: scenariusze uzupełniające z drugiego przeglądu QA (Q4, Q6, Q9, 
     const q = `?subscriptionId=${r.json.subscriptionId}`;
     expect((await h.api('PUT', `/v1/me/alerts${q}`, { token: mmol.token, body: { quiet: { enabled: false, start: '22:00', end: '07:00' } } })).status).toBe(200);
     const ola = (await h.api('POST', '/v1/me/alerts/recipients', { token: mmol.token, body: { name: 'Ola', units: 'mg/dl', channel: { kind: 'email', address: 'ola@example.test' } } })).json.id as string;
+    await h.confirmChannels();
     await joinTelegram(h, mmol.token, '222', 'Ola', ola);
     expect((await rules(h, mmol.token, q, onlyUrgentLow())).status).toBe(200);
     await setReadings(h, r.json.instanceId, [90, 75, 62, 52]);
@@ -862,7 +884,9 @@ describe('Dyżury: eskalacja „do wszystkich” obejmuje też e-maile odbiorcó
     const kamil = (await recipientsOf(hh, a.token))[0].id as string;
     if (o.ola) await joinTelegram(hh, a.token, '222', 'Ola');
     expect((await hh.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } })).status).toBe(201);
+    await hh.confirmChannels();
     if (o.owner) expect((await hh.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ja', channel: { kind: 'email', address: a.email } } })).status).toBe(201);
+    await hh.confirmChannels();
     await onDuty(hh, a.token, kamil);
     expect((await rules(hh, a.token, a.q, onlyLow({ email: o.ruleEmail ?? true }))).status).toBe(200);
     return { a, kamil };
@@ -973,6 +997,7 @@ describe('Dyżury: eskalacja „do wszystkich” obejmuje też e-maile odbiorcó
     await joinTelegram(h, a.token, '111', 'Kamil');
     const kamil = (await recipientsOf(h, a.token))[0];
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ja', channel: { kind: 'email', address: a.email } } })).status).toBe(201);
+    await h.confirmChannels();
     await onDuty(h, a.token, kamil.id);
     expect((await rules(h, a.token, a.q, onlyLow({ email: true }))).status).toBe(200);
     await tick(h, a.instanceId);
@@ -995,7 +1020,9 @@ describe('Dyżury: eskalacja „do wszystkich” obejmuje też e-maile odbiorcó
     expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: 'https://fcm.googleapis.com/fcm/send/own1', keys: { p256dh: generateVapidKeys().publicKey, auth: 'a'.repeat(22) }, device: 'QA' } })).status).toBe(200);
     const owner = (await h.ctx.db.query('SELECT id FROM alert_recipients WHERE account_id=$1 AND is_owner', [a.accountId])).rows[0].id as string;
     expect((await h.api('POST', `/v1/me/alerts/recipients/${owner}/channels`, { token: a.token, body: { kind: 'email', address: a.email } })).status).toBe(201);
+    await h.confirmChannels();
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } })).status).toBe(201);
+    await h.confirmChannels();
     await onDuty(h, a.token, owner);
     expect((await rules(h, a.token, a.q, onlyLow({ telegram: false, push: true, email: true }))).status).toBe(200);
     await tick(h, a.instanceId);

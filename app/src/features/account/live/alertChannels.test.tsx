@@ -70,6 +70,23 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     expect((await api.getAlerts()).recipients[0]!.channels.find((c) => c.kind === 'sms')!.enabled).toBe(false);
   });
 
+  it('the hint at the phone number: reply "1" / "2" only when the SMS sender takes replies (a number); a named sender gets a hint without that promise', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    for (const replies of [true, false]) {
+      const view = renderApp('/dashboard/alerts', makeApi((db) => { seedCustomer(db); if (replies) db.alerts = { rules: {}, quiet: {}, history: [], recipients: [], smsReplies: true }; }));
+      const ch = await screen.findByTestId('alerts-channels');
+      await user.click(within(ch).getByTestId('alerts-add-recipient-open'));
+      const hint = within(within(ch).getByTestId('alerts-add-recipient')).getByTestId('alerts-add-sms-hint');
+      if (replies) expect(hint).toHaveTextContent('Odpowiedź „1” na SMS = „Zajmuję się”');
+      else {
+        expect(hint).not.toHaveTextContent('Odpowiedź „1”');
+        expect(hint).toHaveTextContent('nie da się odpowiedzieć');
+      }
+      view.unmount();
+    }
+  });
+
   it('shows push for this device (unsupported in jsdom), the SMS budget and the iPhone caveat; a rule has four channel chips', async () => {
     await setupI18n('pl');
     renderApp('/dashboard/alerts', makeApi((db) => { seedCustomer(db); db.alerts = { rules: {}, quiet: {}, history: [], recipients: [], smsUsed: 100 }; }));
@@ -77,6 +94,8 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     expect(within(ch).getByTestId('alerts-push-unsupported')).toHaveTextContent('nie obsługuje push');
     expect(within(ch).getByTestId('alerts-push-iphone')).toHaveTextContent('Nie przeszkadzać');
     expect(within(ch).getByTestId('alerts-sms-usage')).toHaveTextContent('Limit SMS-ów na ten miesiąc wyczerpany');
+    // PR-12: "very low" still goes by SMS after the limit is used up
+    expect(within(ch).getByTestId('alerts-sms-usage')).toHaveTextContent('Bardzo niski cukier dalej idzie SMS-em');
     const low = screen.getByTestId('alert-rule-low');
     for (const name of [/Push dla „Niski cukier”/, /Telegram dla „Niski cukier”/, /SMS dla „Niski cukier”/, /E-mail dla „Niski cukier”/]) expect(within(low).getByRole('button', { name })).toBeInTheDocument();
     expect(within(low).getByRole('button', { name: /SMS dla „Niski cukier”/ })).toHaveAttribute('aria-pressed', 'true');
@@ -199,8 +218,10 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     const api = makeApi((db) => {
       seedCustomer(db);
       db.alerts = { rules: {}, quiet: {}, history: [], recipients: [{ id: 'r-k', name: 'Kamil', enabled: true, createdAt: '2026-09-01T10:00:00.000Z', channels: [
-        { id: 'c1', kind: 'telegram', address: null, label: null, priority: 10, enabled: true, verified: true, failed: false, createdAt: '2026-09-01T10:00:00.000Z' },
-        { id: 'c2', kind: 'sms', address: '+48•••200', label: null, priority: 10, enabled: true, verified: false, failed: false, createdAt: '2026-09-01T10:00:00.000Z' },
+        { id: 'c1', kind: 'telegram', address: null, label: null, priority: 10, enabled: true, verified: true, failed: false, createdAt: '2026-09-01T10:00:00.000Z', verifyStatus: 'verified', verifySentAt: null, verifyDeadline: null },
+        { id: 'c2', kind: 'sms', address: '+48•••200', label: null, priority: 10, enabled: true, verified: true, failed: false, createdAt: '2026-09-01T10:00:00.000Z', verifyStatus: 'verified', verifySentAt: null, verifyDeadline: null },
+        // an e-mail waiting for the confirmation (AUD-006): the test skips it, the history says why
+        { id: 'c3', kind: 'email', address: 'ka•••@example.test', label: null, priority: 10, enabled: true, verified: false, failed: false, createdAt: '2026-09-01T10:00:00.000Z', verifyStatus: 'pending', verifySentAt: '2026-09-01T10:00:00.000Z', verifyDeadline: null },
       ] }] };
     });
     renderApp('/dashboard/alerts', api);
@@ -211,6 +232,7 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     const del = within(hist).getByTestId('alert-deliveries');
     expect(del).toHaveTextContent('Kamil · Telegram · doręczone');
     expect(del).toHaveTextContent('Kamil · SMS · wysłane');
+    expect(del).toHaveTextContent('Kamil · E-mail · pominięte (niepotwierdzony)');
   });
 
   /** the account has one alarm (low, 66) nobody has taken care of; the demo token of the mock is `demo.<alarm id>` */

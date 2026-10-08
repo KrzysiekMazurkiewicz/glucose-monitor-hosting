@@ -44,7 +44,7 @@ export class ResendMailer implements Mailer {
           'user-agent': userAgent,
           ...(m.idempotencyKey ? { 'idempotency-key': m.idempotencyKey.slice(0, 256) } : {}),
         },
-        body: JSON.stringify({ from: this.from, to: [m.to], reply_to: replyTo, subject: mail.subject, html: mail.html, text: mail.text }),
+        body: JSON.stringify({ from: this.from, to: [m.to], reply_to: replyTo, subject: mail.subject, html: mail.html, text: mail.text, ...(mail.headers ? { headers: mail.headers } : {}) }),
         signal: ctl.signal,
       });
     } catch (e) {

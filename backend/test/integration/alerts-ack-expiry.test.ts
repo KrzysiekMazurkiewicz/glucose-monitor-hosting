@@ -138,6 +138,7 @@ describe('Akcje tylko dla bieżącego epizodu (AUD-065)', () => {
     const a = await family(h);
     await onlyUrgent(h, a);
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Babcia', channel: { kind: 'sms', address: '+48600100200' } } })).status).toBe(201);
+    await h.confirmChannels();
     await setReadings(h, a.instanceId, [70, 60, 55, 50]);
     await tick(h);
     expect(h.sms.sent.map((s) => s.to)).toEqual(['+48600100200']);

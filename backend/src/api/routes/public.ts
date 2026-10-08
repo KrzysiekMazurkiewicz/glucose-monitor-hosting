@@ -10,7 +10,8 @@ import { teacherView } from '../../services/school.js';
 import { sharedView } from '../../services/share.js';
 import { systemVersion } from '../../system-version.js';
 import { actWithToken } from '../../services/alerts.js';
-import { actBody } from '../../services/alert-channels.js';
+import { actBody, channelTokenBody } from '../../services/alert-channels.js';
+import { confirmChannelEmail, unsubscribeChannel } from '../../services/alert-verify.js';
 import { paymentMethodsQuery, plansQuery, subdomainParam, waitlistBody } from '../schemas.js';
 import { ipKey } from '../rate-budgets.js';
 
@@ -70,6 +71,19 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/v1/alerts/act', { config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } } }, async (req, reply) => {
     reply.header('cache-control', 'no-store');
     return actWithToken(ctx, actBody.parse(req.body ?? {}));
+  });
+  // Odbiorca alarmów potwierdza swój adres linkiem z maila (AUD-006; jednorazowy token, bez logowania – odbiorca nie musi mieć konta)
+  app.post('/v1/alerts/confirm', { config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } } }, async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return confirmChannelEmail(ctx, channelTokenBody.parse(req.body ?? {}).token);
+  });
+  // Wypis z maila alarmu (AUD-006): strona z linku (JSON { token }) i one-click klienta poczty z nagłówka List-Unsubscribe (RFC 8058: POST formularza
+  // `List-Unsubscribe=One-Click` na adres z tokenem w zapytaniu; parser formularza przepuszcza tę jedną trasę)
+  app.post('/v1/alerts/unsubscribe', { config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } } }, async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const q = (req.query ?? {}) as Record<string, unknown>;
+    const token = typeof q.token === 'string' ? q.token : channelTokenBody.parse(typeof req.body === 'object' && req.body ? req.body : {}).token;
+    return unsubscribeChannel(ctx, token);
   });
   // Pakiet szkolny: widok nauczycielki po linku od rodzica (bez logowania, odświeżany co minutę)
   app.get<{ Params: { token: string } }>('/v1/school/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } }, onSend: referrerNoReferrer }, async (req, reply) => {

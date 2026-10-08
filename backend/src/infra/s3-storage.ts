@@ -1,6 +1,8 @@
 import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { sha256File } from '../backup/crypto.js';
 import type { ObjectStorage } from '../ports.js';
 
 /** S3-kompatybilny magazyn (AWS S3, Backblaze B2, MinIO, Hetzner Object Storage). Nieuruchamiany na boxie (brak MinIO). */
@@ -14,6 +16,16 @@ export class S3Storage implements ObjectStorage {
   }
   async put(key: string, body: Buffer) {
     await this.s3.send(new PutObjectCommand({ Bucket: this.o.bucket, Key: key, Body: body, ServerSideEncryption: undefined }));
+  }
+  /**
+   * Plik strumieniem, jednym PutObject z ContentLength (bez @aws-sdk/lib-storage; limit S3 dla jednego PUT to 5 GB). Własna suma SHA-256
+   * w nagłówku: S3 odrzuci obiekt uszkodzony w drodze, a SDK nie przełącza ciała na kodowanie aws-chunked (z sumą w trailerze), którego
+   * część magazynów zgodnych z S3 nie obsługuje. Nieudany zapis = porażka tej instancji w raporcie backupu (log error).
+   */
+  async putFile(key: string, path: string) {
+    const { size } = await stat(path);
+    const checksum = await sha256File(path, 'base64');
+    await this.s3.send(new PutObjectCommand({ Bucket: this.o.bucket, Key: key, Body: createReadStream(path), ContentLength: size, ChecksumSHA256: checksum }));
   }
   async get(key: string) {
     const r = await this.s3.send(new GetObjectCommand({ Bucket: this.o.bucket, Key: key }));
@@ -44,6 +56,11 @@ export class LocalDirStorage implements ObjectStorage {
   async put(key: string, body: Buffer) {
     await mkdir(dirname(this.p(key)), { recursive: true });
     await writeFile(this.p(key), body);
+  }
+  async putFile(key: string, path: string) {
+    const dst = this.p(key);
+    await mkdir(dirname(dst), { recursive: true });
+    await copyFile(path, dst);
   }
   async get(key: string) {
     return readFile(this.p(key));

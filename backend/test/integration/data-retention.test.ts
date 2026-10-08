@@ -33,7 +33,7 @@ async function seedOld(hh: Harness) {
 describe('retencja danych technicznych (RODO art. 5 ust. 1 lit. e)', () => {
   it('domyślnie: outbox sent/failed po 30 dniach, webhooki processed/ignored/skipped_stale i alarmy po 90, audyt po 365; reszta zostaje; płatności nietknięte', async () => {
     h = await createHarness();
-    expect(h.ctx.config.retention).toEqual({ outboxDays: 30, webhookEventsDays: 90, alertLogDays: 90, auditLogDays: 365 });
+    expect(h.ctx.config.retention).toEqual({ outboxDays: 30, webhookEventsDays: 90, alertLogDays: 90, auditLogDays: 365, unverifiedAccountDays: 7 });
     const t0 = h.clock.now().getTime();
     const o = await seedOld(h);
     const paymentsBefore = (await q('SELECT count(*)::int AS n FROM payments')).rows[0].n;

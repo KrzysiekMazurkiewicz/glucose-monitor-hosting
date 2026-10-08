@@ -41,6 +41,11 @@ export function passwordStrength(s: string): 0 | 1 | 2 | 3 | 4 {
   return Math.max(1, Math.min(4, score)) as 1 | 2 | 3 | 4;
 }
 
+/** a new account password (sign-up, „Set a new password”, the Password screen): at least 12 characters and not the weakest strength */
+export function newPasswordOk(s: string): boolean {
+  return s.length >= 12 && passwordStrength(s) >= 2;
+}
+
 const SECRET_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 
 export function generateSecret(length = 20): string {
