@@ -669,3 +669,4 @@ Migracja 055 (`sms_limit_notices`). Bez nowych tras i pól; w openapi tylko opis
 - Historia: wiersze `no_data` w pierwszej dobie epizodu mają `sms: true` najwyżej co 3 h (pierwszy alarm zawsze), potem jak w 6.46 raz na dobę.
 - Po pierwszym SMS-ie pominiętym z powodu limitu w miesiącu właściciel konta dostaje jedno powiadomienie: Telegram / push (`kind: 'note'`) odbiorcy-właściciela, a bez nich e-mail `sms_limit_reached` (payload `{ locale, limit, resetsAt, link }`, bez danych osoby).
 - Kolejność wysyłki kolejki i zapis wyniku po każdym kanale nie zmieniają kształtu odpowiedzi; `deliveries[].recipientId` może być `null` także wtedy, gdy kanał albo odbiorca został usunięty w trakcie wysyłki.
+- Front: komunikat `smsExhausted` (`alertsText.ts`, pl/en/de – niemiecki dotąd brał angielski) mówi, że bardzo niski cukier dalej idzie SMS-em, a pozostałe alarmy kanałami bezpłatnymi.
