@@ -14,6 +14,8 @@ import { validateSubdomain } from '../domain/subdomain.js';
  *                                             tylko sieć ns-saas w NetworkingConfig, bez Cmd/Entrypoint, obraz z allowlisty (repo[:tag|@digest]),
  *                                             etykiety tylko saas* i Traefik dla routera ns-<sub> z regułą Host(`<sub>.<baseDomain>`))
  *  - POST /containers/{id}/(start|stop|restart), DELETE /containers/{id} → tylko kontenery z saas=true
+ *  - POST /containers/{id}/rename?name=…    → tylko kontener z saas=true i tylko zamiana ns-<sub> ↔ ns-<sub>.old tej samej subdomeny;
+ *                                             etykieta i nazwa z rozwiązanego kontenera (recreate trzyma stary kontener do udanej sondy nowego, AUD-010)
  *  - WSZYSTKO inne (exec, attach, logs, images, volumes, networks, build, swarm, secrets, system, ...) → 403
  */
 export interface GuardPolicy {
@@ -38,6 +40,8 @@ export const defaultPolicy = (o: Partial<GuardPolicy> = {}): GuardPolicy => ({
 
 export type Decision = { allow: true; rewriteQuery?: string } | { allow: false; reason: string };
 export type LabelLookup = (idOrName: string) => Promise<Record<string, string> | null>; // null = kontener nie istnieje
+/** Rozwiązany kontener (inspect po id albo nazwie): etykiety i aktualna nazwa bez „/”; null = kontener nie istnieje. */
+export type ContainerLookup = (idOrName: string) => Promise<{ labels: Record<string, string>; name: string } | null>;
 
 const ID = '[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}';
 
@@ -107,7 +111,21 @@ export function validateCreateBody(body: any, name: string | null, p: GuardPolic
   return null;
 }
 
-export async function evaluate(method: string, rawUrl: string, body: unknown, lookup: LabelLookup, p: GuardPolicy): Promise<Decision> {
+/**
+ * Zmiana nazwy tylko w parze `ns-<sub>` ↔ `ns-<sub>.old` tej samej, poprawnej i niezastrzeżonej subdomeny (AUD-010, decyzja właściciela 8.10).
+ * `from` to aktualna nazwa rozwiązanego kontenera, nie identyfikator z adresu żądania.
+ */
+export function validateRename(from: string, to: string | null, p: GuardPolicy): string | null {
+  const isOld = from.endsWith('.old');
+  const base = isOld ? from.slice(0, -'.old'.length) : from;
+  if (!p.namePattern.test(base)) return 'container name must match ns-<subdomain>';
+  const sub = validateSubdomain(base.slice(3), p.reservedExtra ?? [], p.hostSuffix ?? '');
+  if (!sub.ok || sub.name !== base.slice(3)) return 'container name must use a valid, non-reserved subdomain';
+  if (to !== (isOld ? base : `${base}.old`)) return 'rename only between ns-<sub> and ns-<sub>.old';
+  return null;
+}
+
+export async function evaluate(method: string, rawUrl: string, body: unknown, lookup: LabelLookup, p: GuardPolicy, resolve?: ContainerLookup): Promise<Decision> {
   const u = new URL(rawUrl, 'http://guard');
   const path = u.pathname.replace(/^\/v\d+\.\d+/, '');
   const deny = (reason: string): Decision => ({ allow: false, reason });
@@ -131,6 +149,13 @@ export async function evaluate(method: string, rawUrl: string, body: unknown, lo
   }
   if (method === 'POST' && (m = path.match(new RegExp(`^/containers/(${ID})/(start|stop|restart)$`)))) return saas(m[1]);
   if (method === 'DELETE' && (m = path.match(new RegExp(`^/containers/(${ID})$`)))) return saas(m[1]);
+  if (method === 'POST' && resolve && (m = path.match(new RegExp(`^/containers/(${ID})/rename$`)))) {
+    const c = await resolve(m[1]);
+    if (!c) return deny('container not found');
+    if (c.labels.saas !== 'true') return deny('container is not managed (label saas=true missing)');
+    const why = validateRename(c.name, u.searchParams.get('name'), p);
+    return why ? deny(why) : { allow: true };
+  }
   return deny(`${method} ${path} is not allowed`);
 }
 
@@ -165,12 +190,14 @@ export function createGuardServer(o: { upstreamSocket: string; policy?: GuardPol
       r.on('error', reject);
       r.end(body);
     });
-  const lookup: LabelLookup = async (id) => {
+  const resolve: ContainerLookup = async (id) => {
     const r = await up('GET', `/containers/${encodeURIComponent(id)}/json`, {});
     if (r.status === 404) return null;
     if (r.status !== 200) throw new Error(`lookup failed ${r.status}`);
-    return JSON.parse(r.body.toString()).Config?.Labels ?? {};
+    const c = JSON.parse(r.body.toString());
+    return { labels: c.Config?.Labels ?? {}, name: String(c.Name ?? '').replace(/^\//, '') };
   };
+  const lookup: LabelLookup = async (id) => (await resolve(id))?.labels ?? null;
   const readBody = (req: IncomingMessage) =>
     new Promise<Buffer>((resolve, reject) => {
       const chunks: Buffer[] = [];
@@ -185,7 +212,7 @@ export function createGuardServer(o: { upstreamSocket: string; policy?: GuardPol
       const raw = await readBody(req);
       let parsed: unknown = undefined;
       if (raw.length) { try { parsed = JSON.parse(raw.toString()); } catch { return send(400, 'invalid json'); } }
-      const d = await evaluate(req.method ?? 'GET', req.url ?? '/', parsed, lookup, policy);
+      const d = await evaluate(req.method ?? 'GET', req.url ?? '/', parsed, lookup, policy, resolve);
       if (!d.allow) { log(`DENY ${req.method} ${req.url}: ${d.reason}`); return send(403, `docker-guard: ${d.reason}`); }
       const url = new URL(req.url ?? '/', 'http://guard');
       const path = url.pathname + (d.rewriteQuery ?? url.search);

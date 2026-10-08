@@ -4,7 +4,8 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createGuardServer, defaultPolicy, evaluate, validateCreateBody } from '../../src/infra/docker-guard.js';
+import { createGuardServer, defaultPolicy, evaluate, validateCreateBody, type ContainerLookup } from '../../src/infra/docker-guard.js';
+import { DockerContainerRuntime } from '../../src/infra/docker-runtime.js';
 import { buildContainerSpec } from '../../src/services/instance-spec.js';
 import { loadConfig } from '../../src/config.js';
 import { generateKeyB64 } from '../../src/crypto/secretbox.js';
@@ -98,6 +99,35 @@ describe('docker-guard policy (pure)', () => {
       ['GET', '/events'],
     ] as const) expect((await evaluate(m, path, undefined, lookup, P)).allow, `${m} ${path}`).toBe(false);
   });
+  it('rename (recreate, AUD-010): tylko saas=true i tylko ns-<sub> ↔ ns-<sub>.old tej samej subdomeny; nazwa i etykieta z rozwiązanego kontenera', async () => {
+    const containers: Record<string, { labels: Record<string, string>; name: string }> = {
+      'ns-anna-cgm': { labels: { saas: 'true' }, name: 'ns-anna-cgm' },
+      'ns-anna-cgm.old': { labels: { saas: 'true' }, name: 'ns-anna-cgm.old' },
+      abc123def456: { labels: { saas: 'true' }, name: 'ns-anna-cgm' }, // id zarządzanego kontenera
+      'ns-zosia': { labels: {}, name: 'ns-zosia' }, // bez saas=true
+      fff000aaa111: { labels: {}, name: 'zosia-cgm' }, // id kontenera, który nie jest saas
+      'odd-name': { labels: { saas: 'true' }, name: 'odd-name' }, // nazwa spoza wzorca
+      'ns-api': { labels: { saas: 'true' }, name: 'ns-api' }, // zastrzeżona subdomena
+    };
+    const resolve: ContainerLookup = async (id) => containers[id] ?? null;
+    const rename = (id: string, to?: string) => evaluate('POST', `/v1.43/containers/${id}/rename${to === undefined ? '' : `?name=${encodeURIComponent(to)}`}`, undefined, lookup, P, resolve);
+    expect((await rename('ns-anna-cgm', 'ns-anna-cgm.old')).allow).toBe(true);
+    expect((await rename('ns-anna-cgm.old', 'ns-anna-cgm')).allow).toBe(true);
+    expect((await rename('abc123def456', 'ns-anna-cgm.old')).allow).toBe(true); // po id liczy się nazwa rozwiązanego kontenera
+    for (const [id, to] of [
+      ['ns-anna-cgm', 'ns-other-cgm.old'], ['ns-anna-cgm', 'ns-other-cgm'], ['ns-anna-cgm.old', 'ns-other-cgm'], // inna subdomena
+      ['abc123def456', 'ns-other-cgm.old'],
+      ['ns-anna-cgm', 'ns-anna-cgm.bak'], ['ns-anna-cgm', 'ns-anna-cgm.old.old'], ['ns-anna-cgm.old', 'ns-anna-cgm.old.old'], ['ns-anna-cgm', 'ns-anna-cgm'],
+      ['ns-zosia', 'ns-zosia.old'], // kontener bez saas=true
+      ['fff000aaa111', 'zosia-cgm.old'], // id kontenera, który nie jest saas
+      ['odd-name', 'odd-name.old'], ['ns-api', 'ns-api.old'], // nazwa spoza wzorca, zastrzeżona subdomena
+      ['ns-anna-cgm', ''], ['ns-anna-cgm', 'ns-anna-cgm.old/x'], ['ns-anna-cgm', '/ns-anna-cgm.old'], ['ns-anna-cgm', 'x/ns-anna-cgm.old'], // pusty name, ukośnik
+      ['ns-nie-ma', 'ns-nie-ma.old'], // kontener nie istnieje
+    ] as const) expect((await rename(id, to)).allow, `${id} -> ${to}`).toBe(false);
+    expect((await rename('ns-anna-cgm')).allow).toBe(false); // bez parametru name
+    // bez rozwiązywania kontenera (inne wywołanie evaluate) rename pozostaje zabroniony
+    expect((await evaluate('POST', '/containers/ns-anna-cgm/rename?name=ns-anna-cgm.old', undefined, lookup, P)).allow).toBe(false);
+  });
   it('container listing is rewritten to always include label=saas=true (caller cannot widen it)', async () => {
     const d = await evaluate('GET', '/containers/json?all=1&filters=' + encodeURIComponent(JSON.stringify({ label: ['foo=bar'] })), undefined, lookup, P);
     expect(d.allow).toBe(true);
@@ -147,6 +177,38 @@ describe('docker-guard server in front of a fake Docker daemon (unix socket)', (
     seen.length = 0;
     expect((await call('POST', '/containers/create?name=ns-anna-cgm', goodBody())).status).toBe(200);
     expect(seen).toContain('POST /containers/create?name=ns-anna-cgm');
+  });
+});
+
+describe('docker-guard: zmiana nazwy przez prawdziwy DockerContainerRuntime (recreate, AUD-010)', () => {
+  let dir: string, upstream: Server, guard: Server, port: number;
+  const seen: string[] = [];
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'ghguard-rename-'));
+    // atrapa Dockera: ns-anna-cgm to kontener zarządzany, ns-zosia cudzy
+    upstream = createServer((req, res) => {
+      seen.push(`${req.method} ${req.url}`);
+      res.setHeader('content-type', 'application/json');
+      if (req.method === 'GET' && req.url?.startsWith('/containers/ns-anna-cgm/json')) return res.end(JSON.stringify({ Id: 'abc', Name: '/ns-anna-cgm', State: { Running: true }, Config: { Labels: { saas: 'true' } } }));
+      if (req.method === 'GET' && req.url?.startsWith('/containers/ns-zosia/json')) return res.end(JSON.stringify({ Id: 'fff', Name: '/ns-zosia', State: { Running: true }, Config: { Labels: {} } }));
+      if (req.method === 'POST' && req.url?.includes('/rename')) { res.writeHead(204); return res.end(); }
+      res.writeHead(404); res.end(JSON.stringify({ message: 'no such container' }));
+    });
+    await new Promise<void>((r) => upstream.listen(join(dir, 'docker.sock'), r));
+    guard = createGuardServer({ upstreamSocket: join(dir, 'docker.sock') });
+    await new Promise<void>((r) => guard.listen(0, '127.0.0.1', r));
+    port = (guard.address() as AddressInfo).port; // nasłuch TCP: address() to AddressInfo, nie ścieżka gniazda
+  });
+  afterAll(() => { guard.close(); upstream.close(); rmSync(dir, { recursive: true, force: true }); });
+  it('dozwolona para przechodzi do Dockera; inna nazwa i cudzy kontener: 403 bez wywołania Dockera', async () => {
+    const rt = new DockerContainerRuntime(`http://127.0.0.1:${port}`);
+    seen.length = 0;
+    await rt.rename('ns-anna-cgm', 'ns-anna-cgm.old');
+    expect(seen.filter((x) => x.startsWith('POST'))).toEqual(['POST /containers/ns-anna-cgm/rename?name=ns-anna-cgm.old']);
+    seen.length = 0;
+    await expect(rt.rename('ns-anna-cgm', 'ns-inna-cgm.old')).rejects.toThrow(/403/);
+    await expect(rt.rename('ns-zosia', 'ns-zosia.old')).rejects.toThrow(/not managed/);
+    expect(seen.filter((x) => x.startsWith('POST'))).toEqual([]);
   });
 });
 
