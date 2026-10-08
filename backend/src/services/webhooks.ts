@@ -155,10 +155,11 @@ async function findSub(tx: Tx, ctx: Ctx, obj: Obj, extraMetaPaths: Array<Obj | u
 const pendingOfferOf = (sub: SubRow) => (sub as SubRow & { pending_offer?: PendingOffer | null }).pending_offer ?? null;
 
 /**
- * Po commicie anuluje subskrypcję u dostawcy, którą zastąpiła nowa (ponowione zamówienie, przejście Standard → Plus). Bez tego stara dalej
- * obciąża klienta. Nieudane anulowanie zostawia ślad w audycie (support anuluje ją w Dashboardzie Stripe).
+ * Po commicie anuluje subskrypcję u dostawcy, którą zastąpiła nowa (ponowione zamówienie, przejście Standard → Plus) albo wpłata jednorazowa
+ * (`newId` null: Standard kartą → Plus BLIK/P24). Bez tego stara dalej obciąża klienta. Nieudane anulowanie zostawia ślad w audycie
+ * (support anuluje ją w Dashboardzie Stripe).
  */
-async function replaceProviderSub(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubRow, oldId: string, newId: string, reason: string) {
+async function replaceProviderSub(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubRow, oldId: string, newId: string | null, reason: string) {
   await audit(tx, ctx.clock.now(), { actorType: 'provider', action: 'subscription.provider_replaced', entityType: 'subscription', entityId: sub.id, meta: { old: oldId, new: newId, reason } });
   after(async () => {
     try { await ctx.payments.cancelSubscription({ providerSubId: oldId, atPeriodEnd: false }); } catch (e) {
@@ -170,6 +171,12 @@ async function replaceProviderSub(ctx: Ctx, tx: Tx, after: AfterCommit, sub: Sub
 
 /** Zdarzenie o subskrypcji u dostawcy innej niż przypięta (`provider_sub_id`): stara po wymianie, nieudana próba zamówienia albo przejścia. */
 const otherProviderSub = (sub: SubRow, providerSub: string | null) => !!(sub.provider_sub_id && providerSub && providerSub !== sub.provider_sub_id);
+/**
+ * Subskrypcja u dostawcy odpięta przejściem na płatność jednorazową (Standard kartą → Plus BLIK/P24, AUD-003): `provider_sub_id` jest wtedy
+ * NULL, więc `otherProviderSub` jej nie rozpozna. Jej zdarzenia (odnowienie, nieudana płatność, sesja) nie dotyczą obecnej usługi.
+ */
+const replacedProviderSub = (sub: SubRow, providerSub: string | null) =>
+  !!(providerSub && sub.previous_provider_sub_id && providerSub === sub.previous_provider_sub_id && providerSub !== sub.provider_sub_id);
 
 /**
  * Czas Stripe (`event.created`, sekundy) ostatniego zdarzenia, które przypięło tę subskrypcję u dostawcy.
@@ -234,6 +241,8 @@ async function applyUpgrade(ctx: Ctx, tx: Tx, sub: SubRow, meta: Obj, paid: { am
     locked_price_minor: plan.priceMinor, locked_interval_count: plan.intervalCount, plan_version: plan.planVersion,
     locked_feature_keys: plan.featureKeys, pending_offer: null, billing_mode: mode,
     payment_method: typeof meta.gh_method === 'string' ? meta.gh_method : null, updated_at: now,
+    // opłacony nowy plan to nie anulowane odnowienie starego: inaczej panel pokazuje „anulowano”, a markOverdue zawiesza na koniec okresu (AUD-035)
+    cancel_at_period_end: false,
   }, true);
   await replacePlanFeatures(tx, sub.id, plan.featureKeys, now);
   await audit(tx, now, { actorType: 'provider', action: 'subscription.upgraded', entityType: 'subscription', entityId: sub.id, meta: { from: from.publicId, to: plan.publicId, billingMode: mode, immediate: plusSwitch } });
@@ -254,6 +263,8 @@ async function onCheckoutCompleted(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Ob
   if (obj.mode !== 'subscription' || !providerSub) return { status: 'ignored', reason: 'not_subscription_mode' };
   // SEPA (i inne metody rozliczane później): sesja kończy się przed obciążeniem; nieudana próba nie może zostać przypięta, więc wiąże dopiero invoice.paid
   if (obj.payment_status === 'unpaid') return { status: 'ignored', reason: 'payment_pending', subVersionAfter: sub.version };
+  // sesja subskrypcji odpiętej przejściem na płatność jednorazową (np. ponowione zdarzenie) nie przypina jej z powrotem
+  if (replacedProviderSub(sub, providerSub)) return { status: 'ignored', reason: 'replaced_provider_subscription', subVersionAfter: sub.version };
   let replaces: string | null = null;
   if (otherProviderSub(sub, providerSub)) {
     // Standard → Plus: nową subskrypcję przypina wpłata (invoice.paid), która też anuluje starą
@@ -347,9 +358,12 @@ async function recordPaymentAndApply(
   // Dojście tu oznacza, że INSERT płatności się udał (duplikat wyszedł wyżej jako payment_already_recorded) => wpis powstaje raz.
   if (sub.suspended_by_admin) await auditPaymentOnAdminSuspended(tx, now, sub, p, periodEnd, stale);
   const set: Record<string, unknown> = { current_period_end: newEnd, next_billing_at: newEnd, anchor_day: anchor };
-  if (p.providerSubId && (!sub.provider_sub_id || p.replaces?.providerSubId === sub.provider_sub_id)) set.provider_sub_id = p.providerSubId;
+  // wpłata subskrypcji odpiętej przejściem na płatność jednorazową (także zatwierdzona ręcznie) nie przypina jej z powrotem
+  if (p.providerSubId && p.providerSubId !== sub.previous_provider_sub_id && (!sub.provider_sub_id || p.replaces?.providerSubId === sub.provider_sub_id)) set.provider_sub_id = p.providerSubId;
+  // wpłata jednorazowa zastępuje przypiętą subskrypcję (Standard kartą → Plus BLIK/P24): odpięta tym samym zapisem, anulowana po commicie (AUD-003)
+  if (p.replaces && !p.providerSubId && p.replaces.providerSubId === sub.provider_sub_id) Object.assign(set, { provider_sub_id: null, previous_provider_sub_id: sub.provider_sub_id });
   if (p.method && !sub.payment_method) set.payment_method = p.method;
-  const replaced = async () => { if (p.replaces && p.providerSubId) await replaceProviderSub(ctx, tx, after, sub, p.replaces.providerSubId, p.providerSubId, p.replaces.reason); };
+  const replaced = async () => { if (p.replaces) await replaceProviderSub(ctx, tx, after, sub, p.replaces.providerSubId, p.providerSubId ?? null, p.replaces.reason); };
 
   if (stale) {
     // Starsze zdarzenie: wpłatę i przedłużenie okresu zapisujemy zawsze (fakty). Status zmieniamy WYŁĄCZNIE w jednym przypadku:
@@ -440,10 +454,10 @@ async function onInvoicePaid(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, cre
   const amount = Number(obj.total_excluding_tax ?? obj.amount_paid ?? 0);
   const currency = String(obj.currency ?? '');
   let replaces: { providerSubId: string; reason: string } | undefined;
-  if (otherProviderSub(found, providerSub)) {
-    if (plusSwitch) replaces = { providerSubId: found.provider_sub_id!, reason: 'plus_switch' };
+  if (otherProviderSub(found, providerSub) || replacedProviderSub(found, providerSub)) {
+    if (plusSwitch && found.provider_sub_id) replaces = { providerSubId: found.provider_sub_id, reason: 'plus_switch' };
     else if (meta.gh_kind === 'upgrade') return { status: 'manual_review', reason: 'upgrade_for_other_provider_subscription', subVersionAfter: found.version };
-    else if (found.status === 'pending_payment' && replacesPinned(await providerSubPinnedAt(tx, found.id, found.provider_sub_id!), created)) {
+    else if (found.status === 'pending_payment' && found.provider_sub_id && replacesPinned(await providerSubPinnedAt(tx, found.id, found.provider_sub_id), created)) {
       replaces = { providerSubId: found.provider_sub_id!, reason: 'order_retried' };
     } else if (!force) {
       // ta sama instancja opłacona drugą subskrypcją u dostawcy (np. spóźnione powodzenie nieudanej próby albo starsze zamówienie po nowszej sesji):
@@ -472,12 +486,17 @@ async function onPaymentIntentSucceeded(ctx: Ctx, tx: Tx, after: AfterCommit, ob
   if (obj.metadata?.gh_billing_mode !== 'manual_renewal') return { status: 'ignored', reason: 'not_manual_renewal_payment' };
   const found = await findSub(tx, ctx, obj);
   if (!found) return { status: 'ignored', reason: 'subscription_not_found' };
+  const plusSwitch = pendingOfferOf(found)?.kind === 'plus_switch';
   const sub = await applyUpgrade(ctx, tx, found, metaOf(obj), { amount: Number(obj.amount_received ?? obj.amount ?? 0), currency: String(obj.currency ?? '') });
   if (sub.billing_mode !== 'manual_renewal') return { status: 'manual_review', reason: 'billing_mode_conflict', subVersionAfter: sub.version };
+  // Standard kartą → Plus jednorazowo (BLIK/P24): przypięta subskrypcja karty jest zastąpiona tą wpłatą, inaczej dalej obciąża kartę,
+  // a jej koniec albo nieudana płatność zawiesiłyby opłacony Plus (AUD-003)
+  const replaces = plusSwitch && found.provider_sub_id && sub.plan_id !== found.plan_id ? { providerSubId: found.provider_sub_id, reason: 'plus_switch_manual' } : undefined;
   const kind = obj.metadata?.gh_kind === 'renewal' ? 'manual_renewal' : 'initial';
   return recordPaymentAndApply(ctx, tx, after, sub, {
     paymentId: String(obj.id), amount: Number(obj.amount_received ?? obj.amount ?? 0), currency: String(obj.currency ?? ''), method: obj.metadata?.gh_method ?? 'blik',
     kind: sub.status === 'pending_payment' ? 'initial' : kind === 'initial' ? 'manual_renewal' : kind, periodEnd: null, paidAt: created, eventRowId,
+    ...(replaces ? { replaces } : {}),
   }, created, force);
 }
 
@@ -485,7 +504,7 @@ async function onInvoiceFailed(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, c
   const sub = await findSub(tx, ctx, obj);
   if (!sub) return { status: 'ignored', reason: 'subscription_not_found' };
   const providerSub = providerSubIdOf(obj);
-  if (otherProviderSub(sub, providerSub)) return { status: 'ignored', reason: 'other_provider_subscription', subVersionAfter: sub.version };
+  if (otherProviderSub(sub, providerSub) || replacedProviderSub(sub, providerSub)) return { status: 'ignored', reason: 'other_provider_subscription', subVersionAfter: sub.version };
   // pierwsza faktura subskrypcji, która nie jest (jeszcze) przypięta: nieudane zamówienie albo przejście na plan, a nie zaległość obecnej instancji
   if (obj.billing_reason === 'subscription_create' && providerSub && providerSub !== sub.provider_sub_id) {
     await audit(tx, ctx.clock.now(), { actorType: 'provider', action: 'invoice.initial_payment_failed', entityType: 'subscription', entityId: sub.id, meta: { invoiceId: String(obj.id), providerSubId: providerSub } });

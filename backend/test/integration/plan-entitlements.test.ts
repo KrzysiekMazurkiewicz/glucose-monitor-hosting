@@ -448,3 +448,98 @@ describe('uprawnienia planu', () => {
     expect(again.json.code).toBe('aaps_build_not_entitled');
   });
 });
+
+describe('Standard kartą → Plus płatnością jednorazową (BLIK/P24): stara subskrypcja u dostawcy (AUD-003, AUD-035)', () => {
+  /** Standard PLN miesięczny kartą (subskrypcja u dostawcy `sub_std_card`), potem przejście na Plus roczny PLN wybraną metodą jednorazową */
+  async function switchToPlusOnce(method: 'blik' | 'p24' = 'blik') {
+    await h.ctx.db.query(`UPDATE plans SET is_active=true, active=true, edited_at=now() WHERE id='plus'`);
+    await h.ctx.db.query(`UPDATE plan_prices SET price_minor=49900, edited_at=now() WHERE plan_id='plus' AND interval='year' AND currency='PLN'`);
+    const o = await placeOrder(h, { planId: 'standard-month-pln' });
+    await payRecurring(h, o, { providerSubId: 'sub_std_card', amount: 1499, currency: 'pln' });
+    await h.queue.drain();
+    expect(await subRow(h, o.subscriptionId)).toMatchObject({ status: 'active', provider_sub_id: 'sub_std_card', billing_mode: 'recurring' });
+    const sw = await h.api('POST', '/v1/me/upgrade', { token: o.token, headers: idem(), body: { planId: 'plus', interval: 'year', currency: 'PLN', method } });
+    expect(sw.status).toBe(201);
+    expect(sw.json.payment).toMatchObject({ billingMode: 'manual_renewal', amountMinor: 49900, currency: 'PLN' });
+    const pi = StripeFixtures.paymentIntentSucceeded({ piId: `pi_plus_${method}`, subscriptionId: o.subscriptionId, amount: 49900, currency: 'pln', method });
+    const ev = stripeEvent('payment_intent.succeeded', { ...pi, metadata: { ...pi.metadata, gh_kind: 'upgrade', gh_plan_id: 'plus' } }, { created: h.clock.now() });
+    expect((await h.postWebhook(ev)).status).toBeLessThan(300);
+    await h.queue.drain();
+    return o;
+  }
+  const lastEvent = async (type: string) => (await h.ctx.db.query(`SELECT status, last_error FROM webhook_events WHERE type=$1 ORDER BY id DESC LIMIT 1`, [type])).rows[0];
+  const later = (days: number) => new Date(h.clock.now().getTime() + days * 86_400_000);
+
+  it('po payment_intent.succeeded: stara subskrypcja anulowana u dostawcy, provider_sub_id odpięty, Plus w trybie manual_renewal', async () => {
+    const o = await switchToPlusOnce('blik');
+    expect(await subRow(h, o.subscriptionId)).toMatchObject({ status: 'active', plan_id: 'plus', billing_interval: 'year', billing_mode: 'manual_renewal', provider_sub_id: null });
+    expect(h.payments.cancelled).toContainEqual({ providerSubId: 'sub_std_card', atPeriodEnd: false });
+    const a = (await h.ctx.db.query(`SELECT meta FROM audit_log WHERE action='subscription.provider_replaced' AND entity_id=$1`, [o.subscriptionId])).rows;
+    expect(a.map((r) => r.meta)).toEqual([{ old: 'sub_std_card', new: null, reason: 'plus_switch_manual' }]);
+  });
+
+  it('P24 tak samo; Plus płacony jednorazowo nie ma już przypiętej subskrypcji karty', async () => {
+    const o = await switchToPlusOnce('p24');
+    expect(await subRow(h, o.subscriptionId)).toMatchObject({ plan_id: 'plus', billing_mode: 'manual_renewal', provider_sub_id: null });
+    expect(h.payments.cancelled).toContainEqual({ providerSubId: 'sub_std_card', atPeriodEnd: false });
+  });
+
+  it('późniejsze zdarzenia starej subskrypcji nie zmieniają opłaconego Plusa: deleted i updated – ignored, payment_failed – ignored, invoice.paid – manual_review', async () => {
+    const o = await switchToPlusOnce();
+    const before = await subRow(h, o.subscriptionId);
+    h.clock.advance(60_000);
+    await h.postWebhook(stripeEvent('customer.subscription.updated', StripeFixtures.subscriptionUpdated({ providerSubId: 'sub_std_card', subscriptionId: o.subscriptionId, status: 'past_due' }), { created: h.clock.now() }));
+    await h.queue.drain();
+    expect(await lastEvent('customer.subscription.updated')).toMatchObject({ status: 'ignored' });
+    await h.postWebhook(stripeEvent('invoice.payment_failed', StripeFixtures.invoiceFailed({ invoiceId: 'in_std_fail', subscriptionId: o.subscriptionId, providerSubId: 'sub_std_card', amount: 1499, currency: 'pln' }), { created: h.clock.now() }));
+    await h.queue.drain();
+    expect(await lastEvent('invoice.payment_failed')).toMatchObject({ status: 'ignored' });
+    await payRecurring(h, o, { providerSubId: 'sub_std_card', amount: 1499, currency: 'pln', invoiceId: 'in_std_after', periodEnd: later(31) });
+    await h.queue.drain();
+    expect(await lastEvent('invoice.paid')).toMatchObject({ status: 'manual_review' });
+    expect((await h.ctx.db.query(`SELECT status FROM payments WHERE provider_payment_id='in_std_after'`)).rows).toEqual([{ status: 'manual_review' }]);
+    await h.postWebhook(stripeEvent('customer.subscription.deleted', StripeFixtures.subscriptionDeleted({ providerSubId: 'sub_std_card', subscriptionId: o.subscriptionId }), { created: h.clock.now() }));
+    await h.queue.drain();
+    expect(await lastEvent('customer.subscription.deleted')).toMatchObject({ status: 'ignored' });
+    const after = await subRow(h, o.subscriptionId);
+    expect(after).toMatchObject({ status: 'active', plan_id: 'plus', provider_sub_id: null, cancel_at_period_end: false });
+    expect(after.current_period_end).toEqual(before.current_period_end);
+  });
+
+  it('błąd anulowania u dostawcy: audyt provider_cancel_failed, Plus zostaje opłacony i aktywny', async () => {
+    h.payments.cancelSubscription = async () => { throw new Error('stripe down'); };
+    const o = await switchToPlusOnce();
+    expect(await subRow(h, o.subscriptionId)).toMatchObject({ status: 'active', plan_id: 'plus', provider_sub_id: null });
+    const failed = (await h.ctx.db.query(`SELECT meta FROM audit_log WHERE action='subscription.provider_cancel_failed' AND entity_id=$1`, [o.subscriptionId])).rows;
+    expect(failed.map((r) => r.meta)).toEqual([{ providerSubId: 'sub_std_card' }]);
+  });
+
+  it('anulowane odnowienie Standardu, potem Plus kartą albo BLIK: Plus nie jest oznaczony jako anulowany (cancel_at_period_end=false)', async () => {
+    await enablePlus();
+    const card = await placeOrder(h, { planId: 'standard-month-eur' });
+    await payRecurring(h, card, { providerSubId: 'sub_std_eur', amount: 349 });
+    await h.queue.drain();
+    expect((await h.api('POST', '/v1/me/cancel', { token: card.token })).status).toBe(200);
+    expect((await subRow(h, card.subscriptionId)).cancel_at_period_end).toBe(true);
+    expect((await h.api('POST', '/v1/me/upgrade', { token: card.token, headers: idem(), body: { planId: 'plus', interval: 'year', currency: 'EUR', method: 'card' } })).status).toBe(201);
+    const at = h.clock.now();
+    await h.postWebhook(stripeEvent('invoice.paid', {
+      id: 'in_plus_after_cancel', object: 'invoice', subscription: 'sub_plus_eur', amount_paid: 12000, currency: 'eur', billing_reason: 'subscription_create',
+      subscription_details: { metadata: { gh_subscription_id: card.subscriptionId, gh_kind: 'upgrade', gh_plan_id: 'plus', gh_method: 'card', gh_billing_mode: 'recurring' } },
+      lines: { data: [{ period: { start: Math.floor(at.getTime() / 1000), end: Math.floor(at.getTime() / 1000) + 366 * 86400 } }] },
+    }, { created: at }));
+    await h.queue.drain();
+    expect(await subRow(h, card.subscriptionId)).toMatchObject({ plan_id: 'plus', provider_sub_id: 'sub_plus_eur', cancel_at_period_end: false });
+
+    const once = await placeOrder(h, { planId: 'standard-month-pln' });
+    await payRecurring(h, once, { providerSubId: 'sub_std_pln', amount: 1499, currency: 'pln' });
+    await h.queue.drain();
+    await h.ctx.db.query(`UPDATE plan_prices SET price_minor=49900, edited_at=now() WHERE plan_id='plus' AND interval='year' AND currency='PLN'`);
+    expect((await h.api('POST', '/v1/me/cancel', { token: once.token })).status).toBe(200);
+    expect((await h.api('POST', '/v1/me/upgrade', { token: once.token, headers: idem(), body: { planId: 'plus', interval: 'year', currency: 'PLN', method: 'blik' } })).status).toBe(201);
+    const pi = StripeFixtures.paymentIntentSucceeded({ piId: 'pi_plus_after_cancel', subscriptionId: once.subscriptionId, amount: 49900, currency: 'pln' });
+    await h.postWebhook(stripeEvent('payment_intent.succeeded', { ...pi, metadata: { ...pi.metadata, gh_kind: 'upgrade', gh_plan_id: 'plus' } }, { created: h.clock.now() }));
+    await h.queue.drain();
+    expect(await subRow(h, once.subscriptionId)).toMatchObject({ plan_id: 'plus', billing_mode: 'manual_renewal', cancel_at_period_end: false });
+  });
+});
