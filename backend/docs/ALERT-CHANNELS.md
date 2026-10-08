@@ -151,6 +151,13 @@ Changed: `GET /v1/me/alerts` (`channels.sms`, `channels.push`, recipients with `
 `GET /v1/me/onboarding` (`channels`, step `channels.sms/push`; the second-caregiver step counts recipients of any channel and no longer
 disappears without a Telegram bot), `GET /v1/me/glucose` (`alerts14`). Details: `openapi.yaml`.
 
+AUD-006 (PR-13, migration 056): an e-mail or SMS channel of a recipient gets alarms (and the panel test) only after the address is confirmed –
+e-mail by a one-time link (`/#/alerts/confirm?token=…`, 7 days, `POST /v1/alerts/confirm`), SMS by a 6-digit code typed by the owner
+(`POST …/channels/{channelId}/verify`; new link or code: `POST …/channels/{channelId}/resend`). Actions (`POST /v1/alerts/act`, SMS replies) count only from a
+confirmed channel (`reason: unverified` otherwise). Every alarm e-mail carries an unsubscribe link and `List-Unsubscribe` (one-click `POST /v1/alerts/unsubscribe`).
+Channels from before the migration keep getting alarms, get one request and are switched off 14 days after it without a confirmation. Limits:
+`ALERT_TEST_DAILY_LIMIT` (tests per account per day, default 20), `ALERT_EMAIL_DAILY_LIMIT` (alarm e-mails per address per day, default 100).
+
 ## Front-end
 
 `public/sw.js` shows the push alarm with action buttons and posts the action with the token from the payload (no session needed – the
@@ -228,11 +235,16 @@ Ustalenia przeglądu QA (qa-p15) świadomie niepoprawiane przed scaleniem. Czę�
   i na stronie Powiadomień (`misconfigured`); docelowo powinien być też wiersz w widoku admina (zdrowie systemu), żeby literówka w `.env` nie czekała na zauważenie w logu.
 
 ### Warunki przed włączeniem SMS na produkcji (Q15; nie blokują scalenia)
-Dziś numer odbiorcy nie jest weryfikowany (żaden opt-in), przyjmuje się dowolny numer E.164 (także premium i zagraniczny), a jedynym ogranicznikiem jest limit miesięczny per konto bez limitu globalnego:
-to wektor kosztu (SMS pumping) i spamu (np. nękanie przyciskiem „Test”). Przed włączeniem Twilio na produkcji:
-1. weryfikacja numeru (kod weryfikacyjny albo SMS powitalny z opt-out), zanim numer dostanie alarmy;
+Przyjmuje się dowolny numer E.164 (także premium i zagraniczny), a limit miesięczny jest per konto, bez limitu globalnego: to wektor kosztu (SMS pumping).
+Od AUD-006 (PR-13, migracja 056) numer dostaje alarmy dopiero po potwierdzeniu kodem, a test z panelu ma limit dobowy. Przed włączeniem Twilio na produkcji:
+1. ✅ weryfikacja numeru (PR-13): po dodaniu numer dostaje SMS z 6-cyfrowym kodem (24 h, bez danych osoby), właściciel wpisuje kod w panelu
+   (`POST …/channels/{id}/verify`; 5 błędnych = blokada kodu, nowy kod najwyżej raz na minutę, 5 na dobę na numer, 30 na dobę na konto); do potwierdzenia
+   numer nie dostaje alarmów ani testu, a jego „1” / „2” nic nie zapisuje (odpowiedź z wyjaśnieniem); „STOP” / „0” działa zawsze. Numery dodane przed
+   migracją dostają jedną prośbę, gdy Twilio zacznie działać, i 14 dni na potwierdzenie (potem kanał wyłączony z audytem). Zostaje: SMS z kodem nie liczy się
+   do `SMS_MONTHLY_LIMITS` (koszt ogranicza limit próśb), a Geo Permissions (pkt 3) chronią przed numerami premium;
 2. `SMS_MONTHLY_LIMITS` świadomie: trial 10–20 (np. `trial=15,standard=30,plus=100`), bo SMS-y kont próbnych idą na koszt firmy (DECYZJA właściciela: limit zostaje po stronie właściciela, kod bez zmian);
 3. Twilio Geo Permissions ograniczone do krajów obsługiwanych (PL / EU / US) i budżet dzienny (Usage Triggers);
 4. umowa powierzenia przetwarzania (DPA) z Twilio, jak z Resend;
-5. pamiętać, że test z panelu liczy się do limitu i może go wyczerpać;
+5. test z panelu liczy się do limitu SMS, ale od PR-13 ma limit `ALERT_TEST_DAILY_LIMIT` (domyślnie 20 na dobę na konto, 429 `test_daily_limit`; nadal raz na minutę
+   na osobę) i idzie tylko na potwierdzone numery – przy limicie planu 30 SMS / miesiąc kilka testów nadal może go wyczerpać, więc limit planu ustawiać świadomie (pkt 2);
 6. odbiorca tylko-SMS po wyczerpaniu limitu dostaje `skipped` / `sms_limit` bez powiadomienia właściciela (widać to tylko w panelu): rozważyć wyjątek limitu dla `no_data` i `urgent_low`.

@@ -34,6 +34,7 @@ export async function eraseAccount(tx: Queryable, accountId: string, now: Date):
   await tx.query('DELETE FROM magic_links WHERE account_id=$1', [accountId]);
   await tx.query('DELETE FROM alert_recipients WHERE account_id=$1', [accountId]); // odbiorcy rodziny z kanałami (Telegram, SMS, push, e-mail – kaskadowo alert_channels)
   await tx.query('DELETE FROM alert_deliveries WHERE account_id=$1', [accountId]); // doręczenia alarmów: imiona odbiorców i koszt SMS (P15)
+  await tx.query('DELETE FROM alert_channel_verifications WHERE account_id=$1', [accountId]); // prośby o potwierdzenie adresów odbiorców (skróty adresów, AUD-006)
   await tx.query('DELETE FROM telegram_link_codes WHERE account_id=$1', [accountId]);
   await tx.query('DELETE FROM onboarding_state WHERE account_id=$1', [accountId]); // lista pierwszych kroków (stan interfejsu konta)
   await tx.query('DELETE FROM push_subscriptions WHERE account_id=$1', [accountId]); // subskrypcje push urządzeń
@@ -121,6 +122,8 @@ export async function runRetention(ctx: Ctx): Promise<RetentionReport> {
     `SELECT code FROM telegram_link_codes WHERE expires_at < $1 LIMIT $2`, before(now, 1));
   // numery telefonów odbiorców alarmów: sms_inbound nie ma konta, więc nie znika razem z nim – tylko z wiekiem (bez raportu: to nie jest dana księgowa)
   await ctx.db.query('DELETE FROM sms_inbound WHERE at < $1', [before(now, SMS_INBOUND_KEEP_DAYS)]);
+  // prośby o potwierdzenie adresów odbiorców (AUD-006): limity liczą dobę, skrót adresu nie zostaje dłużej (także po usuniętym kanale)
+  await ctx.db.query('DELETE FROM alert_channel_verifications WHERE created_at < $1', [before(now, LINK_KEEP_DAYS)]);
   rep.shareLinks = await deleteBatched(ctx, 'share_links', 'id',
     `SELECT id FROM share_links WHERE expires_at IS NOT NULL AND expires_at < $1 LIMIT $2`, before(now, SHARE_LINK_KEEP_DAYS));
   rep.schoolTokens = await sealLegacySchoolTokens(ctx);

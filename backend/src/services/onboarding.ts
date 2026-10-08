@@ -169,12 +169,12 @@ async function accountEmailVerified(ctx: Ctx, accountId: string): Promise<boolea
 
 async function reachOf(ctx: Ctx, accountId: string): Promise<Reach> {
   const rows = (await ctx.db.query(
-    `SELECT c.kind, count(DISTINCT r.id)::int AS n FROM alert_recipients r JOIN alert_channels c ON c.recipient_id = r.id AND ${liveChannelSql('c', 'r')}
+    `SELECT c.kind, count(DISTINCT r.id)::int AS n FROM alert_recipients r JOIN alert_channels c ON c.recipient_id = r.id AND ${liveChannelSql('c', 'r', '$2')}
       WHERE r.account_id=$1 AND r.enabled GROUP BY c.kind`,
-    [accountId],
+    [accountId, ctx.clock.now()],
   )).rows as { kind: string; n: number }[];
   const by = (k: string) => rows.find((x) => x.kind === k)?.n ?? 0;
-  return { any: await reachableRecipients(ctx.db, accountId), telegram: by('telegram'), sms: by('sms'), push: by('push') };
+  return { any: await reachableRecipients(ctx.db, accountId, ctx.clock.now()), telegram: by('telegram'), sms: by('sms'), push: by('push') };
 }
 
 async function noDataRowsOf(ctx: Ctx, instanceIds: string[]): Promise<Map<string, NoDataRow>> {

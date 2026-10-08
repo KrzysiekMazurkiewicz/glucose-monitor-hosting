@@ -5,7 +5,8 @@ import type { OutgoingEmail } from '../ports.js';
  * Treść maili transakcyjnych (PL/EN wg `payload.locale`). Czysta funkcja: szablon + payload -> temat, tekst, HTML.
  * Wszystkie wartości z payloadu są escapowane w HTML; linki muszą być http(s). Brak danych osobowych poza tym, co jest w payloadzie.
  */
-export interface RenderedMail { subject: string; text: string; html: string }
+/** `headers` – dodatkowe nagłówki wiadomości (List-Unsubscribe maila alarmu, AUD-006) */
+export interface RenderedMail { subject: string; text: string; html: string; headers?: Record<string, string> }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const str = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
@@ -19,7 +20,10 @@ function fmtDate(v: unknown, loc: 'pl' | 'en'): string {
   return d.toLocaleDateString(loc === 'pl' ? 'pl-PL' : 'en-GB', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
 }
 
-interface Body { subject: string; lines: string[]; link?: { url: string; label: string }; /** drugi link (np. „Zajmuję się” w alarmie) */ link2?: { url: string; label: string } }
+interface Body {
+  subject: string; lines: string[]; link?: { url: string; label: string }; /** drugi link (np. „Zajmuję się” w alarmie) */ link2?: { url: string; label: string };
+  /** wypis (mail alarmu): mały link na końcu */ unsubscribe?: { url: string; label: string }; headers?: Record<string, string>;
+}
 type Builder = (p: Record<string, unknown>, loc: 'pl' | 'en', brand: string) => Body;
 const t = (loc: 'pl' | 'en', pl: string, en: string) => (loc === 'pl' ? pl : en);
 
@@ -29,6 +33,13 @@ const TEMPLATES: Record<string, Builder> = {
     subject: t(l, `Potwierdź adres e-mail w ${brand}`, `Confirm your e-mail address for ${brand}`),
     lines: [t(l, `Kliknij, aby potwierdzić adres i dokończyć zamówienie. Link jest ważny ${str(p.expiresInHours) || '48'} h i działa jednorazowo.`, `Click to confirm your address and finish your order. The link is valid for ${str(p.expiresInHours) || '48'} hours and works once.`),
       t(l, `Jeśli nie zakładasz konta w ${brand}, zignoruj tę wiadomość – bez potwierdzenia nic się nie stanie.`, `If you are not creating a ${brand} account, ignore this message – nothing happens without the confirmation.`)],
+    link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Potwierdź adres', 'Confirm address') } : undefined,
+  }),
+  // AUD-006: prośba o potwierdzenie adresu odbiorcy alarmów – tylko link; bez imienia osoby, glikemii i adresu konta, które dodało ten adres
+  alert_channel_verification: (p, l, brand) => ({
+    subject: t(l, `Potwierdź adres, aby dostawać powiadomienia ${brand}`, `Confirm your address to get ${brand} notifications`),
+    lines: [t(l, `Ktoś dodał ten adres jako odbiorcę powiadomień w ${brand}. Kliknij i potwierdź na stronie, która się otworzy, że to Twój adres i chcesz je dostawać. Link jest ważny ${str(p.expiresInDays) || '7'} dni i działa jednorazowo.`, `Someone added this address as a recipient of ${brand} notifications. Click and confirm on the page that opens that this is your address and you want them. The link is valid for ${str(p.expiresInDays) || '7'} days and works once.`),
+      t(l, 'Jeśli nie wiesz, o co chodzi, zignoruj tę wiadomość – bez potwierdzenia nie wyślemy na ten adres żadnego powiadomienia.', 'If you do not know what this is about, ignore this message – without the confirmation we will not send any notification to this address.')],
     link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Potwierdź adres', 'Confirm address') } : undefined,
   }),
   magic_link: (p, l, brand) => ({
@@ -155,6 +166,11 @@ const TEMPLATES: Record<string, Builder> = {
       t(l, 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.', 'This is an extra notification – keep your CGM app alarms on.')].filter(Boolean),
     link: safeUrl(p.ackUrl) ? { url: safeUrl(p.ackUrl), label: t(l, '✋ Zajmuję się', '✋ On it') } : safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
     link2: safeUrl(p.ackUrl) && safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
+    // AUD-006: wypis odbiorcy (strona z jednym przyciskiem) i List-Unsubscribe – one-click (RFC 8058) dla odbiorcy, ustawienia powiadomień dla właściciela konta
+    unsubscribe: safeUrl(p.unsubscribeUrl) ? { url: safeUrl(p.unsubscribeUrl), label: t(l, 'Nie chcesz tych powiadomień? Wypisz się', 'Do not want these notifications? Unsubscribe') } : undefined,
+    headers: safeUrl(p.listUnsubscribeUrl)
+      ? { 'List-Unsubscribe': `<${safeUrl(p.listUnsubscribeUrl)}>`, ...(p.listUnsubscribeOneClick === true ? { 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } : {}) }
+      : undefined,
   }),
   supplies_low: (p, l, brand) => {
     const who = str(p.person) || 'Nightscout';
@@ -205,8 +221,9 @@ export const KNOWN_TEMPLATES = Object.keys(TEMPLATES);
 export function renderMail(m: Pick<OutgoingEmail, 'template' | 'payload'>, brand: string = DEFAULT_BRAND): RenderedMail {
   const loc: 'pl' | 'en' = String(m.payload?.locale ?? '').toLowerCase().startsWith('pl') ? 'pl' : 'en';
   const b = (TEMPLATES[m.template] ?? ((): Body => ({ subject: brand, lines: [] })))(m.payload ?? {}, loc, brand);
-  const text = [...b.lines, ...(b.link ? [b.link.url] : []), ...(b.link2 ? [`${b.link2.label}: ${b.link2.url}`] : []), '', `— ${brand}`].join('\n\n').replace(/\n\n\n\n/g, '\n\n');
+  const text = [...b.lines, ...(b.link ? [b.link.url] : []), ...(b.link2 ? [`${b.link2.label}: ${b.link2.url}`] : []), ...(b.unsubscribe ? [`${b.unsubscribe.label}: ${b.unsubscribe.url}`] : []), '', `— ${brand}`].join('\n\n').replace(/\n\n\n\n/g, '\n\n');
   const html = `<!doctype html><html><body style="font-family:system-ui,sans-serif;line-height:1.5;color:#1a1a1a">${b.lines.map((x) => `<p>${esc(x)}</p>`).join('')}${
-    b.link ? `<p><a href="${esc(b.link.url)}">${esc(b.link.label)}</a></p>` : ''}${b.link2 ? `<p><a href="${esc(b.link2.url)}">${esc(b.link2.label)}</a></p>` : ''}<p style="color:#666">— ${esc(brand)}</p></body></html>`;
-  return { subject: b.subject, text, html };
+    b.link ? `<p><a href="${esc(b.link.url)}">${esc(b.link.label)}</a></p>` : ''}${b.link2 ? `<p><a href="${esc(b.link2.url)}">${esc(b.link2.label)}</a></p>` : ''}${
+    b.unsubscribe ? `<p style="color:#666;font-size:0.85em"><a href="${esc(b.unsubscribe.url)}">${esc(b.unsubscribe.label)}</a></p>` : ''}<p style="color:#666">— ${esc(brand)}</p></body></html>`;
+  return { subject: b.subject, text, html, ...(b.headers ? { headers: b.headers } : {}) };
 }
