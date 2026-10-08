@@ -220,7 +220,7 @@ describe('PIN linku: eskalacja blokad (AUD-078)', () => {
     }
     expect((await l.view(l.pin)).json).toMatchObject({ code: 'pin_locked', blocked: true });
     expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM email_outbox WHERE template='share_pin_blocked'`)).rows[0].n).toBe(0);
-    expect((await l.auditRows('share.pin_locked')).at(-1)!.meta).toMatchObject({ locks: 3, blocked: true, mailed: false });
+    expect((await l.auditRows('share.pin_locked')).at(-1)!.meta).toMatchObject({ locks: 3, blocked: true, mailed: false, mailSkipped: 'unverified_email' });
   });
 
   it('retry po 429 w kliencie HTTP (ten sam zły PIN jeszcze raz) nie zakłada drugiej blokady ani drugiego e-maila', async () => {

@@ -200,6 +200,7 @@ async function lockedMeanwhile(ctx: Ctx, id: string, nowMs: number): Promise<Pro
  */
 async function recordPinLock(tx: Queryable, ctx: Ctx, l: LinkRow, locks: number, blocked: boolean, now: Date): Promise<void> {
   let mailed = false;
+  let mailSkipped: 'unverified_email' | 'no_account' | undefined;
   if (blocked) {
     const acc = (await tx.query('SELECT email, locale, email_verified_at FROM accounts WHERE id=$1 AND deleted_at IS NULL', [l.account_id])).rows[0] as { email: string; locale: string | null; email_verified_at: Date | null } | undefined;
     if (acc?.email_verified_at) {
@@ -208,9 +209,14 @@ async function recordPinLock(tx: Queryable, ctx: Ctx, l: LinkRow, locks: number,
         payload: { locale: acc.locale, link: `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/share` },
         dedupeKey: `share-pin-blocked:${l.id}:${now.getTime()}`,
       });
+    } else {
+      mailSkipped = acc ? 'unverified_email' : 'no_account'; // powód pominięcia maila zostaje w audycie
     }
   }
-  await audit(tx, now, { actorType: 'system', action: 'share.pin_locked', entityType: 'instance', entityId: l.instance_id, meta: { shareId: l.id, scope: l.scope, locks, blocked, ...(blocked ? { mailed } : {}) } });
+  await audit(tx, now, {
+    actorType: 'system', action: 'share.pin_locked', entityType: 'instance', entityId: l.instance_id,
+    meta: { shareId: l.id, scope: l.scope, locks, blocked, ...(blocked ? { mailed, ...(mailSkipped ? { mailSkipped } : {}) } : {}) },
+  });
 }
 
 /**
