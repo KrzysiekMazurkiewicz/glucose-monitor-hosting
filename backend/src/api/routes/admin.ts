@@ -2,7 +2,8 @@ import { adminCreatePromo, adminPlans, adminPromoCodes, adminUpdatePlan, adminUp
 import { adminPreviewFeatures } from '../../services/plans.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Ctx } from '../../ctx.js';
-import { adminListAccounts, adminListInstances, adminListWebhooks, adminMarkPaymentRefunded, adminResolveWebhook, adminResume, adminRetryProvisioning, adminSuspend, adminUnsuspend } from '../../services/admin.js';
+import { adminListAccounts, adminListInstances, adminListWebhooks, adminMarkPaymentRefunded, adminResolveWebhook, adminResume, adminRetryProvisioning, adminRetryWebhook, adminSuspend, adminUnsuspend } from '../../services/admin.js';
+import { attentionCounts } from '../../services/admin-attention.js';
 import { adminRegions } from '../../services/admin-regions.js';
 import { adminActivity, adminBuildDetail, adminBuilds, adminCreateGrant, adminExtendGrant, adminGetClient, adminListGrants, adminListPayments, adminLogs, adminRevenue, adminRevokeGrant, adminServers, adminSetNote, adminSettings, adminUpdateSeats } from '../../services/admin-console.js';
 import { adminSetCountry } from '../../services/account-country.js';
@@ -20,13 +21,17 @@ export async function registerAdminRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/v1/admin/instances', async (req) => adminListInstances(ctx, pageQuery.parse(req.query)));
   app.get('/v1/admin/webhooks', async (req) => {
     const q = webhookListQuery.parse(req.query);
-    return { items: await adminListWebhooks(ctx, { status: q.status, limit: q.limit }) };
+    return adminListWebhooks(ctx, { status: q.status, limit: q.limit, offset: q.offset });
   });
+  // sprawy płatnicze czekające na człowieka, policzone po stronie serwera z jednej listy źródeł (panel „Wymaga uwagi” i dzienny mail)
+  app.get('/v1/admin/attention', async () => attentionCounts(ctx.db));
   app.post('/v1/admin/webhooks/:id/resolve', async (req) => {
     const { id } = numId.parse(req.params);
     const b = resolveBody.parse(req.body);
     return adminResolveWebhook(ctx, principalOf(req).accountId, id, b.resolution, b.reason);
   });
+  // ponowienie zdarzenia `failed` (kolejka wyczerpała próby): tylko właściciel panelu, bez `force`, jedno przetworzenie na zdarzenie
+  app.post('/v1/admin/webhooks/:id/retry', async (req) => adminRetryWebhook(ctx, principalOf(req).accountId, numId.parse(req.params).id));
   app.post('/v1/admin/subscriptions/:id/suspend', async (req) => adminSuspend(ctx, principalOf(req).accountId, idParam.parse(req.params).id));
   app.post('/v1/admin/subscriptions/:id/resume', async (req) => adminResume(ctx, principalOf(req).accountId, idParam.parse(req.params).id));
   app.post('/v1/admin/subscriptions/:id/unsuspend', async (req) => adminUnsuspend(ctx, principalOf(req).accountId, idParam.parse(req.params).id));

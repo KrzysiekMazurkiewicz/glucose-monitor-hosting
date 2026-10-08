@@ -28,8 +28,12 @@ The console endpoints below are implemented. `not_in_backend` remains only for c
 | POST | `/v1/admin/subscriptions/{id}/suspend` · `/resume` · `/unsuspend` | client drawer "Suspend / Resume" |
 | POST | `/v1/admin/payments/{id}/mark-refunded` | Payments › Payments to refund |
 | GET | `/v1/admin/instances?limit=200[&offset=]` → `{ capacity, total, items }` (live instances only, no `deleted`; `total` counted by the server; `items[].email` is the owner; `items[].region` and `serverId`; `hostId` stays the label). The console reads every page | Overview (seats, instances), Server resources (Region and Client columns), Clients (people) |
-| GET | `/v1/admin/webhooks?limit=50` → `{ items }` | Payments › billing events, Overview › needs attention |
+| GET | `/v1/admin/webhooks?limit=50` → `{ items, total }` | Payments › "Latest events" (a preview of the 50 latest of any status, no actions) |
+| GET | `/v1/admin/webhooks?status=manual_review\|failed&limit=50&offset=0` → `{ items, total }` (`total` = all events in that status, whatever the page) | Overview › needs attention, the counter in the top bar, Payments › "To review" and "Ended with an error" (paged with "Show more"). What waits for a human is read by status, never cut out of the latest 50 (AUD-020) |
 | POST | `/v1/admin/webhooks/{id}/resolve` `{ resolution: 'approve' \| 'reject', reason }` | Payments › "Approve / Reject" on `manual_review` |
+| POST | `/v1/admin/webhooks/{id}/retry` (no body; owner of the panel only; → `{ id, status }`; 409 `not_failed`, 502 `webhook_retry_failed`) | Payments › "Retry" on an event that ended with an error (AUD-061). One processing per event: two clicks or two requests are one |
+| POST | `/v1/admin/subscriptions/{id}/retry-provisioning` | client drawer › "Retry setup" for a client whose set-up failed (AUD-175); `409 transition_not_allowed` when it is not failed |
+| GET | `/v1/admin/attention` → `{ total, sources: [{ key, count }] }` | Overview › needs attention: a summary row for what the server counts beyond the rows listed (failed provider orders have only this row). An unknown `key` is shown as a generic row, never dropped |
 | GET / PUT | `/v1/admin/aaps/build-window` | APK builds › build window card |
 
 `/v1/admin/instances` items include `subscriptionId` (opens the client), `email` (the owner of the account) and `metrics` (always `null` until a per-instance sampler exists; the table shows "—").

@@ -15,9 +15,12 @@ import { agoText, btnGhost, card, money, mb, PageTitle, pct, Pill, REGION_PILL, 
    The list is read from the server: search, status chip, region and page are its parameters, and the numbers on the chips come from the server too. */
 
 type Filter = 'all' | ClientStatus | 'refund';
-const FILTERS: Filter[] = ['all', 'active', 'trial', 'failed', 'unpaid', 'granted', 'suspended', 'refund'];
-/** the chip → the `status` the server filters and counts by (the chip "Payment failed" is `payment_failed`: the `failed` of the API is a set-up that failed after a payment) */
-const API_STATUS: Record<Filter, AdminStatusFilter> = { all: 'all', active: 'active', trial: 'trial', failed: 'payment_failed', unpaid: 'unpaid', granted: 'granted', suspended: 'suspended', refund: 'refund' };
+const FILTERS: Filter[] = ['all', 'active', 'trial', 'failed', 'unpaid', 'granted', 'suspended', 'provisionFailed', 'refund'];
+/**
+ * the chip → the `status` the server filters and counts by: the chip "Payment failed" is `payment_failed`, and the chip "Setup failed"
+ * (`provisionFailed`, PR-19) is the `failed` of the API: a set-up that failed after a payment
+ */
+const API_STATUS: Record<Filter, AdminStatusFilter> = { all: 'all', active: 'active', trial: 'trial', failed: 'payment_failed', unpaid: 'unpaid', granted: 'granted', suspended: 'suspended', provisionFailed: 'failed', refund: 'refund' };
 /** clients (accounts) on a page of the table; a client with several people has several rows */
 export const PAGE_SIZE = 50;
 

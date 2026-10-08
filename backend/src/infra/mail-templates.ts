@@ -32,6 +32,14 @@ interface Body {
 type Builder = (p: Record<string, unknown>, loc: 'pl' | 'en', brand: string) => Body;
 const t = (loc: 'pl' | 'en', pl: string, en: string) => (loc === 'pl' ? pl : en);
 
+/** linie maila `ops_attention_digest` per źródło „Wymaga uwagi” (klucze z services/admin-attention.ts); `{n}` to liczba otwartych spraw */
+const DIGEST_LINES: Record<string, [pl: string, en: string]> = {
+  manualReview: ['Zdarzenia płatności czekające na decyzję (do zatwierdzenia lub odrzucenia): {n}', 'Payment events waiting for your decision (to approve or reject): {n}'],
+  failedWebhooks: ['Zdarzenia płatności zakończone błędem (do ponowienia): {n}', 'Payment events that ended with an error (to retry): {n}'],
+  failedProvisioning: ['Klienci, którym nie udało się utworzyć usługi (po wpłacie albo na okres próbny): {n}', 'Customers whose service could not be created (after a payment or for a trial): {n}'],
+  failedCancellations: ['Anulowania u operatora płatności, które się nie udały (klient może być dalej obciążany): {n}', 'Cancellations at the payment provider that failed (the customer may still be charged): {n}'],
+};
+
 const TEMPLATES: Record<string, Builder> = {
   // AUD-001: tylko link i kod (bez danych osoby i glikemii); konto bez potwierdzenia nie płaci i nie dostaje alarmów
   email_verification: (p, l, brand) => {
@@ -280,6 +288,33 @@ const TEMPLATES: Record<string, Builder> = {
           'For 10 minutes no run has had mass fetch errors. The “no readings” alarms of the families end on their own with the first fresh readings.'),
         t(l, 'Ta wiadomość nie zawiera danych osób ani adresów instancji.', 'This message does not include any personal data or instance addresses.'),
       ],
+    };
+  },
+  // PR-19: dzienny mail właściciela o sprawach płatniczych czekających na człowieka (lista źródeł: services/admin-attention.ts). Tylko liczby per źródło
+  // i link do panelu, bez adresów e-mail, imion i identyfikatorów klientów; źródło spoza słownika dostaje linię ogólną (test pilnuje słownika)
+  ops_attention_digest: (p, l, brand) => {
+    const rows = (Array.isArray(p.items) ? p.items : []).flatMap((x): { key: string | null; n: number }[] => {
+      const o = x && typeof x === 'object' ? (x as Record<string, unknown>) : null;
+      const n = typeof o?.count === 'number' && Number.isInteger(o.count) && o.count > 0 ? o.count : 0;
+      if (!o || !n) return [];
+      return [{ key: typeof o.key === 'string' && /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(o.key) ? o.key : null, n }];
+    });
+    const total = typeof p.total === 'number' && Number.isInteger(p.total) && p.total > 0 ? p.total : rows.reduce((a, r) => a + r.n, 0);
+    const known = (key: string | null): [string, string] | undefined => (key && Object.prototype.hasOwnProperty.call(DIGEST_LINES, key) ? DIGEST_LINES[key] : undefined);
+    const line = (r: { key: string | null; n: number }) => {
+      const v = known(r.key);
+      if (v) return t(l, v[0], v[1]).replace('{n}', String(r.n));
+      return r.key ? t(l, `Inne sprawy (${r.key}): ${r.n}`, `Other cases (${r.key}): ${r.n}`) : t(l, `Inne sprawy: ${r.n}`, `Other cases: ${r.n}`);
+    };
+    return {
+      subject: t(l, `${brand}: sprawy płatnicze czekają na decyzję${total ? ` (${total})` : ''}`, `${brand}: payment cases are waiting for a decision${total ? ` (${total})` : ''}`),
+      lines: [
+        t(l, `W panelu administratora czekają sprawy płatnicze, które wymagają człowieka${total ? `. Razem otwartych: ${total}` : ''}.`, `Payment cases that need a person are waiting in the admin panel${total ? `. Open in total: ${total}` : ''}.`),
+        ...rows.map(line),
+        t(l, 'Szczegóły i akcje (zatwierdź lub odrzuć, ponów, ponów tworzenie) są w panelu: Przegląd, Wymaga uwagi. Ta wiadomość nie zawiera danych klientów, tylko liczby. Następny taki mail najwcześniej za dobę, o ile sprawy pozostaną otwarte.',
+          'Details and actions (approve or reject, retry, retry the set-up) are in the panel: Overview, Needs attention. This message does not include any customer data, only numbers. The next such mail comes in a day at the earliest, if the cases stay open.'),
+      ],
+      link: safeUrl(p.panelUrl) ? { url: safeUrl(p.panelUrl), label: t(l, 'Otwórz panel', 'Open the panel') } : undefined,
     };
   },
   instance_removal_scheduled: (p, l) => ({

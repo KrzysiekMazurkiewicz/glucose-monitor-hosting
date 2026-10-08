@@ -22,7 +22,10 @@ import type {
   AdminLimitsPreviewRequest,
   AdminLimitsUpdate,
   AdminLimitsUpdateResult,
+  AdminAttentionDto,
   AdminWebhookDto,
+  AdminWebhookPageDto,
+  AdminWebhookRetryDto,
   AapsBuildDto,
   AapsBuildWindowAdminDto,
   AapsBuilderDto,
@@ -335,6 +338,8 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     peopleInAccount?: number;
     subscription: null | {
       id: string;
+      /** the internal state (`failed` = the set-up failed); the console only reads it for that */
+      status?: string;
       clientStatus: SubscriptionDto['status'];
       billingMode: 'recurring' | 'manual_renewal';
       planId: string;
@@ -371,6 +376,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
         billingMode: s.billingMode,
         unrefundedPayments: s.unrefundedPayments ?? [],
         paidWhileAdminSuspended: s.paidWhileAdminSuspended ?? (s.unrefundedPayments?.length ?? 0) > 0,
+        provisioningFailed: s.status === 'failed',
         country: a.country ?? null,
         region: a.region ?? null,
         peopleInAccount: a.peopleInAccount ?? 1,
@@ -640,9 +646,18 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       };
     },
     listAdminWebhooks: async (o) => (await get<{ items: AdminWebhookDto[] }>('/admin/webhooks?limit=50', o)).items,
+    listAdminWebhooksByStatus: async (q, o) => {
+      const r = await get<{ items: AdminWebhookDto[]; total?: number }>(`/admin/webhooks?status=${enc(q.status)}&limit=${q.limit ?? 50}&offset=${q.offset ?? 0}`, o);
+      return { items: r.items, total: r.total ?? r.items.length } satisfies AdminWebhookPageDto;
+    },
     resolveAdminWebhook: async (id, resolution, reason) => {
       await post(`/admin/webhooks/${id}/resolve`, { resolution, reason });
     },
+    retryAdminWebhook: (id) => post<AdminWebhookRetryDto>(`/admin/webhooks/${id}/retry`, undefined),
+    retryAdminProvisioning: async (sid) => {
+      await post(`/admin/subscriptions/${enc(sid)}/retry-provisioning`, undefined);
+    },
+    getAdminAttention: (o) => get<AdminAttentionDto>('/admin/attention', o),
     getAdminServers: (o) => get<AdminServersDto>('/admin/servers', o),
     getAdminRegions: (o) => get<AdminRegionsDto>('/admin/regions', o),
     getAdminActivity: (o) => get<AdminActivityDto>('/admin/activity', o),

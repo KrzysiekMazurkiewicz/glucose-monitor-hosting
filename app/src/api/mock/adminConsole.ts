@@ -47,6 +47,10 @@ export interface MockConsole {
   grants: AdminGrantDto[];
   notes: Record<string, string>;
   logs: AdminLogDto[];
+  /** billing events instead of the five demo ones (`webhooksOf`) – lets a scenario hold more than the 50 the preview shows */
+  webhooks?: AdminWebhookDto[];
+  /** provider orders that failed after several attempts (GET /v1/admin/attention → failedCancellations); the demo has none */
+  failedCancellations?: number;
 }
 
 /** a stable number 0..1 from a string */
@@ -189,7 +193,7 @@ function matchesStatus(key: AdminStatusFilter, c: AdminCustomerDto, granted: Rea
     case 'all': return true;
     case 'past_due': return d === 'payment_failed' || d === 'unpaid';
     case 'refund': return c.paidWhileAdminSuspended;
-    case 'failed': return false; // the demo has no person whose set-up failed after a payment
+    case 'failed': return c.provisioningFailed === true; // a set-up that failed after a payment (PR-19: provisioningFailed)
     default: return d === key;
   }
 }

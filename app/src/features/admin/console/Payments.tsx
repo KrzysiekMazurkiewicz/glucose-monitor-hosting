@@ -1,18 +1,19 @@
 import { RotateCcw } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { AdminPaymentDto, AdminRevenueDto, AdminWebhookDto, ProblemDetails, UnrefundedPaymentDto } from '@/api/types';
+import type { AdminPaymentDto, AdminRevenueDto, AdminWebhookDto, AdminWebhookPageDto, AdminWebhookQueueStatus, ProblemDetails, UnrefundedPaymentDto } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { useAsync } from '@/lib/async';
+import { useAsync, type Async } from '@/lib/async';
 import { formatDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ConfirmDialog } from '@/features/dashboard/dialogs';
 import { fill } from '@/features/account/live/text';
+import { QUEUE_PAGE } from './attention';
 import { btnGhost, card, Kpi, money, mono, PageTitle, Pill, Section, useConsole } from './shared';
 
 /* Płatności – revenue KPIs, MRR 6 months, refunds to do (mark refunded), recent payments and the billing webhooks */
@@ -206,59 +207,145 @@ function Refunds() {
   );
 }
 
-/** GET /v1/admin/webhooks, with approve / reject for events in manual_review (POST /v1/admin/webhooks/{id}/resolve) */
+/**
+ * The billing events. What waits for a human is read BY STATUS and listed first, each queue paged with its total (AUD-020): "To review" (manual_review:
+ * Approve / Reject, POST /v1/admin/webhooks/{id}/resolve) and "Ended with an error" (failed: Retry, POST /v1/admin/webhooks/{id}/retry, AUD-061). The 50 latest
+ * events of any status stay as a preview, without actions. Every action reloads the queues the overview list and the top bar read too.
+ */
 function Webhooks() {
-  const { T, lang } = useConsole();
+  const { T, lang, attention } = useConsole();
   const api = useApi();
   const { toast } = useLive();
-  const hooks = useAsync<AdminWebhookDto[]>((signal) => api.listAdminWebhooks({ signal }), [api]);
+  const latest = useAsync<AdminWebhookDto[]>((signal) => api.listAdminWebhooks({ signal }), [api]);
   const [busy, setBusy] = useState<number | null>(null);
+  // one action at a time: a second click on the same button before the first one is shown as busy is not a second request
+  const inFlight = useRef(false);
+  // events handled in this session leave their queue at once, so the stale row (until the reload lands) cannot be handled a second time; per queue,
+  // because a retried event can come back in the other one (manual_review when the amount still does not match)
+  const [handled, setHandled] = useState<Record<AdminWebhookQueueStatus, ReadonlySet<number>>>(() => ({ manual_review: new Set(), failed: new Set() }));
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const dt = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-  async function resolve(w: AdminWebhookDto, resolution: 'approve' | 'reject') {
+  async function run(w: AdminWebhookDto, from: AdminWebhookQueueStatus, action: () => Promise<void>) {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(w.id);
     setProblem(null);
     try {
-      await api.resolveAdminWebhook(w.id, resolution, T.whReason);
-      toast(T.whResolved);
-      hooks.reload();
+      await action();
+      setHandled((h) => ({ ...h, [from]: new Set(h[from]).add(w.id) }));
     } catch (e) {
       setProblem(toProblem(e));
     } finally {
+      inFlight.current = false;
       setBusy(null);
+      // success or not, the queues are read again: an event somebody else already handled (409) leaves the list
+      attention.reload();
+      latest.reload();
     }
   }
+  const resolve = (w: AdminWebhookDto, resolution: 'approve' | 'reject') => run(w, 'manual_review', async () => {
+    await api.resolveAdminWebhook(w.id, resolution, T.whReason);
+    toast(T.whResolved);
+  });
+  const retry = (w: AdminWebhookDto) => run(w, 'failed', async () => {
+    const r = await api.retryAdminWebhook(w.id);
+    toast(r.status === 'manual_review' ? T.whRetriedReview : T.whRetried);
+  });
+
+  const row = (w: AdminWebhookDto, actions?: ReactNode) => (
+    <li key={w.id} className="flex flex-wrap items-center gap-3 border-b border-border px-[22px] py-3 text-[0.8rem] last:border-b-0">
+      <span className="w-[110px] shrink-0 tabular-nums text-muted">{dt.format(new Date(w.receivedAt))}</span>
+      <span className={cn('min-w-0 flex-[1_1_220px] truncate', mono)}>{w.type}</span>
+      <span className="flex-[1_1_160px] truncate text-muted" title={w.lastError ?? undefined}>{w.lastError ?? w.provider}</span>
+      <Pill className={WH_TONE[w.status] ?? 'bg-surface2 text-muted'}>{T.whStatus[w.status as keyof typeof T.whStatus] ?? w.status}</Pill>
+      {actions}
+    </li>
+  );
 
   return (
     <section className={cn(card, 'overflow-hidden')} aria-labelledby="adm-wh-h" data-testid="admin-webhooks">
       <div className="flex flex-col gap-0.5 px-[22px] py-4"><h2 id="adm-wh-h" className="m-0 text-[1rem] font-extrabold">{T.webhooksH}</h2><span className="text-[0.75rem] text-muted">{T.webhooksP}</span></div>
       {problem ? <div className="px-[22px] pb-3"><ProblemAlert problem={problem} className="mb-0!" /></div> : null}
-      <div className="border-t border-border">
-        <Section a={hooks} T={T}>
+      <WebhookQueue
+        a={attention.review} status="manual_review" hidden={handled.manual_review} testId="admin-webhooks-review" heading={T.whReviewH} hint={T.whReviewP}
+        row={(w) => row(w, (
+          <span className="flex gap-1.5">
+            <button type="button" disabled={busy === w.id} onClick={() => void resolve(w, 'approve')} className={btnGhost}>{T.approve}</button>
+            <button type="button" disabled={busy === w.id} onClick={() => void resolve(w, 'reject')} className={cn(btnGhost, 'text-[#B42A2A] dark:text-[#FF8A7A]')}>{T.reject}</button>
+          </span>
+        ))}
+      />
+      <WebhookQueue
+        a={attention.failed} status="failed" hidden={handled.failed} testId="admin-webhooks-failed" heading={T.whFailedH} hint={T.whFailedP}
+        row={(w) => row(w, <button type="button" disabled={busy === w.id} onClick={() => void retry(w)} className={btnGhost}>{T.whRetry}</button>)}
+      />
+      <div className="border-t border-border" data-testid="admin-webhooks-latest">
+        <h3 className="m-0 px-[22px] pb-1 pt-4 text-[0.875rem] font-extrabold">{T.whLatestH}</h3>
+        <Section a={latest} T={T}>
           {(ws) => (
             <>
               {!ws.length ? <p className="m-0 p-8 text-center text-[0.875rem] text-muted">{T.noWebhooks}</p> : null}
-              <ul className="m-0 list-none p-0">
-                {ws.map((w) => (
-                  <li key={w.id} className="flex flex-wrap items-center gap-3 border-b border-border px-[22px] py-3 text-[0.8rem] last:border-b-0">
-                    <span className="w-[110px] shrink-0 tabular-nums text-muted">{dt.format(new Date(w.receivedAt))}</span>
-                    <span className={cn('min-w-0 flex-[1_1_220px] truncate', mono)}>{w.type}</span>
-                    <span className="flex-[1_1_160px] truncate text-muted" title={w.lastError ?? undefined}>{w.lastError ?? w.provider}</span>
-                    <Pill className={WH_TONE[w.status] ?? 'bg-surface2 text-muted'}>{T.whStatus[w.status as keyof typeof T.whStatus] ?? w.status}</Pill>
-                    {w.status === 'manual_review' ? (
-                      <span className="flex gap-1.5">
-                        <button type="button" disabled={busy === w.id} onClick={() => void resolve(w, 'approve')} className={btnGhost}>{T.approve}</button>
-                        <button type="button" disabled={busy === w.id} onClick={() => void resolve(w, 'reject')} className={cn(btnGhost, 'text-[#B42A2A] dark:text-[#FF8A7A]')}>{T.reject}</button>
-                      </span>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
+              <ul className="m-0 list-none p-0">{ws.map((w) => row(w))}</ul>
             </>
           )}
         </Section>
       </div>
     </section>
+  );
+}
+
+/** One queue of events that wait for a human: its heading with the total, the first page, and the next pages on demand (nothing when the queue is empty) */
+function WebhookQueue({ a, status, hidden, testId, heading, hint, row }: {
+  a: Async<AdminWebhookPageDto>;
+  status: AdminWebhookQueueStatus;
+  /** events handled in this session: not listed and not counted any more, though the page still holds them until it is read again */
+  hidden: ReadonlySet<number>;
+  testId: string;
+  heading: string;
+  hint: string;
+  row: (w: AdminWebhookDto) => ReactNode;
+}) {
+  const { T } = useConsole();
+  const api = useApi();
+  // the pages after the first one belong to the first page they were asked for: a reload of the queue starts again from the top
+  const [extra, setExtra] = useState<{ base: AdminWebhookPageDto; items: AdminWebhookDto[] } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [problem, setProblem] = useState<ProblemDetails | null>(null);
+  const page = a.data;
+  if (a.status === 'error' && !page) return <div className="border-t border-border px-[22px] py-3"><ProblemAlert problem={a.error} onRetry={a.reload} className="mb-0!" /></div>;
+  if (!page || page.total === 0) return null;
+  const more = extra && extra.base === page ? extra.items : [];
+  const held = [...page.items, ...more.filter((w) => !page.items.some((x) => x.id === w.id))];
+  const items = held.filter((w) => !hidden.has(w.id));
+  const total = page.total - (held.length - items.length);
+  if (total <= 0) return null;
+
+  async function loadMore() {
+    if (!page) return;
+    setLoading(true);
+    setProblem(null);
+    try {
+      const next = await api.listAdminWebhooksByStatus({ status, limit: QUEUE_PAGE, offset: held.length });
+      setExtra({ base: page, items: [...more, ...next.items] });
+    } catch (e) {
+      setProblem(toProblem(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="border-t border-border" data-testid={testId}>
+      <h3 className="m-0 px-[22px] pt-4 text-[0.875rem] font-extrabold">{heading} · {total}</h3>
+      <p className="m-0 px-[22px] pb-2 pt-0.5 text-[0.75rem] text-muted">{hint}</p>
+      <ul className="m-0 list-none p-0">{items.map((w) => row(w))}</ul>
+      {problem ? <div className="px-[22px] pb-3"><ProblemAlert problem={problem} onRetry={() => void loadMore()} className="mb-0!" /></div> : null}
+      {held.length < page.total ? (
+        <button type="button" disabled={loading} onClick={() => void loadMore()} className="px-[22px] pb-3 pt-1 text-left text-[0.8rem] font-semibold text-primary hover:underline disabled:opacity-50" data-testid={`${testId}-more`}>
+          {fill(T.whMore, { n: page.total - held.length })}
+        </button>
+      ) : null}
+    </div>
   );
 }
