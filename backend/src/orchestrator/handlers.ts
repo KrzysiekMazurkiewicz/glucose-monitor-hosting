@@ -3,7 +3,7 @@ import type { JobHandlers } from '../ports.js';
 import { processWebhookEvent, recordWebhookFailure } from '../services/webhooks.js';
 import { verifySource } from '../services/data-sources.js';
 import { provisionInstance } from './provisioning.js';
-import { reconcileInstance, recreateInstance, restartInstance } from './reconcile.js';
+import { reconcileInstance, recordReconcileFailure, recreateInstance, restartInstance } from './reconcile.js';
 
 /** Handlery zadań kolejki (BullMQ w produkcji, InProcessQueue w testach). Błąd = retry z backoffem (ponowienie jest bezpieczne). */
 export function createHandlers(ctx: Ctx): JobHandlers {
@@ -20,8 +20,14 @@ export function createHandlers(ctx: Ctx): JobHandlers {
       const out = await provisionInstance(ctx, instanceId, { finalAttempt: attempt >= maxAttempts });
       if (out === 'locked') throw new Error('provisioning in progress elsewhere, retry');
     },
-    'instance.reconcile': async ({ instanceId }) => {
-      await reconcileInstance(ctx, instanceId);
+    'instance.reconcile': async ({ instanceId }, { attempt, maxAttempts }) => {
+      try {
+        await reconcileInstance(ctx, instanceId);
+      } catch (e) {
+        // ostatnia próba: licznik porażek instancji, po kilku z rzędu wpis dla admina (AUD-010); sweep ponowi z odstępem
+        if (attempt >= maxAttempts) await recordReconcileFailure(ctx, instanceId, e).catch(() => {});
+        throw e;
+      }
     },
     'instance.restart': async ({ instanceId }) => {
       await restartInstance(ctx, instanceId);

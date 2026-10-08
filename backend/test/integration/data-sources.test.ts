@@ -55,7 +55,7 @@ describe('Data sources (Konfiguracja › Źródła danych)', () => {
     expect(ok.json).toMatchObject({ kind: 'linkup', configured: true, region: 'EU', username: linkup.username, hasPassword: true });
     expect(JSON.stringify(ok.json)).not.toContain('good-password');
     await h.queue.drain();
-    expect(h.runtime.removed).toContain(`ns-${o.subdomain}`);
+    expect(h.runtime.removed).toContain(`ns-${o.subdomain}.old`); // stary kontener (tymczasowa nazwa) usunięty dopiero po sondzie nowego (AUD-010)
     expect(env(o)).toMatchObject({ CONNECT_SOURCE: 'linkup', CONNECT_LINK_UP_USERNAME: linkup.username, CONNECT_LINK_UP_PASSWORD: 'good-password', CONNECT_LINK_UP_REGION: 'EU' });
     expect(env(o).ENABLE).toContain('connect');
     expect(env(o).API_SECRET).toBe('my-very-secret-api-123'); // the rest of the spec is unchanged

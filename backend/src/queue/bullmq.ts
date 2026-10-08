@@ -18,8 +18,8 @@ export class BullQueue implements JobQueue {
       },
     });
   }
-  async enqueue<N extends JobName>(name: N, data: JobData[N], opts?: { jobId?: string; delayMs?: number }): Promise<void> {
-    await this.q.add(name, data, { jobId: opts?.jobId, delay: opts?.delayMs });
+  async enqueue<N extends JobName>(name: N, data: JobData[N], opts?: { jobId?: string; delayMs?: number; removeWhenDone?: boolean }): Promise<void> {
+    await this.q.add(name, data, { jobId: opts?.jobId, delay: opts?.delayMs, ...(opts?.removeWhenDone ? { removeOnComplete: true, removeOnFail: true } : {}) });
   }
   async close(): Promise<void> {
     await this.q.close();

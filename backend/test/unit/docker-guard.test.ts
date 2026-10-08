@@ -1,5 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, request as httpRequest, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -146,5 +147,40 @@ describe('docker-guard server in front of a fake Docker daemon (unix socket)', (
     seen.length = 0;
     expect((await call('POST', '/containers/create?name=ns-anna-cgm', goodBody())).status).toBe(200);
     expect(seen).toContain('POST /containers/create?name=ns-anna-cgm');
+  });
+});
+
+describe('docker-guard: limit czasu żądania do socketu Dockera (AUD-112)', () => {
+  let dir: string, upstream: Server, guard: Server, port: number;
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'ghguard-slow-'));
+    // zawieszony demon: przyjmuje połączenie i nie odpowiada; tylko /version odpowiada od razu
+    upstream = createServer((req, res) => {
+      if (req.url === '/version') { res.setHeader('content-type', 'application/json'); res.end('{}'); }
+    });
+    await new Promise<void>((r) => upstream.listen(join(dir, 'docker.sock'), r));
+    guard = createGuardServer({ upstreamSocket: join(dir, 'docker.sock'), upstreamTimeoutMs: 150 });
+    await new Promise<void>((r) => guard.listen(0, '127.0.0.1', r));
+    port = (guard.address() as AddressInfo).port; // nasłuch TCP: address() to AddressInfo, nie ścieżka gniazda
+  });
+  afterAll(() => { guard.close(); upstream.closeAllConnections(); upstream.close(); rmSync(dir, { recursive: true, force: true }); });
+  const call = (method: string, path: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const r = httpRequest({ host: '127.0.0.1', port, method, path }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve({ status: res.statusCode!, body }));
+    });
+    r.on('error', reject); r.end();
+  });
+  it('guard: upstream wisi → 504 po limicie', async () => {
+    const t0 = Date.now();
+    const r = await call('GET', '/_ping');
+    expect(r.status).toBe(504);
+    expect(JSON.parse(r.body).message).toBe('docker-guard: upstream timeout');
+    expect(Date.now() - t0).toBeLessThan(2000);
+    // sprawdzenie etykiet przed stop (lookup) też ma limit
+    expect((await call('POST', '/containers/ns-anna/stop?t=15')).status).toBe(504);
+    // odpowiadający upstream działa jak dotąd
+    expect((await call('GET', '/version')).status).toBe(200);
   });
 });

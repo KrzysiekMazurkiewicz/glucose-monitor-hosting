@@ -1,4 +1,4 @@
-import type { ContainerInfo, ContainerRuntime, ContainerSpec } from '../ports.js';
+import { ContainerRenameRefused, type ContainerInfo, type ContainerRuntime, type ContainerSpec } from '../ports.js';
 import { FailureInjector } from './failures.js';
 
 export class FakeContainerRuntime implements ContainerRuntime {
@@ -9,6 +9,8 @@ export class FakeContainerRuntime implements ContainerRuntime {
   removed: string[] = [];
   stopCalls: string[] = [];
   probeOk = true;
+  /** jak docker-guard sprzed PR-17: zmiana nazwy odrzucona */
+  renameRefused = false;
   private seq = 0;
 
   async ensureContainer(spec: ContainerSpec): Promise<ContainerInfo> {
@@ -49,6 +51,15 @@ export class FakeContainerRuntime implements ContainerRuntime {
   async remove(name: string) {
     this.failures.check('remove');
     if (this.containers.delete(name)) this.removed.push(name);
+  }
+  async rename(from: string, to: string) {
+    this.failures.check('rename');
+    if (this.renameRefused) throw new ContainerRenameRefused(from);
+    const c = this.containers.get(from);
+    if (!c) throw new Error(`no such container ${from}`);
+    if (this.containers.has(to)) throw new Error(`conflict: container ${to} already exists`);
+    this.containers.delete(from);
+    this.containers.set(to, { ...c, name: to }); // ten sam kontener (id, stan, specyfikacja), inna nazwa
   }
   async probeStatus(name: string) {
     this.failures.check('probeStatus');

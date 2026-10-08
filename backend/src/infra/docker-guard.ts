@@ -134,17 +134,34 @@ export async function evaluate(method: string, rawUrl: string, body: unknown, lo
   return deny(`${method} ${path} is not allowed`);
 }
 
-/** Serwer proxy: nasłuch TCP (w sieci backend), upstream = unix socket Dockera. */
-export function createGuardServer(o: { upstreamSocket: string; policy?: GuardPolicy; log?: (m: string) => void }): Server {
+/**
+ * Limit całego żądania do socketu Dockera (AUD-112): dłuższy niż najdłuższy limit orchestratora (DOCKER_STOP_TIMEOUT_MS, domyślnie 90 s), więc
+ * prawidłowe zatrzymanie kontenera (stop t=15 s) przechodzi, a zawieszony Docker nie trzyma gniazd guarda bez końca.
+ */
+export const GUARD_UPSTREAM_TIMEOUT_MS = 120_000;
+class UpstreamTimeout extends Error {
+  constructor(ms: number) {
+    super(`upstream timeout after ${ms} ms`);
+    this.name = 'UpstreamTimeout';
+  }
+}
+
+/** Serwer proxy: nasłuch TCP (w sieci backend), upstream = unix socket Dockera. Upstream bez odpowiedzi w `upstreamTimeoutMs` = 504. */
+export function createGuardServer(o: { upstreamSocket: string; policy?: GuardPolicy; log?: (m: string) => void; upstreamTimeoutMs?: number }): Server {
   const policy = o.policy ?? defaultPolicy();
   const log = o.log ?? (() => {});
+  const timeoutMs = o.upstreamTimeoutMs ?? GUARD_UPSTREAM_TIMEOUT_MS;
   const up = (method: string, path: string, headers: Record<string, any>, body?: Buffer): Promise<{ status: number; headers: any; body: Buffer }> =>
     new Promise((resolve, reject) => {
       const r = httpRequest({ socketPath: o.upstreamSocket, method, path, headers }, (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => resolve({ status: res.statusCode ?? 502, headers: res.headers, body: Buffer.concat(chunks) }));
+        res.on('error', reject);
       });
+      // zawieszony Docker (pełny dysk, aktualizacja Container Station): żądanie przerwane, orchestrator dostaje 504 zamiast czekać bez końca
+      const timer = setTimeout(() => { const e = new UpstreamTimeout(timeoutMs); r.destroy(e); reject(e); }, timeoutMs);
+      r.on('close', () => clearTimeout(timer));
       r.on('error', reject);
       r.end(body);
     });
@@ -178,7 +195,8 @@ export function createGuardServer(o: { upstreamSocket: string; policy?: GuardPol
       res.end(r.body);
     } catch (e) {
       log(`ERROR ${(e as Error).message}`);
-      send(502, 'docker-guard: upstream error');
+      if (e instanceof UpstreamTimeout) send(504, 'docker-guard: upstream timeout');
+      else send(502, 'docker-guard: upstream error');
     }
   });
 }
