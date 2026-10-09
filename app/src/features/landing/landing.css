@@ -1,0 +1,548 @@
+/*
+ * Landing page motion and the "night" panels (hero, closing band). Every looping animation carries the class `lp-loop`
+ * and runs only while the page root says data-motion="on" (motion.ts). Paused or reduced motion = `animation: none`,
+ * so each element shows its base style – and every base style is the final, readable state (nothing ends up hidden).
+ * One-shot entrances are fine under the global reduced-motion rule (index.css): they jump to their last keyframe.
+ * Text that sits on a solid card never fades through low contrast in a loop: loops move it (transform) and show / hide it
+ * with `visibility`, so an accessibility check that runs mid-animation measures the real colours.
+ */
+
+.lp {
+  --n-bg: #061416;
+  --n-bg-2: #0a2427;
+  --n-text: #eef7f5;
+  --n-muted: #a9c6c2;
+  --n-mint: #62e3d2;
+  --n-mint-2: #2fb9a8;
+  --n-coral: #ff7f73;
+  --n-line: rgba(238, 247, 245, 0.1);
+  --ease-out: cubic-bezier(0.2, 0.75, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* ---------- night panel (hero, closing band) ---------- */
+.lp-night {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  color: var(--n-text);
+  background-color: var(--n-bg-2);
+  background-image:
+    radial-gradient(120% 90% at 100% 0%, rgba(47, 185, 168, 0.22), transparent 55%),
+    radial-gradient(90% 70% at 0% 100%, rgba(79, 114, 184, 0.2), transparent 60%),
+    linear-gradient(160deg, #04100f 0%, #0a2427 52%, #0c3133 100%);
+}
+.lp-night a:not([class]) {
+  color: var(--n-mint);
+}
+
+.lp-aurora {
+  position: absolute;
+  inset: -20%;
+  z-index: -1;
+  pointer-events: none;
+}
+.lp-aurora > i {
+  position: absolute;
+  display: block;
+  border-radius: 9999px;
+  will-change: transform;
+}
+.lp-aurora > i:nth-child(1) {
+  width: 55%;
+  height: 60%;
+  left: 45%;
+  top: 0;
+  background: radial-gradient(closest-side, rgba(98, 227, 210, 0.32), transparent);
+  animation: lp-drift-a 22s ease-in-out infinite alternate;
+}
+.lp-aurora > i:nth-child(2) {
+  width: 50%;
+  height: 55%;
+  left: 5%;
+  top: 35%;
+  background: radial-gradient(closest-side, rgba(96, 126, 230, 0.26), transparent);
+  animation: lp-drift-b 26s ease-in-out infinite alternate;
+}
+.lp-aurora > i:nth-child(3) {
+  width: 40%;
+  height: 45%;
+  left: 30%;
+  top: 55%;
+  background: radial-gradient(closest-side, rgba(255, 127, 115, 0.14), transparent);
+  animation: lp-drift-c 30s ease-in-out infinite alternate;
+}
+
+.lp-grid {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    linear-gradient(var(--n-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--n-line) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(80% 70% at 70% 30%, #000 0%, transparent 75%);
+  opacity: 0.55;
+}
+
+.lp-grad-text {
+  background-image: linear-gradient(100deg, #8ff3e6 0%, var(--n-mint) 30%, #c4f7a9 55%, #8ff3e6 80%, var(--n-mint) 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: lp-shine 9s linear infinite;
+}
+@media (forced-colors: active) {
+  .lp-grad-text {
+    background: none;
+    color: CanvasText;
+    -webkit-text-fill-color: CanvasText;
+  }
+}
+
+/* buttons on the night panel */
+.lp-btn-mint {
+  background: var(--n-mint);
+  color: #03201d;
+  box-shadow:
+    0 0 0 1px rgba(98, 227, 210, 0.35),
+    0 14px 40px -12px rgba(98, 227, 210, 0.65);
+  transition:
+    transform 0.2s var(--ease-out),
+    box-shadow 0.2s var(--ease-out),
+    background-color 0.2s;
+}
+.lp-btn-mint:hover {
+  background: #86ecdf;
+  color: #03201d;
+  transform: translateY(-2px);
+  box-shadow:
+    0 0 0 1px rgba(98, 227, 210, 0.5),
+    0 20px 48px -12px rgba(98, 227, 210, 0.8);
+}
+.lp-btn-ghost {
+  color: var(--n-text);
+  border: 1.5px solid rgba(238, 247, 245, 0.28);
+  background: rgba(238, 247, 245, 0.04);
+  transition:
+    background-color 0.2s,
+    border-color 0.2s;
+}
+.lp-btn-ghost:hover {
+  color: var(--n-text);
+  background: rgba(238, 247, 245, 0.1);
+  border-color: rgba(238, 247, 245, 0.5);
+}
+.lp-night :focus-visible {
+  outline-color: var(--n-mint);
+}
+
+/* live dot: a ring that keeps expanding behind a solid dot */
+.lp-live {
+  position: relative;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: currentColor;
+  flex: none;
+}
+.lp-live::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  animation: lp-ping 2.2s var(--ease-out) infinite;
+}
+
+/* ---------- hero entrance (one-shot) ---------- */
+.lp-rise {
+  animation: lp-rise 0.9s var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 90ms + 60ms);
+}
+.lp-card-in {
+  animation: lp-card-in 1.1s var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 140ms + 200ms);
+}
+.lp-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: lp-draw 2.2s var(--ease-out) both;
+  animation-delay: 0.55s;
+}
+.lp-fade-late {
+  animation: lp-fade 1.2s ease-out both;
+  animation-delay: 1.3s;
+}
+.lp-grow-x {
+  transform-origin: left center;
+  animation: lp-grow-x 1.3s var(--ease-out) both;
+  animation-delay: 0.9s;
+}
+
+/* ---------- hero loops ---------- */
+.lp-float {
+  animation: lp-float 7s ease-in-out infinite;
+}
+.lp-float-slow {
+  animation: lp-float 9s ease-in-out -3s infinite;
+}
+/* the alarm card: arrives, someone presses "On it", it settles; 10 s per round */
+.lp-notif {
+  animation: lp-notif 10s var(--ease-out) infinite;
+}
+.lp-notif-press {
+  animation: lp-press 10s ease-in-out infinite;
+}
+.lp-taken {
+  animation: lp-taken 10s var(--ease-out) infinite;
+}
+.lp-scroll-line {
+  animation: lp-scroll-line 14s linear infinite;
+}
+
+/* ---------- marquee of devices ---------- */
+.lp-marquee {
+  mask-image: linear-gradient(90deg, transparent 0, #000 9%, #000 91%, transparent 100%);
+}
+.lp-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: lp-marquee 38s linear infinite;
+}
+.lp-marquee:hover .lp-marquee-track,
+.lp-marquee:focus-within .lp-marquee-track {
+  animation-play-state: paused;
+}
+
+/* ---------- section motion ---------- */
+.lp-breathe {
+  animation: lp-breathe 4.5s ease-in-out infinite;
+}
+.lp-scan {
+  animation: lp-scan 3.2s ease-in-out infinite;
+}
+
+/* scroll reveal: only elements motion.ts armed are hidden; `--d` staggers siblings */
+[data-reveal='armed'] {
+  opacity: 0;
+  transform: translateY(26px) scale(0.985);
+}
+[data-reveal='in'] {
+  transition:
+    opacity 0.8s var(--ease-out),
+    transform 0.8s var(--ease-out);
+  transition-delay: calc(var(--d, 0) * 75ms);
+}
+/* printing (or a reader view) never shows a block that has not scrolled in yet as an empty gap */
+@media print {
+  [data-reveal='armed'] {
+    opacity: 1;
+    transform: none;
+  }
+}
+/* one-shot animations that wait for their block to be revealed */
+[data-reveal='armed'] .lp-on-reveal {
+  animation-play-state: paused;
+}
+.lp-on-reveal.lp-steps-line {
+  transform-origin: left center;
+  animation: lp-grow-x 1.6s var(--ease-out) 0.35s both;
+}
+.lp-on-reveal.lp-pop {
+  animation: lp-pop 0.7s var(--ease-spring) both;
+  animation-delay: calc(var(--t, 0) * 1ms);
+}
+.lp-on-reveal.lp-press-once {
+  animation: lp-press-once 0.6s ease-in-out both;
+  animation-delay: calc(var(--t, 0) * 1ms);
+}
+.lp-on-reveal.lp-slide {
+  animation: lp-slide 0.8s var(--ease-out) both;
+  animation-delay: calc(var(--t, 0) * 1ms);
+}
+.lp-on-reveal.lp-grow-x {
+  animation-delay: 0.3s;
+}
+
+/* cards: lift and a soft mint edge on hover */
+.lp-card {
+  transition:
+    transform 0.3s var(--ease-out),
+    box-shadow 0.3s var(--ease-out),
+    border-color 0.3s;
+}
+.lp-card:hover {
+  transform: translateY(-4px);
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+  box-shadow: 0 24px 48px -28px color-mix(in srgb, var(--primary) 55%, transparent);
+}
+.lp-card:hover .lp-icon {
+  background: var(--primary);
+  color: var(--on-primary);
+  transform: rotate(-6deg) scale(1.06);
+}
+.lp-icon {
+  transition:
+    background-color 0.3s,
+    color 0.3s,
+    transform 0.3s var(--ease-spring);
+}
+
+.lp-arrow {
+  transition: transform 0.25s var(--ease-out);
+}
+a:hover > .lp-arrow,
+a:focus-visible > .lp-arrow {
+  transform: translateX(4px);
+}
+
+/* FAQ: the answer slides open where the browser can animate to height:auto */
+.lp-faq {
+  interpolate-size: allow-keywords;
+}
+.lp-faq details::details-content {
+  block-size: 0;
+  overflow: hidden;
+  transition:
+    block-size 0.35s var(--ease-out),
+    content-visibility 0.35s allow-discrete;
+}
+.lp-faq details[open]::details-content {
+  block-size: auto;
+}
+.lp-faq summary .lp-plus {
+  transition: transform 0.3s var(--ease-out);
+}
+.lp-faq details[open] summary .lp-plus {
+  transform: rotate(45deg);
+}
+
+/* ---------- motion switches ---------- */
+.lp:not([data-motion='on']) .lp-loop,
+.lp:not([data-motion='on']) .lp-grad-text,
+.lp:not([data-motion='on']) .lp-live::after,
+.lp:not([data-motion='on']) .lp-aurora > i,
+.lp:not([data-motion='on']) .lp-marquee-track {
+  animation: none;
+}
+.lp:not([data-motion='on']) .lp-marquee {
+  mask-image: none;
+}
+.lp:not([data-motion='on']) .lp-marquee-track {
+  width: auto;
+  justify-content: center;
+}
+.lp:not([data-motion='on']) .lp-marquee-dup {
+  display: none;
+}
+.lp:not([data-motion='on']) .lp-marquee-track > ul {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+/* hero scrolled away or tab in the background: loops hold still (no work off screen) */
+.lp [data-visible='false'] .lp-loop,
+.lp [data-visible='false'] .lp-aurora > i,
+.lp [data-visible='false'] .lp-grad-text {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lp .lp-loop,
+  .lp .lp-grad-text,
+  .lp .lp-live::after,
+  .lp .lp-aurora > i,
+  .lp .lp-marquee-track {
+    animation: none;
+  }
+  .lp .lp-card:hover,
+  .lp .lp-card:hover .lp-icon {
+    transform: none;
+  }
+}
+
+/* ---------- keyframes ---------- */
+@keyframes lp-drift-a {
+  to {
+    transform: translate(-18%, 14%) scale(1.15);
+  }
+}
+@keyframes lp-drift-b {
+  to {
+    transform: translate(22%, -12%) scale(1.2);
+  }
+}
+@keyframes lp-drift-c {
+  to {
+    transform: translate(-12%, -20%) scale(0.9);
+  }
+}
+@keyframes lp-shine {
+  to {
+    background-position: -220% 0;
+  }
+}
+@keyframes lp-ping {
+  0% {
+    transform: scale(1);
+    opacity: 0.7;
+  }
+  80%,
+  100% {
+    transform: scale(3.2);
+    opacity: 0;
+  }
+}
+@keyframes lp-rise {
+  from {
+    opacity: 0;
+    transform: translateY(22px);
+  }
+}
+@keyframes lp-card-in {
+  from {
+    transform: translateY(46px) rotate(-1.5deg) scale(0.96);
+  }
+}
+@keyframes lp-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+@keyframes lp-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes lp-grow-x {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes lp-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-12px);
+  }
+}
+@keyframes lp-notif {
+  0%,
+  6% {
+    visibility: hidden;
+    transform: translateY(28px) scale(0.92);
+  }
+  7% {
+    visibility: visible;
+    transform: translateY(28px) scale(0.92);
+  }
+  14% {
+    transform: translateY(-4px) scale(1.02);
+  }
+  18%,
+  88% {
+    visibility: visible;
+    transform: none;
+  }
+  94%,
+  100% {
+    visibility: hidden;
+    transform: translateY(14px) scale(0.96);
+  }
+}
+@keyframes lp-press {
+  0%,
+  38% {
+    transform: none;
+    box-shadow: none;
+  }
+  41% {
+    transform: scale(0.9);
+    box-shadow: 0 0 0 6px rgba(98, 227, 210, 0.35);
+  }
+  45%,
+  100% {
+    transform: none;
+    box-shadow: none;
+  }
+}
+@keyframes lp-taken {
+  0%,
+  46% {
+    visibility: hidden;
+    transform: translateY(18px) scale(0.9);
+  }
+  47% {
+    visibility: visible;
+    transform: translateY(18px) scale(0.9);
+  }
+  53% {
+    transform: translateY(-3px) scale(1.03);
+  }
+  57%,
+  88% {
+    visibility: visible;
+    transform: none;
+  }
+  94%,
+  100% {
+    visibility: hidden;
+    transform: translateY(10px) scale(0.96);
+  }
+}
+@keyframes lp-scroll-line {
+  to {
+    transform: translateX(-50%);
+  }
+}
+@keyframes lp-marquee {
+  to {
+    transform: translateX(-50%);
+  }
+}
+@keyframes lp-breathe {
+  0%,
+  100% {
+    text-shadow: 0 0 18px rgba(255, 69, 58, 0.25);
+  }
+  50% {
+    text-shadow:
+      0 0 34px rgba(255, 69, 58, 0.7),
+      0 0 4px rgba(255, 69, 58, 0.5);
+  }
+}
+@keyframes lp-scan {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(100%);
+  }
+}
+@keyframes lp-pop {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.92);
+  }
+}
+@keyframes lp-press-once {
+  0%,
+  100% {
+    transform: none;
+  }
+  45% {
+    transform: scale(0.9);
+  }
+}
+@keyframes lp-slide {
+  from {
+    opacity: 0;
+    transform: translateX(-18px);
+  }
+}

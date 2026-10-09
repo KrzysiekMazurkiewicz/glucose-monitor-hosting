@@ -546,6 +546,8 @@
   "l2_hero_b": "Your own Nightscout in minutes.",
   "l2_hero_p": "We run Nightscout for you – open-source software that shows data from Libre, Dexcom, AAPS, Loop or xDrip+ on any device. No servers, databases or terminals. Several people on one account.",
   "l2_meta_setup": "Set up in minutes",
+  "l2_motion_pause": "Pause animations",
+  "l2_motion_play": "Play animations",
   "l2_soon_badge": "Soon",
   "l2_soon_h": "Coming soon to GlucareHub",
   "l2_soon_p": "We are working on these. They are not available yet – we will let you know when they are ready.",

@@ -8,9 +8,11 @@ export function PageHeading({
   title,
   children,
   className,
+  id,
   announceTitle = true,
 }: {
   title: string;
+  id?: string;
   children?: ReactNode;
   className?: string;
   announceTitle?: boolean;
@@ -20,5 +22,5 @@ export function PageHeading({
   useEffect(() => {
     if (announceTitle) announce(title);
   }, [announce, announceTitle, title]);
-  return <h1 className={cn('mb-4 text-[clamp(1.7rem,3.5vw,2.4rem)]', className)}>{title}{children}</h1>;
+  return <h1 id={id} className={cn('mb-4 text-[clamp(1.7rem,3.5vw,2.4rem)]', className)}>{title}{children}</h1>;
 }
