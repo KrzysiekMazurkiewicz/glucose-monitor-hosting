@@ -6,6 +6,7 @@ import { activityResponse, agp, dailyProfiles, dayPart, insights, localClock, me
 import { findLiveSub } from './customer.js';
 import { ProblemError } from './errors.js';
 import { ARCHIVE_DAYS } from './glucose.js';
+import { hasEntitlement } from './plans.js';
 import { dailyTherapy } from './therapy.js';
 
 /*
@@ -139,12 +140,13 @@ export interface JournalItem {
   nightscout?: { state: 'none' | 'pending' | 'synced'; syncedAt: string | null; error: string | null };
 }
 
-async function itemsFor(ctx: Ctx, t: Target, accountId: string, from: number, to: number): Promise<JournalItem[]> {
+/** `nightscout` = false: same własne wpisy (opis posiłku z pętli zostaje własnym wpisem posiłku) */
+async function itemsFor(ctx: Ctx, t: Target, accountId: string, from: number, to: number, nightscout = true): Promise<JournalItem[]> {
   const own = (await ctx.db.query(
     `SELECT * FROM journal_entries WHERE account_id=$1 AND subscription_id=$2 AND at >= $3 AND at <= $4 ORDER BY at DESC`,
     [accountId, t.subscriptionId, new Date(from), new Date(to)],
   )).rows as EntryRow[];
-  const ns = t.instanceId
+  const ns = t.instanceId && nightscout
     ? (await ctx.db.query(`SELECT at, kind, carbs, insulin, minutes, text FROM ns_treatments WHERE instance_id=$1 AND at >= $2 AND at <= $3 ORDER BY at DESC`, [t.instanceId, new Date(from), new Date(to)])).rows
     : [];
   const nsItems: JournalItem[] = ns.map((r) => ({
@@ -222,13 +224,17 @@ function summarize(items: JournalItem[], days: number, timeZone: string) {
 }
 
 // ------------------------------------------------------------------------------------------------ dziennik
+/**
+ * Osoba bez ekranu Dziennika (`screen_journal`) widzi swoje wpisy tylko do odczytu, żeby wybrać wpis do usunięcia (decyzja właściciela 9.10.2026):
+ * same własne wpisy, bez wpisów z Nightscouta i bez reakcji cukru – to płatna część ekranu, którą pętla uzupełnia sama.
+ */
 export async function listJournal(ctx: Ctx, accountId: string, q: z.infer<typeof journalQuery>) {
   const t = await target(ctx, accountId, q.subscriptionId);
   const now = ctx.clock.now().getTime();
   const from = now - q.days * DAY;
-  const all = await itemsFor(ctx, t, accountId, from, now + DAY);
-  const pts = await readings(ctx, t.instanceId, from - DAY, now);
-  const analysed = withResponses(all, pts, now);
+  const full = await hasEntitlement(ctx.db, t.subscriptionId, 'screen_journal', ctx.clock.now());
+  const all = await itemsFor(ctx, t, accountId, from, now + DAY, full);
+  const analysed = full ? withResponses(all, await readings(ctx, t.instanceId, from - DAY, now), now) : all;
   const allTags = (await ctx.db.query(
     `SELECT tg, count(*)::int AS n FROM journal_entries, unnest(tags) AS tg WHERE account_id=$1 AND subscription_id=$2 GROUP BY tg ORDER BY n DESC, tg LIMIT 30`,
     [accountId, t.subscriptionId],
@@ -420,6 +426,15 @@ export async function exportCsv(ctx: Ctx, accountId: string, q: z.infer<typeof r
 }
 
 // ------------------------------------------------------------------------------------------------ pytania do lekarza
+/**
+ * GET /v1/me/visit-questions – same pytania osoby, bez reszty Raportów: osoba bez `screen_reports` widzi je tylko do odczytu i usuwa wybrane
+ * (decyzja właściciela 9.10.2026). Ta sama lista co `questions` w GET /v1/me/reports.
+ */
+export async function listVisitQuestions(ctx: Ctx, accountId: string, subscriptionId?: string) {
+  const t = await target(ctx, accountId, subscriptionId);
+  return { subscriptionId: t.subscriptionId, items: await listQuestions(ctx, accountId, t.subscriptionId) };
+}
+
 async function listQuestions(ctx: Ctx, accountId: string, subscriptionId: string) {
   const r = await ctx.db.query(
     `SELECT id, text, done_at, created_at FROM visit_questions WHERE account_id=$1 AND subscription_id=$2

@@ -12,10 +12,12 @@
  *      `{ param: 'id', owner }` – osoba zasobu z `:id`.
  *    Osoba albo zasób spoza konta i nie-UUID: bramka milczy, a trasa odpowiada jak dotąd (404 / 422), więc odpowiedź nic nie mówi o innych kontach.
  *    `allow` – treść, która tylko coś wyłącza (alarm, ciszę nocną, dyżury, przypomnienie) albo zmienia reguły bezpłatne, przechodzi bez ekranu.
- *  - `{ service, screens? }` – ekran sprawdza serwis (ICE, leki i pomiary, tryby); AAPS ma klucz `aaps_build`, nie ekran.
+ *  - `{ service, screens? }` – ekran sprawdza serwis (ICE, leki i pomiary, tryby; odczyt Dziennika bez ekranu to same własne wpisy); AAPS ma klucz
+ *    `aaps_build`, nie ekran.
  *  - `{ open }` – plan tej trasy nie blokuje, z powodem. Zasada (decyzja koordynatora 8.10.2026): funkcja planu blokuje tworzenie i używanie płatnej
  *    funkcji, ale nigdy wyłączenia i usunięcia alarmów, kanałów i odbiorców, odwołania linku, pobrania własnych danych (CSV), usunięcia danych i konta
- *    (RODO), płatności, subskrypcji i ustawień konta: rodzina po obniżeniu planu ma móc wyłączyć alarmy i zabrać dane.
+ *    (RODO), płatności, subskrypcji i ustawień konta: rodzina po obniżeniu planu ma móc wyłączyć alarmy i zabrać dane. Decyzje właściciela 9.10.2026:
+ *    usunięcie pojedynczego wpisu (Dziennik, pytania do lekarza, Leki) i odczyt własnych wpisów tylko do odczytu też zawsze; Źródła danych poza planem.
  */
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -81,10 +83,13 @@ const ACCOUNT = 'ustawienia konta: zawsze';
 const RECIPIENTS = 'odbiorcy i kanały alarmów: drugi opiekun i alarm „brak danych” są bez planu (decyzja właściciela 5.10.2026); wyłączenie i usunięcie zawsze';
 const REVOKE = 'odwołanie linku publicznego: zawsze (prywatność)';
 const CSV = 'pobranie własnych danych (CSV): zawsze, także po obniżeniu planu';
-const MEDS = 'meds.ts entitledTarget: screen_meds osoby z zapytania albo zasobu przy każdym odczycie i zapisie';
+const MEDS = 'meds.ts entitledTarget: screen_meds osoby z zapytania albo zasobu przy każdym dodaniu i zmianie (odczyt i usunięcie bez ekranu)';
 const MODES = 'modes.ts personFor: screen_modes osoby z zapytania przy każdym odczycie i zapisie';
 const ICE = 'ice.ts: screen_ice osoby z zapytania (lista bez osoby: tylko osoby z ekranem)';
 const AAPS = 'AAPS ma klucz aaps_build, nie ekran: zlecenie buildu sprawdza services/aaps/service.ts per osoba, cały zakres ma bramkę regionu (routes/aaps.ts)';
+const DELETE_ENTRY = 'usunięcie pojedynczego wpisu (własne dane rodziny): zawsze, także bez ekranu (decyzja właściciela 9.10.2026)';
+const READ_ENTRIES = 'odczyt własnych wpisów tylko do odczytu, żeby wybrać wpis do usunięcia: zawsze (decyzja właściciela 9.10.2026)';
+const SOURCES = 'Źródła danych są poza planem, jak alarm „brak danych”: bez odczytów nie ma alarmów (decyzja właściciela 9.10.2026)';
 const ENTRY = ['journal', 'today', 'therapy'] as const; // wpis Dziennika dodaje się i zmienia z Dziennika, z Dziś i z Terapii (EntryDialog)
 
 /** Trasa klienta (`METODA wzorzec`) → decyzja. Kolejność jak w routes/me.ts i routes/aaps.ts. */
@@ -109,27 +114,27 @@ export const SCREEN_ROUTES: Readonly<Record<string, ScreenRoute>> = {
   'GET /v1/me/payments': { open: BILLING },
   'GET /v1/me/glucose': { open: `${START}: ekran Start pokazuje te same skróty glukozy wszystkich osób (Dziś czyta je też)` },
   'GET /v1/me/meal-cards': { screens: ['meals'], person: 'query' },
-  'GET /v1/me/journal': { screens: ['journal'], person: 'query' },
+  'GET /v1/me/journal': { service: `journal.ts listJournal: bez screen_journal ${READ_ENTRIES} – same wpisy osoby, bez wpisów z Nightscouta i reakcji cukru` },
   'POST /v1/me/journal': { screens: ENTRY, person: 'query' },
   'PATCH /v1/me/journal/:id': { screens: ENTRY, person: { param: 'id', owner: 'journal_entries' } },
-  'DELETE /v1/me/journal/:id': { screens: ENTRY, person: { param: 'id', owner: 'journal_entries' } },
-  'GET /v1/me/meds': { service: MEDS, screens: ['meds'] },
+  'DELETE /v1/me/journal/:id': { open: DELETE_ENTRY },
+  'GET /v1/me/meds': { open: `${READ_ENTRIES}; zapis sprawdza meds.ts` },
   'GET /v1/me/meds/export.csv': { open: CSV },
   'POST /v1/me/meds/medications': { service: MEDS, screens: ['meds'] },
   'PATCH /v1/me/meds/medications/:id': { service: MEDS, screens: ['meds'] },
-  'DELETE /v1/me/meds/medications/:id': { service: MEDS, screens: ['meds'] },
+  'DELETE /v1/me/meds/medications/:id': { open: DELETE_ENTRY },
   'POST /v1/me/meds/intakes': { service: MEDS, screens: ['meds'] },
   'PATCH /v1/me/meds/intakes/:id': { service: MEDS, screens: ['meds'] },
-  'DELETE /v1/me/meds/intakes/:id': { service: MEDS, screens: ['meds'] },
+  'DELETE /v1/me/meds/intakes/:id': { open: DELETE_ENTRY },
   'POST /v1/me/meds/readings': { service: MEDS, screens: ['meds'] },
   'PATCH /v1/me/meds/readings/:id': { service: MEDS, screens: ['meds'] },
-  'DELETE /v1/me/meds/readings/:id': { service: MEDS, screens: ['meds'] },
+  'DELETE /v1/me/meds/readings/:id': { open: DELETE_ENTRY },
   'GET /v1/me/reports': { screens: ['reports'], person: 'query' },
   'GET /v1/me/reports/export.csv': { open: CSV },
-  'GET /v1/me/data-sources': { screens: ['sources'], person: 'account' },
-  'PUT /v1/me/data-source': { screens: ['sources'], person: 'query' },
-  'POST /v1/me/data-source/check': { screens: ['sources'], person: 'query' },
-  'GET /v1/me/data-source/uploader': { screens: ['sources'], person: 'query' },
+  'GET /v1/me/data-sources': { open: SOURCES },
+  'PUT /v1/me/data-source': { open: SOURCES },
+  'POST /v1/me/data-source/check': { open: SOURCES },
+  'GET /v1/me/data-source/uploader': { open: SOURCES },
   'GET /v1/me/gear': { screens: ['gear'], person: 'account' },
   'PUT /v1/me/gear/item': { screens: ['gear'], person: 'query' },
   'POST /v1/me/gear/delivery': { screens: ['gear'], person: 'query' },
@@ -171,9 +176,10 @@ export const SCREEN_ROUTES: Readonly<Record<string, ScreenRoute>> = {
   'PUT /v1/me/instance/preferences': { open: `${START}: ustawienia osoby (dziennik w Nightscoucie) na ekranie Osoby` },
   'GET /v1/me/therapy': { screens: ['therapy'], person: 'query' },
   'PUT /v1/me/therapy/profile': { screens: ['therapy'], person: 'query' },
+  'GET /v1/me/visit-questions': { open: `${READ_ENTRIES}: same pytania do lekarza, bez reszty płatnego ekranu Raportów` },
   'POST /v1/me/visit-questions': { screens: ['reports'], person: 'query' },
   'PATCH /v1/me/visit-questions/:id': { screens: ['reports'], person: { param: 'id', owner: 'visit_questions' } },
-  'DELETE /v1/me/visit-questions/:id': { screens: ['reports'], person: { param: 'id', owner: 'visit_questions' } },
+  'DELETE /v1/me/visit-questions/:id': { open: DELETE_ENTRY },
   'GET /v1/me/onboarding': { open: `${START}: Pierwsze kroki` },
   'PUT /v1/me/onboarding': { open: `${START}: Pierwsze kroki` },
   'POST /v1/me/onboarding/no-data-alarm': { open: 'alarm „brak danych” ma każdy klient, niezależnie od planu (decyzja właściciela 5.10.2026)' },

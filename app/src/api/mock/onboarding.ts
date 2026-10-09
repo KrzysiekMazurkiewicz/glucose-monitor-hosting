@@ -30,9 +30,7 @@ export const emptyOnboarding = (): MockOnboarding => ({ dismissedAt: null, compl
 export interface PersonFacts {
   subscriptionId: string;
   subdomain: string;
-  /** the plan has the Źródła danych screen (the no-data alarm and the second caregiver do not depend on the plan) */
-  screenSources: boolean;
-  /** the plan has the Dyżury screen (the on-call step is shown for such a person) */
+  /** the plan has the Dyżury screen (the on-call step is shown for such a person; the source, the no-data alarm and the second caregiver do not depend on the plan) */
   screenShifts: boolean;
   /** the last reading of this person (ISO), null = none yet */
   lastReadingAt: string | null;
@@ -86,11 +84,11 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
 
   steps.push(base('person', false, none ? 'todo' : 'done'));
 
-  const forSources = f.persons.filter((p) => p.screenSources);
-  if (none || forSources.length) {
-    const missing = forSources.filter((p) => !freshReading(p, f.now));
+  // every person, whatever the plan: Data sources are outside the plan, like the no-data alarm (owner's decision 9.10.2026)
+  {
+    const missing = f.persons.filter((p) => !freshReading(p, f.now));
     const step = base('source', false, !none && !missing.length ? 'done' : 'todo');
-    step.people = { done: forSources.length - missing.length, total: forSources.length };
+    step.people = { done: f.persons.length - missing.length, total: f.persons.length };
     if (missing[0]) step.next = { subscriptionId: missing[0].subscriptionId, subdomain: missing[0].subdomain, source: { ...missing[0].source, lastReadingAt: missing[0].lastReadingAt } };
     steps.push(step);
   }

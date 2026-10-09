@@ -118,6 +118,7 @@ import type {
   UpgradeRequest,
   UpgradeResponseDto,
   VisitQuestionDto,
+  VisitQuestionsDto,
   AdminPlanDto,
   AdminPlanUpdate,
   AlertPersonDto,
@@ -216,9 +217,12 @@ function fail(code: ProblemCode, status: number, title: string, extra: Partial<P
   throw new ApiError(makeProblem(code, status, title, extra));
 }
 
+/** the person has one of the screens (`screen_<key>`) */
+const hasScreen = (sub: SubscriptionDto, ...screens: string[]) => screens.some((k) => (sub.entitlements ?? []).some((e) => e.key === `screen_${k}`));
+
 /** backend `api/screen-gate.ts` (AUD-027): 403 `screen_not_entitled` with the key of the first screen when the person has none of the screens of the call */
 function screenOf(sub: SubscriptionDto, ...screens: [string, ...string[]]): void {
-  if (screens.some((k) => (sub.entitlements ?? []).some((e) => e.key === `screen_${k}`))) return;
+  if (hasScreen(sub, ...screens)) return;
   fail('screen_not_entitled', 403, `This subscription does not include the ${screens[0]} screen`, { feature: `screen_${screens[0]}` });
 }
 
@@ -1398,8 +1402,8 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     if (q.days !== undefined && (q.days < 1 || q.days > 90 || !Number.isInteger(q.days))) invalid([{ field: 'days', code: 'too_big' }]);
     const slot = this.slotOf(q.subscriptionId);
-    screenOf(slot.subscription, 'journal');
-    return structuredClone(buildJournal(slot, this.ownEntries(slot.subscription.id), q, Date.now()));
+    // like the backend: without the Logbook screen the own entries alone, read-only (owner's decision 9.10.2026)
+    return structuredClone(buildJournal(slot, this.ownEntries(slot.subscription.id), q, Date.now(), hasScreen(slot.subscription, 'journal')));
   }
 
   async listMealCards(q: { subscriptionId?: string; days?: number }, o?: CallOptions): Promise<MealCardsDto> {
@@ -1454,9 +1458,8 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     this.requireSession();
+    // deleting one entry needs no screen (owner's decision 9.10.2026); an entry of another account is a 404, like the backend
     const { list, index } = this.findEntry(id);
-    const owner = this.subById(this.subOfEntry(id));
-    if (owner) screenOf(owner, 'journal', 'today', 'therapy');
     list.splice(index, 1);
     this.persist(this.db);
   }
@@ -1468,19 +1471,21 @@ export class MockApi implements GlucoApi {
     return (this.db.meds[subId] ??= emptyMeds());
   }
 
-  /** the person, with the backend's check on EVERY read and write: 403 `screen_not_entitled` without the `screen_meds` entitlement */
+  /** the person, with the backend's check on EVERY addition and change: 403 `screen_not_entitled` without the `screen_meds` entitlement */
   private medsSlot(subscriptionId?: string): { subscription: SubscriptionDto; instance: InstanceDto | null } {
     const slot = this.slotOf(subscriptionId);
-    if (!(slot.subscription.entitlements ?? []).some((e) => e.key === 'screen_meds')) fail('screen_not_entitled', 403, 'This subscription does not include the meds screen');
+    // with `feature`, like the backend's 403 (assertScreenEntitled)
+    screenOf(slot.subscription, 'meds');
     return slot;
   }
 
-  /** a record of the account by id (any person of the account); unknown ids → 404 with the code of its kind */
-  private medsFind(kind: 'medications' | 'intakes' | 'readings', id: string): { subId: string; state: MockMeds; index: number } {
+  /** a record of the account by id (any person of the account); unknown ids → 404 with the code of its kind. `change` = false: deleting, no screen needed */
+  private medsFind(kind: 'medications' | 'intakes' | 'readings', id: string, change = true): { subId: string; state: MockMeds; index: number } {
     for (const [subId, state] of Object.entries(this.db.meds ?? {})) {
       const index = (state[kind] as { id: string }[]).findIndex((x) => x.id === id);
       if (index >= 0) {
-        this.medsSlot(subId);
+        if (change) this.medsSlot(subId);
+        else this.slotOf(subId);
         return { subId, state, index };
       }
     }
@@ -1507,7 +1512,8 @@ export class MockApi implements GlucoApi {
 
   async getMeds(q: { subscriptionId?: string; from?: string; to?: string; days?: number; kinds?: MedsFilterKind[] }, o?: CallOptions): Promise<MedsViewDto> {
     await this.gate(o);
-    const slot = this.medsSlot(q.subscriptionId);
+    // like the backend: the view also without `screen_meds`, read-only (owner's decision 9.10.2026)
+    const slot = this.slotOf(q.subscriptionId);
     if (q.days !== undefined && (!Number.isInteger(q.days) || q.days < 1 || q.days > 366)) invalid([{ field: 'days', code: 'custom', message: 'days must be 1 to 366' }]);
     const kinds = parseKinds(q.kinds);
     if (kinds.bad.length) invalid([{ field: 'kinds', code: 'custom', message: `unknown kind(s): ${kinds.bad.join(', ')}` }]);
@@ -1556,7 +1562,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     this.requireSession();
-    const { state, index } = this.medsFind('medications', id);
+    const { state, index } = this.medsFind('medications', id, false);
     if (state.intakes.some((i) => i.medicationId === id)) fail('medication_in_use', 409, 'This medication has recorded intakes: archive it instead of deleting');
     state.medications.splice(index, 1);
     this.persist(this.db);
@@ -1605,7 +1611,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     this.requireSession();
-    const { state, index } = this.medsFind('intakes', id);
+    const { state, index } = this.medsFind('intakes', id, false);
     state.intakes.splice(index, 1);
     this.persist(this.db);
   }
@@ -1662,7 +1668,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     this.requireSession();
-    const { state, index } = this.medsFind('readings', id);
+    const { state, index } = this.medsFind('readings', id, false);
     state.readings.splice(index, 1);
     this.persist(this.db);
   }
@@ -1771,10 +1777,10 @@ export class MockApi implements GlucoApi {
     return { ok: true };
   }
 
+  /** Data sources are outside the plan, like the no-data alarm (owner's decision 9.10.2026): no screen check on any of the four calls */
   async listDataSources(o?: CallOptions): Promise<DataSourcesDto> {
     await this.gate(o);
     this.requireSession();
-    this.accountScreen('sources');
     return { items: this.slots().filter((s) => s.instance).map((s) => this.sourceView(s)), regions: { linkup: MockApi.LINKUP_REGIONS, dexcomshare: MockApi.DEXCOM_REGIONS } };
   }
 
@@ -1782,7 +1788,6 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
-    screenOf(slot.subscription, 'sources');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     if (slot.instance.state !== 'online') fail('instance_not_running', 409, 'The Nightscout of this person is not running – resume it first');
     const id = slot.subscription.id;
@@ -1814,7 +1819,6 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
-    screenOf(slot.subscription, 'sources');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const d = this.db.dataSources?.[slot.subscription.id];
     if (d && d.kind !== 'uploader') {
@@ -1829,7 +1833,6 @@ export class MockApi implements GlucoApi {
   async getUploaderConfig(subscriptionId?: string, o?: CallOptions): Promise<UploaderConfigDto> {
     await this.gate(o);
     const slot = this.slotOf(subscriptionId);
-    screenOf(slot.subscription, 'sources');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const apiSecret = `demo-secret-${slot.instance.subdomain}`;
     const host = slot.instance.url.replace(/^https:\/\//, '');
@@ -2722,7 +2725,6 @@ export class MockApi implements GlucoApi {
       return {
         subscriptionId: s.subscription.id,
         subdomain: s.instance!.subdomain,
-        screenSources: screen('screen_sources'),
         screenShifts: screen('screen_shifts'),
         lastReadingAt: src.lastReadingAt,
         source: { configured: src.configured, health: src.health, errorCode: src.errorCode ?? null },
@@ -3309,15 +3311,24 @@ export class MockApi implements GlucoApi {
     return buildCsv(slot, this.ownEntries(slot.subscription.id), q.days ?? 14, Date.now());
   }
 
-  private findQuestion(id: string): { list: VisitQuestionDto[]; index: number } {
+  /** `change` = false: deleting, no Reports screen needed (owner's decision 9.10.2026) */
+  private findQuestion(id: string, change = true): { list: VisitQuestionDto[]; index: number } {
     for (const [sub, list] of Object.entries(this.db.questions ?? {})) {
       const index = list.findIndex((x) => x.id === id);
       if (index < 0) continue;
       const owner = this.subById(sub);
-      if (owner) screenOf(owner, 'reports');
+      if (owner && change) screenOf(owner, 'reports');
       return { list, index };
     }
     return fail('question_not_found', 404, 'No such question');
+  }
+
+  /** like the backend: the questions alone (open first, at most 50), also without `screen_reports` – read-only, without the rest of the report */
+  async listVisitQuestions(subscriptionId?: string, o?: CallOptions): Promise<VisitQuestionsDto> {
+    await this.gate(o);
+    const slot = this.slotOf(subscriptionId);
+    const items = [...(this.db.questions?.[slot.subscription.id] ?? [])].sort((a, b) => Number(a.done) - Number(b.done) || a.createdAt.localeCompare(b.createdAt));
+    return structuredClone({ subscriptionId: slot.subscription.id, items: items.slice(0, 50) });
   }
 
   async addVisitQuestion(text: string, subscriptionId?: string): Promise<VisitQuestionDto> {
@@ -3350,7 +3361,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     this.requireSession();
-    const { list, index } = this.findQuestion(id);
+    const { list, index } = this.findQuestion(id, false);
     list.splice(index, 1);
     this.persist(this.db);
   }

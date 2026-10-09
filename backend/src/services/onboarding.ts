@@ -20,9 +20,9 @@ import { liveSubscriptionSql } from './live-subscriptions.js';
  *   5. aplikacja: subskrypcja push na co najmniej jednym urządzeniu (`pushDevices`); bez kluczy VAPID na serwerze (`pushAvailable` false)
  *      liczy się tryb standalone zgłoszony przez przeglądarkę (`installed`), jak dotąd;
  *   6. dyżury (rodzina): grafik Dyżurów włączony; krok widoczny, gdy któraś osoba ma ekran Dyżurów w planie (także bez bota Telegrama: dyżur ma sens przy odbiorcach dowolnego kanału).
- * - Kroki per osoba (źródło, alarm) są ukończone, gdy ma je KAŻDA osoba konta mająca dany ekran w planie; `people` mówi „x z y”,
+ * - Kroki per osoba (źródło, alarm) są ukończone, gdy ma je KAŻDA osoba konta; `people` mówi „x z y”,
  *   a `next` wskazuje pierwszą osobę, której brakuje (deep link). Kroki konta: drugi opiekun, aplikacja, dyżury.
- * - Krok „źródło” wymaga ekranu `screen_sources`; gdy żadna osoba konta go nie ma w planie, krok jest ukryty, nie „zablokowany”.
+ * - Krok „źródło” NIE zależy od planu: Źródła danych są poza planem, jak alarm „brak danych” (decyzja właściciela 9.10.2026).
  *   Alarm „brak danych” i drugi opiekun NIE zależą od planu (decyzja właściciela 5.10.2026): to zabezpieczenie przed cichą awarią, które ma
  *   mieć każdy klient, a pełne ustawienia powiadomień (progi, eskalacje) zostają funkcją planu. Drugi opiekun jest zawsze widoczny:
  *   odbiorcę da się dodać SMS-em albo e-mailem także bez bota Telegrama (P15); zaproszenie do Telegrama (`pendingInvite`) tylko z botem.
@@ -109,18 +109,16 @@ interface PersonRow {
   sub_id: string;
   instance_id: string;
   subdomain: string;
-  ent_sources: boolean;
   ent_shifts: boolean;
   last_reading_at: Date | null;
 }
 
-/** osoby konta jak w Powiadomieniach i Źródłach danych (bez usuniętych i bez RODO w toku), z ekranami źródeł i dyżurów z planu oraz chwilą ostatniego odczytu */
+/** osoby konta jak w Powiadomieniach i Źródłach danych (bez usuniętych i bez RODO w toku), z ekranem dyżurów z planu oraz chwilą ostatniego odczytu */
 async function personsOf(ctx: Ctx, accountId: string, now: Date): Promise<PersonRow[]> {
   const ent = (key: string) =>
     `EXISTS (SELECT 1 FROM subscription_entitlements e WHERE e.subscription_id = s.id AND e.feature_key = '${key}' AND (e.valid_until IS NULL OR e.valid_until > $2))`;
   return (await ctx.db.query(
     `SELECT s.id AS sub_id, i.id AS instance_id, i.subdomain,
-            ${ent('screen_sources')} AS ent_sources,
             ${ent('screen_shifts')} AS ent_shifts,
             (SELECT max(r.at) FROM glucose_readings r WHERE r.instance_id = i.id) AS last_reading_at
        FROM subscriptions s JOIN instances i ON i.subscription_id = s.id AND i.status <> 'deleted'
@@ -207,12 +205,12 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
   // 1. osoba: zawsze widoczna (jednostki i strefa czasowa są obowiązkowe przy zamówieniu)
   steps.push(base('person', false, none ? 'todo' : 'done'));
 
-  // 2. źródło danych: odczyt w ostatnich 24 h (sam zapis źródła niczego nie dowodzi; stary odczyt = „ostatni odczyt X temu”)
-  const forSources = persons.filter((p) => p.ent_sources);
-  if (none || forSources.length) {
-    const missing = forSources.filter((p) => !freshReading(p, now));
+  // 2. źródło danych: odczyt w ostatnich 24 h (sam zapis źródła niczego nie dowodzi; stary odczyt = „ostatni odczyt X temu”); dla każdej osoby,
+  // niezależnie od planu (Źródła danych poza planem, decyzja właściciela 9.10.2026)
+  {
+    const missing = persons.filter((p) => !freshReading(p, now));
     const step = base('source', false, !none && !missing.length ? 'done' : 'todo');
-    step.people = { done: forSources.length - missing.length, total: forSources.length };
+    step.people = { done: persons.length - missing.length, total: persons.length };
     if (missing[0]) {
       const view = (await listDataSources(ctx, accountId)).items.find((i) => i.subscriptionId === missing[0]!.sub_id);
       step.next = {

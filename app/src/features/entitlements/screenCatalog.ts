@@ -19,10 +19,22 @@ export const AAPS_FEATURE_KEY = 'aaps_build';
 
 const ALWAYS = new Set(['start', 'people', 'billing']);
 /**
+ * Screens outside the plan (owner's decision 9.10.2026): Data sources, like the "no data" alarm – without readings no alarm comes. Every person has
+ * them whatever the plan; the key stays a plan feature (the admin's matrix and the plan cards list it), it just never locks anything.
+ */
+const OUTSIDE_PLAN = new Set(['sources']);
+/**
  * Screens with a part every person keeps whatever the plan: Notifications (the "no data" and urgent-low alarms, recipients and channels – owner's
- * decision 5.10.2026; switching any alarm off too). Such a screen lists every person; the server refuses only the paid settings of a person without it.
+ * decision 5.10.2026; switching any alarm off too). Such a screen is always open in the menu and behind ScreenGate, also when nobody has it
+ * (owner's decision 9.10.2026), and lists every person; the paid settings of a person without it show locked and the server refuses them.
  */
 const FREE_PART = new Set(['alerts']);
+/**
+ * Screens whose entries a person without the screen keeps (owner's decision 9.10.2026): Logbook, Medication & readings and the visit questions of
+ * Reports – read-only, and any single entry can be deleted; adding and changing need the plan. Such a screen opens for every person and shows
+ * itself what the plan locks; the menu keeps the plan badge.
+ */
+const KEEPS_ENTRIES = new Set(['journal', 'meds', 'reports']);
 
 export interface ScreenNavItem {
   k: string;
@@ -92,8 +104,16 @@ export function isAlwaysNav(navKey: string): boolean {
   return ALWAYS.has(navKey);
 }
 
+export function isOutsidePlan(navKey: string): boolean {
+  return OUTSIDE_PLAN.has(navKey);
+}
+
 export function hasFreePart(navKey: string): boolean {
   return FREE_PART.has(navKey);
+}
+
+export function keepsEntries(navKey: string): boolean {
+  return KEEPS_ENTRIES.has(navKey);
 }
 
 export function screenFeatureDto(navKey: string): { key: string; labelPl: string; labelEn: string } {

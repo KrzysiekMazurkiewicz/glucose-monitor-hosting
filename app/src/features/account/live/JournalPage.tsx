@@ -3,19 +3,23 @@ import { Link } from 'react-router';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
-import type { InstancePrefsDto, JournalDto, JournalEntryDto, JournalKind } from '@/api/types';
+import { toProblem } from '@/api/problem';
+import type { InstancePrefsDto, JournalDto, JournalEntryDto, JournalKind, ProblemDetails } from '@/api/types';
+import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
+import { ReadOnlyNotice } from '@/features/entitlements/ReadOnlyNotice';
 import { useAsync } from '@/lib/async';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
+import { ConfirmDelete } from './ConfirmDelete';
 import { EntryDialog, KIND_COLOR, KINDS } from './EntryDialog';
 import { useAccountMe, useNow } from './hooks';
 import { journalText, type JournalText } from './journalText';
 import { fmtValue } from './model';
-import { PersonPicker, usePerson } from './PersonPicker';
+import { PersonPicker, useEntriesPerson } from './PersonPicker';
 import { withMicroGroups } from './journalModel';
 import { nsText } from './nsText';
 import { fill } from './text';
@@ -24,6 +28,8 @@ import { fill } from './text';
  * Dziennik (journal) – the "Moje konto v4" journal: filter chips, entries grouped by day (own entries editable,
  * Nightscout ones read-only), each meal / workout with the measured glucose response, and an analysis column
  * (per-day totals, response to meals by time of day and tag, biggest rises, activity). GET /v1/me/journal.
+ * A person whose plan lacks the Logbook keeps their own entries read-only (owner's decision 9.10.2026): the server sends them alone, without the
+ * Nightscout ones and the response; no new entry, no edit, no analysis – any entry can be deleted.
  */
 
 const RANGES = [7, 14, 30] as const;
@@ -45,19 +51,38 @@ export function JournalPage() {
   const lang = i18n.language;
   const T = journalText(lang);
   const api = useApi();
+  const { toast } = useLive();
   const me = useAccountMe();
   const now = useNow(60_000);
-  const person = usePerson(me.data);
+  const person = useEntriesPerson(me.data, 'journal');
   const subId = person.picked?.sub.id;
+  const readOnly = person.readOnly;
   const [kind, setKind] = useState<JournalKind | 'all'>('all');
   const [days, setDays] = useState<(typeof RANGES)[number]>(7);
   const [dialog, setDialog] = useState<{ entry: JournalEntryDto | null; attachAt?: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const prefs = useAsync<InstancePrefsDto | null>((signal) => (subId ? api.getInstancePrefs(subId, { signal }).catch(() => null) : Promise.resolve(null)), [api, subId]);
   const N = nsText(lang).journal;
-  const journal = useAsync<JournalDto | null>((signal) => (subId ? api.getJournal({ subscriptionId: subId, days }, { signal }) : Promise.resolve(null)), [api, subId, days]);
+  // asked once the plans say who has the Logbook: the default person is the first who has it
+  const journal = useAsync<JournalDto | null>((signal) => (subId && !person.pending ? api.getJournal({ subscriptionId: subId, days }, { signal }) : Promise.resolve(null)), [api, subId, days, person.pending]);
   // answers kept from the previous person while the new one loads are no answers: never shown under this person's name (AUD-168)
   const j = journal.data && journal.data.subscriptionId === subId ? journal.data : null;
   const pr = prefs.data && prefs.data.subscriptionId === subId ? prefs.data : null;
+
+  /** read-only: deleting one own entry needs no plan (owner's decision 9.10.2026) */
+  async function remove(e: JournalEntryDto) {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await api.deleteJournalEntry(e.id);
+      toast(T.dialog.deleted);
+      journal.reload();
+    } catch (err) {
+      setProblem(toProblem(err));
+    }
+    setBusy(false);
+  }
 
   const heading = (
     <div className="flex flex-wrap items-end justify-between gap-4">
@@ -67,7 +92,7 @@ export function JournalPage() {
       </div>
       <div className="flex flex-wrap items-center gap-2.5">
         <PersonPicker label={T.person} {...person} />
-        {subId ? (
+        {subId && !person.pending && !readOnly ? (
           <button type="button" onClick={() => setDialog({ entry: null })} data-testid="journal-new" className="h-10 whitespace-nowrap rounded-[11px] bg-primary px-4 text-[0.875rem] font-bold text-primary-foreground hover:bg-primary-hover">
             {T.journal.newEntry}
           </button>
@@ -77,14 +102,14 @@ export function JournalPage() {
   );
 
   let body: React.ReactNode;
-  if ((me.status === 'loading' && !me.data) || (journal.status === 'loading' && !j)) {
+  if ((me.status === 'loading' && !me.data) || (subId && person.pending) || (journal.status === 'loading' && !j)) {
     body = <div aria-busy="true" className="grid gap-3"><Skeleton className="h-10 w-2/3" /><Skeleton className="h-48 w-full" /></div>;
   } else if (me.status === 'error' && !me.data) {
     body = <ProblemAlert problem={me.error} onRetry={me.reload} />;
   } else if (journal.status === 'error' && !j) {
     body = <ProblemAlert problem={journal.error} onRetry={journal.reload} />;
   } else if (!j) {
-    body = <EmptyCard T={T} />;
+    body = <EmptyCard T={T} readOnly={readOnly} />;
   } else {
     const items = kind === 'all' ? j.items : j.items.filter((i) => i.kind === kind);
     body = (
@@ -107,18 +132,23 @@ export function JournalPage() {
           </div>
           <Seg label={T.journal.range} items={RANGES} value={days} onChange={setDays} format={(v) => fill(T.journal.days, { n: v })} />
         </div>
-        <p className="m-0 flex items-start gap-2 text-[0.8rem] text-g-high" data-testid="journal-ns-note">
-          <Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>
-            {!pr ? T.journal.readOnlyNote : !pr.journalToNightscout ? N.noteOff : pr.valuesActive ? N.noteValues : N.noteText}{' '}
-            {pr ? <>{N.readOnly} <Link to={`/dashboard/people${subId ? `?i=${subId}` : ''}`} className="font-semibold">{N.settings}</Link></> : null}
-          </span>
-        </p>
+        {!readOnly ? (
+          <p className="m-0 flex items-start gap-2 text-[0.8rem] text-g-high" data-testid="journal-ns-note">
+            <Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>
+              {!pr ? T.journal.readOnlyNote : !pr.journalToNightscout ? N.noteOff : pr.valuesActive ? N.noteValues : N.noteText}{' '}
+              {pr ? <>{N.readOnly} <Link to={`/dashboard/people${subId ? `?i=${subId}` : ''}`} className="font-semibold">{N.settings}</Link></> : null}
+            </span>
+          </p>
+        ) : null}
         <div className="flex flex-wrap items-start gap-5">
           <div className="flex min-w-0 flex-[2_1_480px] flex-col gap-5" data-testid="journal-list">
-            {items.length ? <DayGroups items={items} j={j} lang={lang} T={T} now={now} onEdit={(e) => setDialog({ entry: e })} onDescribe={(at) => setDialog({ entry: null, attachAt: at })} /> : <EmptyCard T={T} />}
+            {items.length ? (
+              <DayGroups items={items} j={j} lang={lang} T={T} now={now} onEdit={(e) => setDialog({ entry: e })} onDescribe={(at) => setDialog({ entry: null, attachAt: at })}
+                readOnly={readOnly} busy={busy} onDelete={(e) => void remove(e)} />
+            ) : <EmptyCard T={T} readOnly={readOnly} />}
           </div>
-          <Analysis j={j} lang={lang} T={T} />
+          {!readOnly ? <Analysis j={j} lang={lang} T={T} /> : null}
         </div>
       </>
     );
@@ -128,6 +158,8 @@ export function JournalPage() {
     <AccountShell current="journal" me={me.data}>
       <div className="flex flex-col gap-5" data-testid="journal">
         {heading}
+        {readOnly ? <ReadOnlyNotice access={person.access} text={t('gate_ro_entries')} /> : null}
+        {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
         {body}
       </div>
       {dialog ? (
@@ -149,12 +181,13 @@ export function JournalPage() {
   );
 }
 
-function EmptyCard({ T }: { T: JournalText }) {
+function EmptyCard({ T, readOnly }: { T: JournalText; readOnly: boolean }) {
   return (
     <section className="flex flex-col items-start gap-2 rounded-xl border border-dashed border-border bg-surface p-6" data-testid="journal-empty">
       <BookOpen aria-hidden="true" className="h-6 w-6 text-primary" />
       <h2 className="m-0 text-[1rem] font-bold">{T.journal.emptyH}</h2>
-      <p className="m-0 max-w-[36em] text-[0.875rem] text-muted">{T.journal.emptyP}</p>
+      {/* read-only: nothing can be logged, so no invitation to log */}
+      {!readOnly ? <p className="m-0 max-w-[36em] text-[0.875rem] text-muted">{T.journal.emptyP}</p> : null}
     </section>
   );
 }
@@ -164,7 +197,11 @@ function useGlu(units: 'mg/dl' | 'mmol', lang: string) {
   return (v: number) => `${fmtValue(v, units, lang)} ${units === 'mmol' ? 'mmol/L' : 'mg/dL'}`;
 }
 
-function DayGroups({ items, j, lang, T, now, onEdit, onDescribe }: { items: JournalEntryDto[]; j: JournalDto; lang: string; T: JournalText; now: number; onEdit: (e: JournalEntryDto) => void; onDescribe: (at: string) => void }) {
+function DayGroups({ items, j, lang, T, now, onEdit, onDescribe, readOnly, busy, onDelete }: {
+  items: JournalEntryDto[]; j: JournalDto; lang: string; T: JournalText; now: number; onEdit: (e: JournalEntryDto) => void; onDescribe: (at: string) => void;
+  /** the person's plan lacks the Logbook: own entries get "Delete" instead of "Edit" */
+  readOnly: boolean; busy: boolean; onDelete: (e: JournalEntryDto) => void;
+}) {
   const N = nsText(lang).journal;
   const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: j.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const dayLabel = new Intl.DateTimeFormat(lang, { timeZone: j.timeZone, weekday: 'long', day: 'numeric', month: 'long' });
@@ -302,7 +339,12 @@ function DayGroups({ items, j, lang, T, now, onEdit, onDescribe }: { items: Jour
                           {e.nightscout.state === 'synced' ? N.synced : e.nightscout.error ? N.failing : N.pending}
                         </span>
                       ) : null}
-                      {e.editable ? (
+                      {readOnly ? (
+                        e.source === 'own' ? (
+                          <ConfirmDelete text={T.dialog.delete} label={`${T.dialog.delete}: ${title}`} ask={T.dialog.confirmDelete} yes={T.dialog.confirmYes} cancel={T.dialog.cancel}
+                            busy={busy} onDelete={() => onDelete(e)} testId="journal-entry-delete" />
+                        ) : null
+                      ) : e.editable ? (
                         <button type="button" onClick={() => onEdit(e)} className="text-[0.8rem] font-semibold text-primary hover:underline" aria-label={`${s.edit}: ${title}`}>{s.edit}</button>
                       ) : e.annotationId ? (
                         <>
