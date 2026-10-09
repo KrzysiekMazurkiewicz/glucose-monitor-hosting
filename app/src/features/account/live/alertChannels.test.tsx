@@ -260,6 +260,86 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     expect((await api.getAlerts()).channels.push.devices).toBe(0);
   });
 
+  it('kosz kanału SMS, e-mail i Telegram też pyta najpierw (decyzja właściciela 9.10.2026): Anuluj nic nie usuwa, „Usuń” usuwa tylko ten kanał; przy ostatnim kanale pytanie mówi, że alarm do osoby nie dojdzie', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedCustomer(db));
+    const uncle = await api.addAlertRecipient({ name: 'Wujek Tadek', locale: null, units: null, channel: { kind: 'sms', address: '+48 600 700 800' } });
+    await api.addAlertChannel(uncle.id, { kind: 'email', address: 'wujek@example.test' });
+    await api.createTelegramLink(uncle.id);
+    const channels = () => api.getAlerts().then((a) => a.recipients.find((r) => r.id === uncle.id)!.channels);
+    const ids = Object.fromEntries((await channels()).map((c) => [c.kind, c.id]));
+    expect(Object.keys(ids).sort()).toEqual(['email', 'sms', 'telegram']);
+    const del = vi.spyOn(api, 'deleteAlertChannel');
+    renderApp('/dashboard/alerts', api);
+    const list = await screen.findByTestId('alerts-recipients');
+    const trash = (ch: string) => within(list).getByRole('button', { name: `Usuń kanał ${ch}: Wujek Tadek` });
+    const confirmFor = async (ch: string) => {
+      await user.click(trash(ch));
+      const ask = await screen.findByTestId('alerts-remove-confirm');
+      await waitFor(() => expect(within(ask).getByTestId('alerts-remove-cancel')).toHaveFocus());
+      return ask;
+    };
+
+    // SMS: the question names the person, the number and what bringing it back takes; Cancel keeps the channel
+    let ask = await confirmFor('SMS');
+    expect(ask).toHaveTextContent('Usunąć kanał SMS: Wujek Tadek?');
+    expect(ask).toHaveTextContent('+48•••800');
+    expect(ask).toHaveTextContent('potwierdzić kodem z SMS-a');
+    expect(ask).not.toHaveTextContent('jedyny kanał');
+    await user.click(within(ask).getByTestId('alerts-remove-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('alerts-remove-confirm')).not.toBeInTheDocument());
+    expect(del).not.toHaveBeenCalled();
+    expect((await channels()).map((c) => c.kind).sort()).toEqual(['email', 'sms', 'telegram']);
+    // „Usuń” removes the SMS channel only
+    await user.click(within(await confirmFor('SMS')).getByTestId('alerts-remove-go'));
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
+    expect(del).toHaveBeenLastCalledWith(uncle.id, ids.sms);
+    await waitFor(() => expect(within(list).queryByTestId('alerts-channel-sms')).not.toBeInTheDocument());
+
+    // e-mail: Cancel keeps it, „Usuń” removes it
+    ask = await confirmFor('E-mail');
+    expect(ask).toHaveTextContent('wu•••@example.test');
+    await user.click(within(ask).getByTestId('alerts-remove-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('alerts-remove-confirm')).not.toBeInTheDocument());
+    expect(del).toHaveBeenCalledTimes(1);
+    await user.click(within(await confirmFor('E-mail')).getByTestId('alerts-remove-go'));
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(2));
+    expect(del).toHaveBeenLastCalledWith(uncle.id, ids.email);
+
+    // Telegram, now the only channel: the question says no alarm will reach the person; Cancel keeps it, „Usuń” removes it
+    ask = await confirmFor('Telegram');
+    expect(ask).toHaveTextContent('nowy link');
+    expect(ask).toHaveTextContent('To jedyny kanał tej osoby');
+    await user.click(within(ask).getByTestId('alerts-remove-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('alerts-remove-confirm')).not.toBeInTheDocument());
+    expect(del).toHaveBeenCalledTimes(2);
+    expect((await channels()).map((c) => c.kind)).toEqual(['telegram']);
+    await user.click(within(await confirmFor('Telegram')).getByTestId('alerts-remove-go'));
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(3));
+    expect(del).toHaveBeenLastCalledWith(uncle.id, ids.telegram);
+    expect(await channels()).toEqual([]);
+  });
+
+  it('the channel question in English and German comes from the page copy, not from the Polish text', async () => {
+    for (const [lang, title] of [['en', 'Remove the SMS channel of Uncle Ted?'], ['de', 'SMS-Kanal von Uncle Ted entfernen?']] as const) {
+      await setupI18n(lang);
+      const user = userEvent.setup();
+      const api = makeApi((db) => seedCustomer(db));
+      await api.addAlertRecipient({ name: 'Uncle Ted', locale: null, units: null, channel: { kind: 'sms', address: '+44 7700 900123' } });
+      const del = vi.spyOn(api, 'deleteAlertChannel');
+      const view = renderApp('/dashboard/alerts', api);
+      const list = await screen.findByTestId('alerts-recipients');
+      await user.click(within(within(list).getByTestId('alerts-channel-sms')).getAllByRole('button').at(-1)!);
+      const ask = await screen.findByTestId('alerts-remove-confirm');
+      expect(ask, lang).toHaveTextContent(title);
+      expect(ask, lang).not.toHaveTextContent('Usunąć');
+      await user.click(within(ask).getByTestId('alerts-remove-cancel'));
+      expect(del).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  });
+
   it('a push channel without devices (AUD-026): the owner shows a warning, and a test alarm puts "skipped (no devices)" for push in the history', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();

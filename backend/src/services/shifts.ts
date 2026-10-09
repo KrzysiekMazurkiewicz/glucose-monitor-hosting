@@ -14,6 +14,7 @@ import { pushCanSend, smsAvailable } from './alert-channels.js';
  * do osoby na dyżurze, o ile ma pilny kanał dla reguły (push, SMS albo Telegram; sam e-mail nie jest kanałem pilnym, więc osoba tylko z e-mailem
  * alarmu nie przejmuje: alerts.ts `dutyFor`); bez „Zajmuję się” po `escalateMin` minutach (albo gdy nie dało się jej dostarczyć) – do
  * wszystkich (alerts.ts). Bardzo niski cukier i brak danych domyślnie od razu do wszystkich. Pusty dyżur = wszyscy.
+ * Grafik działa tylko dla alarmów osób z ekranem Dyżurów (`screen_shifts`); alarm osoby bez niego idzie od razu do wszystkich (alerts.ts `screenSql`).
  * Raport z nocy: rano (początek dyżuru dziennego) krótkie podsumowanie nocy każdej osoby w Telegramie i push (kanały bezpłatne).
  * Godziny w strefie konta; dyżur nocny należy do dnia, w którym się zaczyna (pon 22:00 → wt 7:00 = noc poniedziałku).
  */
@@ -333,10 +334,12 @@ export async function sendNightReports(ctx: Ctx, opts: { maxAccounts?: number; b
     const from = zonedTime(night, s.night_start, tz);
     const to = zonedTime(lc.day, s.day_start, tz);
     const insts = (await ctx.db.query(
-      `SELECT i.id, i.subdomain, i.settings FROM instances i JOIN subscriptions sub ON sub.id = i.subscription_id
+      `SELECT i.id, i.subdomain, i.settings,
+              EXISTS (SELECT 1 FROM subscription_entitlements e WHERE e.subscription_id = i.subscription_id AND e.feature_key = 'screen_shifts' AND (e.valid_until IS NULL OR e.valid_until > $2)) AS shifts_on
+         FROM instances i JOIN subscriptions sub ON sub.id = i.subscription_id
         WHERE i.account_id=$1 AND i.status = 'running' AND sub.status <> 'deleted' ORDER BY i.created_at`,
-      [s.account_id],
-    )).rows as { id: string; subdomain: string; settings: Record<string, any> | null }[];
+      [s.account_id, now],
+    )).rows as { id: string; subdomain: string; settings: Record<string, any> | null; shifts_on: boolean }[];
     const items: { person: string; lines: string[] }[] = [];
     for (const i of insts) {
       const pts = ((await ctx.db.query(
@@ -353,8 +356,10 @@ export async function sendNightReports(ctx: Ctx, opts: { maxAccounts?: number; b
     await ctx.db.query('UPDATE shift_settings SET last_report=$2::jsonb WHERE account_id=$1', [s.account_id, JSON.stringify({ at: now.toISOString(), items })]);
     reports++;
     // adresaci: dyżur tej nocy i dzisiejszy dzienny; bez dyżurów (albo nieobsadzone) – wszyscy. Kanałami bezpłatnymi (Telegram, push).
+    // Grafik tylko wtedy, gdy każda osoba z raportu ma ekran Dyżurów: raport jest wspólny dla osób konta, a osoba bez ekranu nie ma dyżurów, więc
+    // idzie wtedy do wszystkich – raport wychodzi dalej, raczej za często niż wcale (decyzja właściciela 9.10.2026)
     let ids: string[] | null = null;
-    if (s.enabled) {
+    if (s.enabled && insts.every((i) => i.shifts_on)) {
       const roster = await rosterOf(ctx, s.account_id, addDays(night, -1));
       const on = [whoOn(roster, night, 'night').recipientId, whoOn(roster, lc.day, 'day').recipientId].filter((x): x is string => !!x);
       if (on.length) ids = [...new Set(on)];

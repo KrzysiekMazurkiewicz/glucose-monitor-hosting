@@ -62,3 +62,29 @@ describe('alertsText: push without devices and the removal questions (AUD-026, A
     }
   });
 });
+
+describe('alertsText: the channel removal question and quiet hours without the plan (owner’s decision 9.10.2026)', () => {
+  const texts = (lang: string) => {
+    const A = alertsText(lang);
+    return [A.removeAsk.channelH, A.removeAsk.telegramP, A.removeAsk.smsP, A.removeAsk.emailP, A.removeAsk.lastP, A.quietNoPlan];
+  };
+
+  it('pl, en and de each have their own text (English does not fall back to Polish, German not to English)', () => {
+    const [pl, en, de] = [texts('pl'), texts('en'), texts('de')];
+    en.forEach((t, i) => {
+      expect(pl[i], `pl #${i}`).toBeTruthy();
+      expect(t, `en #${i}`).not.toBe(pl[i]);
+      expect(de[i], `de #${i}`).not.toBe(t);
+    });
+  });
+
+  it('the channel question names the channel and the person; SMS and e-mail name the (masked) address', () => {
+    for (const lang of ['pl', 'en', 'de']) {
+      const A = alertsText(lang).removeAsk;
+      expect(A.channelH, lang).toContain('{ch}');
+      for (const p of [A.channelH, A.telegramP, A.smsP, A.emailP]) expect(p, lang).toContain('{name}');
+      expect(A.smsP, lang).toContain('{address}');
+      expect(A.emailP, lang).toContain('{address}');
+    }
+  });
+});
