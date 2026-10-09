@@ -14,6 +14,7 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Select } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
+import { useEntitlements } from '@/features/entitlements/useEntitlements';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { alertsText, type AlertsText } from './alertsText';
@@ -73,6 +74,7 @@ export function AlertsPage() {
   const A = alertsText(lang);
   const api = useApi();
   const me = useAccountMe();
+  const ent = useEntitlements(me.data);
   const { rows, picked, pick } = usePerson(me.data);
   const data = useAsync<AlertsDto>((signal) => api.getAlerts({ signal }), [api]);
   const [override, setOverride] = useState<AlertPersonDto | null>(null);
@@ -112,7 +114,7 @@ export function AlertsPage() {
                   </ul>
                 </section>
               ))}
-              <Quiet p={p} A={A} onSaved={saved} />
+              <Quiet p={p} A={A} onSaved={saved} noPlan={!ent.personAllows(p.subscriptionId, 'alerts')} />
               <History items={d.history} lang={lang} A={A} />
             </div>
             <div className="flex min-w-0 flex-col gap-5">
@@ -207,7 +209,8 @@ function RuleRow({ p, r, lang, A, channels, onSaved }: { p: AlertPersonDto; r: A
 
 /* ------------------------------------------------------------------ quiet hours */
 
-function Quiet({ p, A, onSaved }: { p: AlertPersonDto; A: AlertsText; onSaved: (x: AlertPersonDto) => void }) {
+/** `noPlan`: the person's plan has no Notifications screen – the alarm engine then ignores quiet hours (owner's decision 9.10.2026), so the page says so */
+function Quiet({ p, A, onSaved, noPlan }: { p: AlertPersonDto; A: AlertsText; onSaved: (x: AlertPersonDto) => void; noPlan: boolean }) {
   const { busy, problem, save } = useSave(onSaved, p.subscriptionId, A);
   const q = p.quiet;
   const put = (x: Partial<AlertPersonDto['quiet']>) => void save({ quiet: { ...q, ...x } });
@@ -220,6 +223,7 @@ function Quiet({ p, A, onSaved }: { p: AlertPersonDto; A: AlertsText; onSaved: (
         </div>
         <Switch on={q.enabled} label={A.quietLabel} disabled={busy} onChange={(v) => put({ enabled: v })} testId="alerts-quiet-switch" />
       </div>
+      {noPlan ? <p className="m-0 rounded-xl border border-warn bg-warn-bg px-3 py-2 text-[0.85rem]" role="note" data-testid="alerts-quiet-no-plan">{A.quietNoPlan}</p> : null}
       {q.enabled ? (
         <>
           <div className="flex flex-wrap items-center gap-3 text-[0.85rem] font-semibold">
@@ -442,9 +446,18 @@ function ChannelVerify({ A, r, c, lang, onChanged }: { A: AlertsText; r: AlertRe
   );
 }
 
+/** the question for a channel: push stands for every device of the account; Telegram, SMS and e-mail say what stops, what bringing it back takes and when it is the last one */
+function channelAsk(A: AlertsText, r: AlertRecipientDto, c: AlertChannelDto, devices: number): { title: string; body: string } {
+  const Q = A.removeAsk;
+  if (c.kind === 'push') return { title: Q.pushH, body: fill(Q.pushP, { n: devices }) };
+  const what = c.kind === 'telegram' ? Q.telegramP : c.kind === 'sms' ? Q.smsP : Q.emailP;
+  const body = fill(what, { name: r.name, address: c.address ?? c.label ?? A.ch[c.kind]! });
+  return { title: fill(Q.channelH, { ch: A.ch[c.kind]!, name: r.name }), body: r.channels.length === 1 ? `${body} ${Q.lastP}` : body };
+}
+
 /**
- * the question before removing a person or the push channel (AUD-153): what goes with it, "Cancel" first (it gets the focus) – at night the trash cans of a person and
- * of a channel sit next to each other, and the push channel stands for every device of the account
+ * the question before removing a person or a channel (AUD-153; Telegram, SMS and e-mail too – owner's decision 9.10.2026): what goes with it, "Cancel" first (it gets
+ * the focus) – at night the trash cans of a person and of a channel sit next to each other, and the push channel stands for every device of the account
  */
 function RemoveConfirm({ A, title, body, onCancel, onGo }: { A: AlertsText; title: string; body: string; onCancel: () => void; onGo: () => void }) {
   return (
@@ -535,7 +548,7 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
   const [link, setLink] = useState<{ url: string; before: number; recipientId: string | null; name: string | null } | null>(null);
   const [adding, setAdding] = useState(false);
   const [addingChannelFor, setAddingChannelFor] = useState<string | null>(null);
-  // a person or the push channel waiting for "Remove" in the question (AUD-153)
+  // a person or a channel waiting for "Remove" in the question (AUD-153)
   const [removing, setRemoving] = useState<{ r: AlertRecipientDto; c?: AlertChannelDto } | null>(null);
   const tg = d.channels.telegram;
   const sms = d.channels.sms;
@@ -564,7 +577,7 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
   const devices = d.channels.push.devices;
   const ask = removing
     ? removing.c
-      ? { title: A.removeAsk.pushH, body: fill(A.removeAsk.pushP, { n: devices }) }
+      ? channelAsk(A, removing.r, removing.c, devices)
       : { title: fill(A.removeAsk.recipientH, { name: removing.r.name }), body: [fill(A.removeAsk.recipientP, { name: removing.r.name }), removing.r.isOwner && devices > 0 ? fill(A.removeAsk.ownerP, { n: devices }) : ''].filter(Boolean).join(' ') }
     : null;
   function confirmRemove() {
@@ -603,7 +616,7 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
                 <button type="button" onClick={() => setRemoving({ r })} disabled={busy} aria-label={`${A.remove}: ${r.name}`} className="grid h-8 w-8 place-items-center rounded-[9px] border border-border text-muted hover:bg-surface2"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" /></button>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 pl-10">
-                {r.channels.length ? r.channels.map((c) => <ChannelChip key={c.id} A={A} r={r} c={c} busy={busy} onToggle={() => void toggleChannel(r, c)} onRemove={() => (c.kind === 'push' ? setRemoving({ r, c }) : void removeChannel(r, c))} />) : <span className="text-[0.75rem] text-muted" data-testid="alerts-no-channels">{A.noChannels}</span>}
+                {r.channels.length ? r.channels.map((c) => <ChannelChip key={c.id} A={A} r={r} c={c} busy={busy} onToggle={() => void toggleChannel(r, c)} onRemove={() => setRemoving({ r, c })} />) : <span className="text-[0.75rem] text-muted" data-testid="alerts-no-channels">{A.noChannels}</span>}
                 {addingChannelFor === r.id ? null : (
                   <button type="button" disabled={busy} onClick={() => { setAddingChannelFor(r.id); setAdding(false); }} aria-label={fill(A.addChannelFor, { name: r.name })} className="inline-flex h-7 items-center gap-1 rounded-full border border-dashed border-border px-2.5 text-[0.72rem] font-semibold text-muted hover:bg-surface2" data-testid="alerts-add-channel-open"><Plus aria-hidden="true" className="h-3 w-3" />{A.addChannel}</button>
                 )}

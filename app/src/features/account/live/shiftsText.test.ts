@@ -40,3 +40,15 @@ describe('shiftsText: channels of on-call', () => {
     for (const key of ['needTelegramP', 'needTelegramOff', 'enabledOff', 'esc1Hint', 'esc2', 'reportOn', 'note'] as const) expect(de[key], key).not.toBe(en[key]);
   });
 });
+
+describe('shiftsText: people outside the schedule (owner’s decision 9.10.2026)', () => {
+  it('the note names the people and says their alarms go to everyone at once, in each language of its own', () => {
+    for (const lang of LANGS) {
+      const t = shiftsText(lang).noPlan;
+      expect(t, lang).toContain('{names}');
+      expect(t, lang).toMatch(/(od razu do wszystkich|to all recipients at once|sofort an alle)/);
+    }
+    expect(shiftsText('en').noPlan).not.toBe(shiftsText('pl').noPlan);
+    expect(shiftsText('de').noPlan).not.toBe(shiftsText('en').noPlan);
+  });
+});

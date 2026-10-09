@@ -13,10 +13,13 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Select } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
+import { useEntitlements } from '@/features/entitlements/useEntitlements';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { Switch } from './AlertsPage';
+import { rowsOf } from './billingModel';
 import { useAccountMe } from './hooks';
+import { personName } from './model';
 import { shiftsText, type ShiftsText } from './shiftsText';
 import { fill } from './text';
 
@@ -47,11 +50,14 @@ export function ShiftsPage() {
   const S = shiftsText(lang);
   const api = useApi();
   const me = useAccountMe();
+  const ent = useEntitlements(me.data);
   const data = useAsync<ShiftsDto>((signal) => api.getShifts({ signal }), [api]);
   const [override, setOverride] = useState<ShiftsDto | null>(null);
   const d = override ?? data.data;
   // the schedule is made of recipients of any channel (Telegram, SMS, push, e-mail – P15): Telegram is not required; only push, SMS and Telegram take an alarm over (e-mail is not urgent)
   const ready = !!d && d.recipients.length > 0;
+  // people whose plan has no On-call screen: the backend leaves their alarms out of the schedule (to everyone at once – owner's decision 9.10.2026)
+  const outside = rowsOf(me.data).flatMap((r) => (r.instance && !ent.personAllows(r.sub.id, 'shifts') ? [personName(r.instance.subdomain)] : []));
 
   return (
     <AccountShell current="shifts" me={me.data}>
@@ -71,6 +77,7 @@ export function ShiftsPage() {
             <Link to="/dashboard/alerts" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'mt-2 no-underline')}>{S.goAlerts}</Link>
           </section>
         ) : null}
+        {d && ready && outside.length ? <p className="m-0 rounded-xl border border-warn bg-warn-bg px-4 py-3 text-[0.9rem]" role="note" data-testid="shifts-no-plan">{fill(S.noPlan, { names: outside.join(', ') })}</p> : null}
         {d && ready ? <Board d={d} S={S} lang={lang} onSaved={setOverride} /> : null}
       </div>
     </AccountShell>
