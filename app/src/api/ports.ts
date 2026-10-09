@@ -122,6 +122,7 @@ import type {
   ReadingPatch,
   ReportDto,
   VisitQuestionDto,
+  VisitQuestionsDto,
   InvoiceDto,
   JoinWaitlistRequest,
   LoginRequest,
@@ -273,16 +274,19 @@ export interface GlucoApi {
   listPayments(o?: CallOptions): Promise<PaymentDto[]>;
   /** GET /v1/me/glucose – the latest glucose snapshot of every instance of the account (oldest instance first) */
   getGlucose(o?: CallOptions): Promise<GlucoseItemDto[]>;
-  /** GET /v1/me/journal – own entries + read-only Nightscout entries with the glucose response, and a summary */
+  /**
+   * GET /v1/me/journal – own entries + read-only Nightscout entries with the glucose response, and a summary. A person without `screen_journal`
+   * gets the own entries alone, read-only (no Nightscout entries, no response; owner's decision 9.10.2026)
+   */
   getJournal(q: { subscriptionId?: string; days?: number; kind?: JournalKind }, o?: CallOptions): Promise<JournalDto>;
   /** POST /v1/me/journal (Idempotency-Key optional) */
   createJournalEntry(input: JournalEntryInput, key?: string, subscriptionId?: string): Promise<JournalEntryDto>;
   /** PATCH /v1/me/journal/{id} (own entries only) */
   updateJournalEntry(id: string, patch: JournalEntryPatch): Promise<JournalEntryDto>;
-  /** DELETE /v1/me/journal/{id} */
+  /** DELETE /v1/me/journal/{id} – also without the screen (owner's decision 9.10.2026) */
   deleteJournalEntry(id: string): Promise<void>;
   /**
-   * Health › Leki i pomiary (plan feature screen_meds, 403 screen_not_entitled without it).
+   * Health › Leki i pomiary (plan feature screen_meds: adding and changing are 403 screen_not_entitled without it; the view and deleting are not).
    * GET /v1/me/meds – the person's medications, the entries in a range (intakes, readings, HbA1c from the Journal) and the last intake of each medication.
    * Range: `from`/`to` (ISO, at most 366 days) or the last `days`; `kinds` filters. Nothing here is sent to Nightscout.
    */
@@ -314,7 +318,7 @@ export interface GlucoApi {
   /** GET /v1/me/instance/preferences – journal in Nightscout, values, therapy reading */
   /** GET /v1/me/meal-cards – journal meals grouped by name with the averaged glucose response (Karty posiłków) */
   listMealCards(q: { subscriptionId?: string; days?: number }, o?: CallOptions): Promise<MealCardsDto>;
-  /** GET /v1/me/data-sources – where the Nightscout of every person gets readings (Konfiguracja › Źródła danych) */
+  /** GET /v1/me/data-sources – where the Nightscout of every person gets readings (Konfiguracja › Źródła danych); outside the plan, like the four data-source calls */
   listDataSources(o?: CallOptions): Promise<DataSourcesDto>;
   /** PUT /v1/me/data-source – LibreLinkUp / Dexcom Share are checked with the vendor first (422 data_source_rejected + errors[0].code) */
   setDataSource(body: DataSourceUpdate, subscriptionId?: string): Promise<DataSourceDto>;
@@ -450,11 +454,13 @@ export interface GlucoApi {
   getAapsBuilder(o?: CallOptions): Promise<AapsBuilderDto>;
   /** DELETE /v1/me/aaps/files?subscriptionId= – every APK of the person; keys stay */
   deleteAllAapsFiles(subscriptionId: string): Promise<void>;
+  /** GET /v1/me/visit-questions?subscriptionId= – the questions alone, without the report: no `screen_reports` needed (read-only, owner's decision 9.10.2026) */
+  listVisitQuestions(subscriptionId?: string, o?: CallOptions): Promise<VisitQuestionsDto>;
   /** POST /v1/me/visit-questions */
   addVisitQuestion(text: string, subscriptionId?: string): Promise<VisitQuestionDto>;
   /** PATCH /v1/me/visit-questions/{id} */
   setVisitQuestionDone(id: string, done: boolean): Promise<VisitQuestionDto>;
-  /** DELETE /v1/me/visit-questions/{id} */
+  /** DELETE /v1/me/visit-questions/{id} – also without `screen_reports` (owner's decision 9.10.2026) */
   deleteVisitQuestion(id: string): Promise<void>;
 
   /* MOCK-ONLY – "brak w backendzie" */
@@ -491,7 +497,8 @@ export interface GlucoApi {
   /** GET /v1/admin/attention (real): counts of the open cases from the server's own list of sources (events to review, failed events, failed set-ups, failed provider orders) */
   getAdminAttention(o?: CallOptions): Promise<AdminAttentionDto>;
   /**
-   * POST /v1/admin/webhooks/{id}/resolve (real) – manual review: approve = apply, reject = record without effect. `reason` is the admin's own (3–500 characters, audited).
+   * POST /v1/admin/webhooks/{id}/resolve (real) – manual review: approve = apply, reject = record without effect. `reason` is the admin's own and required for BOTH (3–500 characters after trimming, else 422 `validation_error` on
+   * `reason`; audited): the "Approve" and the "Reject" dialogs of the panel ask for it, nothing sends a fixed phrase.
    * The answer is the stored event: an approval that left the event in `manual_review` has `resolution: null` (nothing changed). 409 `not_in_review` when somebody was first.
    */
   resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<AdminWebhookResolutionDto>;

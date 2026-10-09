@@ -4,12 +4,13 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { InsightDto, ProblemDetails, ReportDto, VisitQuestionDto } from '@/api/types';
+import type { InsightDto, ProblemDetails, ReportDto, VisitQuestionDto, VisitQuestionsDto } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
+import { UpgradePrompt } from '@/features/entitlements/UpgradePrompt';
 import { useAsync } from '@/lib/async';
 import { formatDate } from '@/lib/format';
 import { tl } from '@/lib/i18nHelpers';
@@ -17,7 +18,7 @@ import { cn } from '@/lib/utils';
 import { useAccountMe } from './hooks';
 import { journalText, type JournalText } from './journalText';
 import { fmtValue, yOf } from './model';
-import { PersonPicker, usePerson } from './PersonPicker';
+import { PersonPicker, useEntriesPerson } from './PersonPicker';
 import { therapyText } from './therapyText';
 import { fill, liveText } from './text';
 
@@ -25,6 +26,8 @@ import { fill, liveText } from './text';
  * Raporty (reports) – the "Moje konto v4" reports on real data (GET /v1/me/reports): sensor activity, time in range
  * and hypos against the previous period, GMI with the lab HbA1c, the AGP profile, daily profiles, rule-based
  * insights, therapy totals from the journal, CSV / print export and the visit preparation with questions.
+ * A person whose plan lacks Reports gets the upgrade prompt and keeps the visit questions under it (GET /v1/me/visit-questions, without the
+ * report), read-only: any of them can be deleted (owner's decision 9.10.2026).
  */
 
 const PERIODS = [14, 30, 90] as const;
@@ -50,12 +53,16 @@ export function ReportsPage() {
   const r = T.reports;
   const api = useApi();
   const me = useAccountMe();
-  const person = usePerson(me.data);
+  const person = useEntriesPerson(me.data, 'reports');
   const subId = person.picked?.sub.id;
+  // the report only for a person whose plan has it (known once the plans are): without it the server says 403
+  const full = !!subId && !person.pending && !person.readOnly;
   const [days, setDays] = useState<Period>(14);
-  const report = useAsync<ReportDto | null>((signal) => (subId ? api.getReport({ subscriptionId: subId, days }, { signal }) : Promise.resolve(null)), [api, subId, days]);
+  const report = useAsync<ReportDto | null>((signal) => (full ? api.getReport({ subscriptionId: subId, days }, { signal }) : Promise.resolve(null)), [api, subId, days, full]);
   // a report kept from the previous person while the new one loads is no report: not shown, not printed under this person's name (AUD-168)
   const rep = report.data && report.data.subscriptionId === subId ? report.data : null;
+
+  if (person.readOnly) return <UpgradePrompt navKey="reports"><KeptQuestions person={person} T={T} /></UpgradePrompt>;
 
   const heading = (
     <div className="flex flex-wrap items-end justify-between gap-4">
@@ -71,7 +78,7 @@ export function ReportsPage() {
   );
 
   let body: React.ReactNode;
-  if ((me.status === 'loading' && !me.data) || (report.status === 'loading' && !rep)) {
+  if ((me.status === 'loading' && !me.data) || (subId && person.pending) || (report.status === 'loading' && !rep)) {
     body = <div aria-busy="true" className="grid gap-3"><Skeleton className="h-24 w-full" /><Skeleton className="h-64 w-full" /></div>;
   } else if (me.status === 'error' && !me.data) {
     body = <ProblemAlert problem={me.error} onRetry={me.reload} />;
@@ -435,6 +442,58 @@ function Visit({ rep, T, glu, onQuestions }: { rep: ReportDto; T: JournalText; g
           <button type="button" onClick={() => setAdding(true)} className="no-print self-start text-[0.8rem] font-semibold text-[#7FDCB5] hover:underline" data-testid="visit-q-new">{r.addQuestion}</button>
         )}
       </div>
+    </section>
+  );
+}
+
+/**
+ * The visit questions of a person whose plan lacks Reports, under the upgrade prompt (owner's decision 9.10.2026): read-only from
+ * GET /v1/me/visit-questions (not the report), any of them can be deleted; adding and ticking need the plan. The picker reaches the other people.
+ */
+function KeptQuestions({ person, T }: { person: ReturnType<typeof useEntriesPerson>; T: JournalText }) {
+  const r = T.reports;
+  const { t } = useTranslation();
+  const api = useApi();
+  const subId = person.picked?.sub.id;
+  const list = useAsync<VisitQuestionsDto | null>((signal) => (subId ? api.listVisitQuestions(subId, { signal }) : Promise.resolve(null)), [api, subId]);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<ProblemDetails | null>(null);
+  // questions kept from the previous person while the new one loads are no answer (AUD-168)
+  const items = list.data && list.data.subscriptionId === subId ? list.data.items : [];
+  const failed = list.status === 'error' && !list.data;
+  async function remove(q: VisitQuestionDto) {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await api.deleteVisitQuestion(q.id);
+      list.reload();
+    } catch (e) {
+      setProblem(toProblem(e));
+    }
+    setBusy(false);
+  }
+  if (person.rows.length < 2 && !items.length && !failed && !problem) return null;
+  return (
+    <section className="mt-6 flex max-w-xl flex-col gap-3" aria-label={r.questionsH} data-testid="visit-questions-kept">
+      <PersonPicker label={T.person} {...person} />
+      {items.length ? (
+        <>
+          <h2 className="m-0 text-[1.05rem] font-bold">{r.questionsH}</h2>
+          <p className="m-0 text-[0.9rem] text-muted">{t('gate_ro_questions')}</p>
+          <ul className="m-0 flex list-none flex-col gap-2 p-0" data-testid="visit-questions">
+            {items.map((q) => (
+              <li key={q.id} className="flex items-start gap-2.5 rounded-[10px] border border-border bg-surface px-3 py-2.5 text-[0.875rem] leading-normal">
+                <span className={cn('flex-1', q.done && 'text-muted line-through')}>{q.text}</span>
+                <button type="button" disabled={busy} aria-label={`${r.questionDelete}: ${q.text}`} onClick={() => void remove(q)} className="grid h-6 w-6 shrink-0 place-items-center rounded text-muted hover:bg-surface2 hover:text-foreground">
+                  <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {failed ? <ProblemAlert problem={list.error} onRetry={list.reload} className="mb-0!" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
     </section>
   );
 }

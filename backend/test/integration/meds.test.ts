@@ -307,7 +307,7 @@ describe('duplikaty i idempotencja', () => {
 });
 
 describe('uprawnienie ekranu i izolacja kont', () => {
-  it('bez screen_meds każda trasa to 403 screen_not_entitled; zachowana funkcja działa, wygasła nie', async () => {
+  it('bez screen_meds dodanie i zmiana to 403 screen_not_entitled, odczyt tylko do odczytu działa (R2B-3); zachowana funkcja działa, wygasła nie', async () => {
     h = await createHarness();
     const a = await person(h);
     const m = await addMed(a);
@@ -316,17 +316,14 @@ describe('uprawnienie ekranu i izolacja kont', () => {
 
     const drop = () => h!.ctx.db.query(`DELETE FROM subscription_entitlements WHERE subscription_id=$1 AND feature_key='screen_meds'`, [a.subscriptionId]);
     await drop();
+    // usunięcie pojedynczego wpisu i odczyt bez ekranu: test/integration/screen-gate.test.ts (R2B-3, decyzja właściciela 9.10.2026)
     const denied: [string, string, unknown?][] = [
-      ['GET', '/v1/me/meds'],
       ['POST', '/v1/me/meds/medications', { name: 'x', kind: 'oral', unit: 'mg' }],
       ['PATCH', `/v1/me/meds/medications/${m.id}`, { name: 'y' }],
-      ['DELETE', `/v1/me/meds/medications/${m.id}`],
       ['POST', '/v1/me/meds/intakes', { medicationId: m.id }],
       ['PATCH', `/v1/me/meds/intakes/${intake.id}`, { dose: 5 }],
-      ['DELETE', `/v1/me/meds/intakes/${intake.id}`],
       ['POST', '/v1/me/meds/readings', { type: 'weight', value: 71 }],
       ['PATCH', `/v1/me/meds/readings/${reading.id}`, { value: 72 }],
-      ['DELETE', `/v1/me/meds/readings/${reading.id}`],
     ];
     for (const [method, url, body] of denied) {
       const r = await call(a, method, url, body, method === 'POST' ? idem() : undefined);
@@ -334,26 +331,27 @@ describe('uprawnienie ekranu i izolacja kont', () => {
       expect(r.json, `${method} ${url}`).toMatchObject({ code: 'screen_not_entitled', feature: 'screen_meds' });
     }
     expect(await n('SELECT count(*)::int AS n FROM med_intakes WHERE subscription_id=$1', [a.subscriptionId])).toBe(1); // nic nie skasowane ani dopisane
+    expect((await view(a)).items.map((i) => i.id)).toEqual([intake.id, reading.id]);
     // eksport CSV bez ekranu działa: własne dane zabiera się zawsze (decyzja koordynatora 8.10.2026, AUD-027)
     const csv = await call(a, 'GET', '/v1/me/meds/export.csv?days=30');
     expect(csv.status).toBe(200);
     expect(csv.headers['content-type']).toContain('text/csv');
 
     // zachowana do końca subskrypcji (retained) wystarcza
+    const change = () => call(a, 'PATCH', `/v1/me/meds/intakes/${intake.id}`, { dose: 5 });
     await h.ctx.db.query(`INSERT INTO subscription_entitlements(subscription_id, feature_key, source, valid_until, created_at) VALUES ($1,'screen_meds','retained',NULL,now())`, [a.subscriptionId]);
-    expect((await call(a, 'GET', '/v1/me/meds')).status).toBe(200);
-    expect((await call(a, 'DELETE', `/v1/me/meds/intakes/${intake.id}`)).status).toBe(204);
+    expect((await change()).status).toBe(200);
     // wygasła nie
     await drop();
     await h.ctx.db.query(`INSERT INTO subscription_entitlements(subscription_id, feature_key, source, valid_until, created_at) VALUES ($1,'screen_meds','plan',$2,now())`, [a.subscriptionId, new Date(h.clock.now().getTime() - 60_000)]);
-    expect((await call(a, 'GET', '/v1/me/meds')).status).toBe(403);
+    expect((await change()).status).toBe(403);
     // a przyszły termin tak
     await drop();
     await h.ctx.db.query(`INSERT INTO subscription_entitlements(subscription_id, feature_key, source, valid_until, created_at) VALUES ($1,'screen_meds','plan',$2,now())`, [a.subscriptionId, new Date(h.clock.now().getTime() + DAY)]);
-    expect((await call(a, 'GET', '/v1/me/meds')).status).toBe(200);
+    expect((await change()).status).toBe(200);
   });
 
-  it('uprawnienie dotyczy TEJ osoby (subskrypcji): druga osoba konta bez screen_meds jest zamknięta, pierwsza działa', async () => {
+  it('uprawnienie dotyczy TEJ osoby (subskrypcji): druga osoba konta bez screen_meds ma tylko odczyt, pierwsza działa', async () => {
     h = await createHarness();
     const a = await person(h);
     const m = await addMed(a);
@@ -362,10 +360,13 @@ describe('uprawnienie ekranu i izolacja kont', () => {
       `INSERT INTO subscriptions(account_id, plan_id, status, billing_mode) VALUES ($1, 'standard', 'active', 'manual_renewal') RETURNING id`,
       [a.accountId],
     )).rows[0].id as string;
-    const closed = await call(a, 'GET', `/v1/me/meds?subscriptionId=${second}`);
+    // odczyt bez ekranu (R2B-3): tylko dane drugiej osoby, nie leki pierwszej
+    const readOnly = await call(a, 'GET', `/v1/me/meds?subscriptionId=${second}`);
+    expect(readOnly.status).toBe(200);
+    expect([readOnly.json.subscriptionId, readOnly.json.medications, readOnly.json.items]).toEqual([second, [], []]);
+    const closed = await call(a, 'POST', `/v1/me/meds/medications?subscriptionId=${second}`, { name: 'x', kind: 'oral', unit: 'mg' }, idem());
     expect(closed.status).toBe(403);
     expect(closed.json).toMatchObject({ code: 'screen_not_entitled', feature: 'screen_meds' });
-    expect((await call(a, 'POST', `/v1/me/meds/medications?subscriptionId=${second}`, { name: 'x', kind: 'oral', unit: 'mg' }, idem())).status).toBe(403);
     // pierwsza osoba i jej lek działają mimo zamkniętej drugiej
     expect((await call(a, 'GET', `/v1/me/meds?subscriptionId=${a.subscriptionId}`)).status).toBe(200);
     expect((await call(a, 'POST', '/v1/me/meds/intakes', { medicationId: m.id }, idem())).status).toBe(201);

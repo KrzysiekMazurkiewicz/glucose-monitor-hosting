@@ -37,6 +37,8 @@ import { liveSubscriptionSql } from './live-subscriptions.js';
  *   jednostce. „Zajmuję się” / „Drzemka”: przyciski w Telegramie i push, odpowiedź „1” / „2” na SMS, link w e-mailu – jedno
  *   potwierdzenie zatrzymuje ponowienia na wszystkich kanałach. E-mail właściciela konta zostaje osobnym, dotychczasowym kanałem.
  *   Z włączonymi dyżurami (shifts.ts) alarm idzie najpierw do osoby na dyżurze (`only_recipient`), bez reakcji – do wszystkich.
+ *   Dyżury i godziny ciszy działają tylko dla osoby z ekranem planu, który je ustawia (`screen_shifts`, `screen_alerts`): bez niego alarm idzie od razu
+ *   do wszystkich i także w nocy (decyzja właściciela 9.10.2026, `screenSql`).
  * - SMS: koszt per konto w alert_deliveries; limit miesięczny z planu (SMS_MONTHLY_LIMITS) – po wyczerpaniu alarm idzie kanałami
  *   bezpłatnymi, panel pokazuje komunikat, a właściciel konta dostaje jedno powiadomienie; bardzo niski cukier idzie SMS-em zawsze, poza limitem
  *   (SMS_OUTSIDE_LIMIT). SMS nie niesie wartości glikemii (treść nieszyfrowana) – tylko osobę i rodzaj alarmu.
@@ -754,7 +756,18 @@ export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: stri
 
 // ------------------------------------------------------------------------------------------------ orchestrator
 
-interface InstRow { account_id: string; instance_id: string; subdomain: string; settings: Record<string, any> | null; account_tz: string | null; data: GlucoseSnapshot | null; sensor_life: number | null }
+interface InstRow {
+  account_id: string; instance_id: string; subdomain: string; settings: Record<string, any> | null; account_tz: string | null; data: GlucoseSnapshot | null; sensor_life: number | null;
+  /** osoba ma teraz ekran Dyżurów / Powiadomień (`screenSql`) */
+  shifts_on: boolean; quiet_on: boolean;
+}
+/**
+ * Warunek „subskrypcja instancji `i` ma ekran planu `key` w chwili $1”. Dyżury działają tylko dla osoby z ekranem Dyżurów, a godziny ciszy tylko z ekranem
+ * Powiadomień, który je ustawia: bez ekranu alarm idzie od razu do wszystkich i także w nocy, bo nic ukrytego przed rodziną nie może go wyciszać (decyzja
+ * właściciela 9.10.2026). Jak tryby (`screen_modes`, mode-rules.ts) – czytany co tick w zapytaniu instancji, bez osobnego zapytania na osobę ani na alarm.
+ */
+const screenSql = (key: 'screen_shifts' | 'screen_alerts') =>
+  `EXISTS (SELECT 1 FROM subscription_entitlements e WHERE e.subscription_id = i.subscription_id AND e.feature_key = '${key}' AND (e.valid_until IS NULL OR e.valid_until > $1))`;
 interface StateRow { rule: AlertRule; since: Date; last_sent_at: Date | null; last_queued_at: Date | null; snooze_until: Date | null; acked_by: string | null; acked_at: Date | null; key: string | null; routed_to: string | null; escalated_at: Date | null }
 /** reguły, które przy dyżurach (domyślnie) od razu idą do wszystkich */
 const URGENT = new Set<AlertRule>(['urgent_low', 'no_data']);
@@ -836,17 +849,20 @@ export async function evaluateAlerts(ctx: Ctx, opts: { tickId?: string } = {}): 
   }
   const rows = (await ctx.db.query(
     `SELECT i.account_id, i.id AS instance_id, i.subdomain, i.settings, a.timezone AS account_tz, g.data,
-            (SELECT life_days FROM instance_supplies s WHERE s.instance_id = i.id AND s.item = 'sensor') AS sensor_life
+            (SELECT life_days FROM instance_supplies s WHERE s.instance_id = i.id AND s.item = 'sensor') AS sensor_life,
+            ${screenSql('screen_shifts')} AS shifts_on, ${screenSql('screen_alerts')} AS quiet_on
        FROM instances i JOIN accounts a ON a.id = i.account_id JOIN glucose_snapshots g ON g.instance_id = i.id
       WHERE i.status = 'running' AND g.fetched_at IS NOT NULL`,
+    [now],
   )).rows as InstRow[];
   let queued = 0;
   const routes = new Map<string, Awaited<ReturnType<typeof alertRouting>>>();
   for (const r of rows) {
     let at: AlertRule | null = null;
     try {
-      if (!routes.has(r.account_id)) routes.set(r.account_id, await alertRouting(ctx, r.account_id, nowMs));
-      const route = routes.get(r.account_id)!;
+      // osoba bez ekranu Dyżurów: bez grafiku (route null) – alarm od razu do wszystkich, a epizod u dyżurnego eskaluje w tym ticku, jak po wyłączeniu dyżurów
+      if (r.shifts_on && !routes.has(r.account_id)) routes.set(r.account_id, await alertRouting(ctx, r.account_id, nowMs));
+      const route = r.shifts_on ? routes.get(r.account_id)! : null;
       // JEDNO miejsce, w którym ustawienia osoby łączą się z trybem: tylko progi low i high (services/mode-rules.ts), reszta bez zmian
       const mode = await loadActiveMode(ctx.db, r.instance_id, now);
       const rules = applyModeToRules(mergeRules((await ctx.db.query('SELECT * FROM alert_rules WHERE instance_id=$1', [r.instance_id])).rows as RuleRow[]), mode);
@@ -855,7 +871,8 @@ export async function evaluateAlerts(ctx: Ctx, opts: { tickId?: string } = {}): 
       const quiet = quietOf((await ctx.db.query('SELECT * FROM alert_settings WHERE instance_id=$1', [r.instance_id])).rows[0] as SettingsRow | undefined);
       const states = (await ctx.db.query('SELECT * FROM alert_state WHERE instance_id=$1', [r.instance_id])).rows as StateRow[];
       const lc = localClock(tzOf(r.settings, r.account_tz))(nowMs);
-      const quietNow = inQuiet(quiet, lc.hour * 60 + lc.minute);
+      // godziny ciszy tylko z ekranem Powiadomień osoby: bez niego żaden alarm nie czeka do rana, także przy domyślnych 22–07
+      const quietNow = r.quiet_on && inQuiet(quiet, lc.hour * 60 + lc.minute);
       const snapshot = r.data?.readings ?? [];
       // odczyty z przyszłości nie liczą się do alarmów (zostają w migawce); ślad w logu bez wartości, najwyżej raz na godzinę na instancję
       const readings = pastReadings(snapshot, nowMs);
@@ -911,6 +928,7 @@ export async function evaluateAlerts(ctx: Ctx, opts: { tickId?: string } = {}): 
           const waitMs = (route?.escalateMin ?? 0) * MIN;
           const undelivered = lastRow && (lastRow.status === 'failed' || lastRow.status === 'skipped');
           const noAnswer = !!firstSent && nowMs - new Date(firstSent).getTime() >= waitMs;
+          // bez grafiku (dyżury wyłączone albo osoba straciła ekran Dyżurów) – od razu do wszystkich
           if (undelivered || noAnswer || (!route && lastRow)) {
             // „Zajmuję się” / drzemka mogą wejść między odczytem stanu a zapisem. Jedna transakcja: eskalacja
             // tylko gdy nikt nie zajmuje się alarmem (albo potwierdzenie wygasło) i drzemka nie trwa. Inaczej wiersz eskalacji nie powstaje.
@@ -934,7 +952,7 @@ export async function evaluateAlerts(ctx: Ctx, opts: { tickId?: string } = {}): 
             if (won) {
               queued++;
               forgetHeld(r.instance_id, rule.rule);
-              ctx.log.info({ tick: opts.tickId, instance_id: r.instance_id, rule: rule.rule, why: undelivered ? 'undelivered' : 'no_answer' }, 'alerts: escalated to everyone');
+              ctx.log.info({ tick: opts.tickId, instance_id: r.instance_id, rule: rule.rule, why: undelivered ? 'undelivered' : route ? 'no_answer' : 'no_route' }, 'alerts: escalated to everyone');
             }
             continue;
           }

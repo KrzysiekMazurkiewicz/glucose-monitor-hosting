@@ -8,6 +8,8 @@ import { makeApi, renderApp, setupI18n } from '@/test/render';
  * AUD-025 (PR-22): a plan screen is counted per person from GET /v1/me `instances[].subscription.entitlements`, not from the newest person of the
  * account. The menu opens a screen when any person has it, the screen lists only the people who have it, and `?i=` of a person without it shows the
  * upgrade prompt. Notifications keep every person: the "no data" and urgent-low alarms and the recipients are free (owner's decision 5.10.2026).
+ * R2B-3 (owner's decisions 9.10.2026): Logbook, Medication and Reports keep every person too (the entries stay read-only, see readOnlyEntries.test.tsx),
+ * and Data sources are outside the plan.
  */
 
 const A = DEMO_SUB_ID;
@@ -53,13 +55,15 @@ describe('AUD-025: screen access per person', () => {
     expect(screen.queryByTestId('reports')).not.toBeInTheDocument();
   });
 
-  it('a screen lists only the people who have it: Reports has no picker (only A), Logbook keeps both', async () => {
+  it('Reports and Logbook keep both people (the entries of a person without the screen stay read-only, R2B-3); Reports opens on A, who has it', async () => {
     await setupI18n('en');
     const api = makeApi((db) => family(db));
     const first = renderApp('/dashboard/reports', api);
     expect(await screen.findByTestId('reports')).toBeInTheDocument();
     expect(screen.queryByTestId('plan-upgrade-prompt')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('person-picker')).not.toBeInTheDocument();
+    const reportsPicker = await screen.findByTestId('person-picker');
+    expect(within(reportsPicker).getAllByRole('button')).toHaveLength(2);
+    expect(within(reportsPicker).getByRole('button', { name: 'Ala' })).toHaveAttribute('aria-pressed', 'true');
     first.unmount();
     renderApp('/dashboard/journal', api);
     expect(await screen.findByTestId('journal')).toBeInTheDocument();
@@ -68,7 +72,7 @@ describe('AUD-025: screen access per person', () => {
     expect(within(picker).getByRole('button', { name: 'Bartek' })).toBeInTheDocument();
   });
 
-  it('Today, Data sources and a new share link leave out the people without the screen', async () => {
+  it('Today and a new share link leave out the people without the screen; Data sources list everybody (outside the plan, R2B-3)', async () => {
     await setupI18n('en');
     const api = makeApi((db) => family(db));
     const today = renderApp('/dashboard/today', api);
@@ -79,7 +83,7 @@ describe('AUD-025: screen access per person', () => {
 
     const sources = renderApp('/dashboard/sources', api);
     expect(await screen.findByTestId('source-ala')).toBeInTheDocument();
-    expect(screen.queryByTestId('source-bartek')).not.toBeInTheDocument();
+    expect(screen.getByTestId('source-bartek')).toBeInTheDocument();
     sources.unmount();
 
     renderApp('/dashboard/share', api);

@@ -102,6 +102,7 @@ import type {
   ReportDto,
   UpgradeResponseDto,
   VisitQuestionDto,
+  VisitQuestionsDto,
 } from './types';
 
 export interface HttpOptions {
@@ -613,6 +614,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     deleteAllAapsFiles: async (subscriptionId) => {
       await request<void>('DELETE', `/me/aaps/files${subQ(subscriptionId)}`);
     },
+    listVisitQuestions: (subscriptionId, o) => get<VisitQuestionsDto>(`/me/visit-questions${subQ(subscriptionId)}`, o),
     addVisitQuestion: (text, subscriptionId) => post<VisitQuestionDto>(`/me/visit-questions${subQ(subscriptionId)}`, { text }),
     setVisitQuestionDone: (id, done) => request<VisitQuestionDto>('PATCH', `/me/visit-questions/${encodeURIComponent(id)}`, { body: { done } }),
     deleteVisitQuestion: async (id) => {

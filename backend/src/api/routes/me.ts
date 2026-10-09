@@ -7,7 +7,7 @@ import {
 import { getGlucoseView } from '../../services/glucose.js';
 import { listMealCards, mealCardsQuery,
   addQuestion, createEntry, deleteEntry, deleteQuestion, exportCsv, getReport, journalBody, journalPatch, journalQuery, listJournal, questionBody, questionPatch,
-  reportQuery, setQuestionDone, updateEntry,
+  reportQuery, setQuestionDone, updateEntry, listVisitQuestions,
 } from '../../services/journal.js';
 import {
   createIntake, createMedication, createReading, deleteIntake, deleteMedication, deleteReading, exportMedsCsv, getMedsView, intakeBody, intakePatch, medicationBody, medicationPatch,
@@ -185,7 +185,7 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     return reply.status(204).send();
   });
 
-  // Zdrowie › Leki i pomiary (funkcja planu screen_meds, sprawdzana w serwisie przy każdej operacji). Nic stąd nie trafia do Nightscouta.
+  // Zdrowie › Leki i pomiary (funkcja planu screen_meds, sprawdzana w serwisie przy dodaniu i zmianie; odczyt i usunięcie bez niej). Nic stąd nie trafia do Nightscouta.
   app.get('/v1/me/meds', async (req) => getMedsView(ctx, principalOf(req).accountId, medsViewQuery.parse(req.query ?? {})));
   // eksport do 3 lat danych w jednym żądaniu: osobny, niski limit (jak trasy publiczne i kosztowne), nie tylko globalny
   app.get('/v1/me/meds/export.csv', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
@@ -355,7 +355,8 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/v1/me/therapy', async (req) => getTherapy(ctx, principalOf(req).accountId, therapyQuery.parse(req.query ?? {})));
   app.put('/v1/me/therapy/profile', async (req) => updateProfile(ctx, principalOf(req).accountId, subOf(req.query), profileBody.parse(req.body ?? {})));
 
-  // pytania do lekarza (przygotowanie do wizyty)
+  // pytania do lekarza (przygotowanie do wizyty); sam odczyt pytań, bez Raportów: osoba bez ekranu widzi je tylko do odczytu i usuwa wybrane
+  app.get('/v1/me/visit-questions', async (req) => listVisitQuestions(ctx, principalOf(req).accountId, subOf(req.query)));
   app.post('/v1/me/visit-questions', async (req, reply) => {
     const q = await addQuestion(ctx, principalOf(req).accountId, subOf(req.query), questionBody.parse(req.body ?? {}).text);
     return reply.status(201).send(q);

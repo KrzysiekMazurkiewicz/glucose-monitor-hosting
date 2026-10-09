@@ -13,21 +13,24 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
+import { ReadOnlyNotice } from '@/features/entitlements/ReadOnlyNotice';
 import { useAsync } from '@/lib/async';
 import { useIdempotencyKey } from '@/lib/idempotency';
 import { cn } from '@/lib/utils';
+import { ConfirmDelete } from './ConfirmDelete';
 import { useAccountMe, useNow } from './hooks';
 import { IntakeDialog, MedicationDialog, ReadingDialog, type IntakeMed } from './MedsDialogs';
 import { RANGE_PRESETS, addDays, dayKey, fmtClock, fmtDay, fmtDose, fmtHba1c, fmtReading, fmtWhen, glucoseConverted, groupByDay, nowMs, rangeFor, type RangePreset } from './medsModel';
 import { medsText, type MedsText } from './medsText';
-import { PersonPicker, usePerson } from './PersonPicker';
+import { PersonPicker, useEntriesPerson } from './PersonPicker';
 import { fill } from './text';
 
 /*
  * Zdrowie › Leki i pomiary – GET /v1/me/meds. The person's medication with a one-click intake (and "Undo"), extra readings next to glucose
  * (finger-stick glucose, weight, blood pressure, ketones, temperature) and one history by day with a date range and a type filter.
  * HbA1c comes from the Journal and stays read-only here. Nothing on this screen is sent to Nightscout. Times are UTC in the API and
- * shown on the person's clock (`timeZone` of the view).
+ * shown on the person's clock (`timeZone` of the view). A person whose plan lacks the screen keeps it read-only (owner's decision 9.10.2026):
+ * no adding, no intake, no edit or archive; an intake, a reading and a medication without intakes can be deleted, the export stays.
  */
 
 const FILTERS: readonly MedsFilterKind[] = ['intake', 'glucose', 'weight', 'blood_pressure', 'ketones', 'temperature', 'hba1c'];
@@ -61,15 +64,16 @@ type Dialog =
   | { kind: 'reading'; entry: MedsReadingItemDto | null };
 
 export function MedsPage() {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const lang = i18n.language;
   const M = medsText(lang);
   const api = useApi();
   const { toast } = useLive();
   const me = useAccountMe();
   const now = useNow(60_000);
-  const person = usePerson(me.data);
+  const person = useEntriesPerson(me.data, 'meds');
   const subId = person.picked?.sub.id;
+  const readOnly = person.readOnly;
   const browserTz = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Warsaw', []);
   const [tz, setTz] = useState(browserTz);
   const [preset, setPreset] = useState<RangePreset>('7d');
@@ -81,14 +85,16 @@ export function MedsPage() {
   const [busyMed, setBusyMed] = useState<string | null>(null);
   const [undo, setUndo] = useState<{ id: string; text: string } | null>(null);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const quickKey = useIdempotencyKey();
   const inFlight = useRef(false);
 
   const range = rangeFor(preset, anchor, tz, custom);
   const rangeOk = typeof range === 'object';
+  // asked once the plans say who has the screen: the default person is the first who has it
   const view = useAsync<MedsViewDto | null>(
-    (signal) => (subId && rangeOk ? api.getMeds({ subscriptionId: subId, from: range.from, to: range.to, ...(kind !== 'all' ? { kinds: [kind] } : {}) }, { signal }) : Promise.resolve(null)),
-    [api, subId, rangeOk ? range.from : '', rangeOk ? range.to : '', kind],
+    (signal) => (subId && rangeOk && !person.pending ? api.getMeds({ subscriptionId: subId, from: range.from, to: range.to, ...(kind !== 'all' ? { kinds: [kind] } : {}) }, { signal }) : Promise.resolve(null)),
+    [api, subId, rangeOk ? range.from : '', rangeOk ? range.to : '', kind, person.pending],
   );
   // The last good answer of THIS person stays on screen while the range is impossible (the request is not made then, `view.data` is null) and while
   // a new one loads: the controls the person is typing in are never replaced by a skeleton. Another person's answer is never shown.
@@ -173,6 +179,20 @@ export function MedsPage() {
     }
   }
 
+  /** read-only: deleting a medication without intakes, an intake or a reading needs no plan (owner's decision 9.10.2026) */
+  async function remove(run: () => Promise<void>, done: string) {
+    setDeleting(true);
+    setProblem(null);
+    try {
+      await run();
+      toast(done);
+      refresh();
+    } catch (e) {
+      setProblem(toProblem(e));
+    }
+    setDeleting(false);
+  }
+
   async function exportCsv() {
     setProblem(null);
     try {
@@ -204,7 +224,7 @@ export function MedsPage() {
         <PersonPicker label={M.person} {...person} />
         {subId ? (
           <>
-            <Button size="sm" onClick={() => setDialog({ kind: 'reading', entry: null })} data-testid="meds-add-reading"><Plus aria-hidden="true" className="h-4 w-4" />{M.addReading}</Button>
+            {!person.pending && !readOnly ? <Button size="sm" onClick={() => setDialog({ kind: 'reading', entry: null })} data-testid="meds-add-reading"><Plus aria-hidden="true" className="h-4 w-4" />{M.addReading}</Button> : null}
             <Button size="sm" variant="secondary" onClick={() => void exportCsv()} data-testid="meds-export"><Download aria-hidden="true" className="h-4 w-4" />{M.export}</Button>
           </>
         ) : null}
@@ -213,7 +233,7 @@ export function MedsPage() {
   );
 
   let body: React.ReactNode;
-  if ((me.status === 'loading' && !me.data) || (subId && view.status === 'loading' && !data && rangeOk)) {
+  if ((me.status === 'loading' && !me.data) || (subId && person.pending) || (subId && view.status === 'loading' && !data && rangeOk)) {
     body = <div aria-busy="true" className="grid gap-3"><Skeleton className="h-10 w-2/3" /><Skeleton className="h-40 w-full" /><Skeleton className="h-40 w-full" /></div>;
   } else if (me.status === 'error' && !me.data) {
     body = <ProblemAlert problem={me.error} onRetry={me.reload} />;
@@ -239,7 +259,7 @@ export function MedsPage() {
         <section className={card} aria-labelledby="meds-h" data-testid="meds-list">
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 pt-4 sm:px-5">
             <h2 id="meds-h" className="m-0 text-[1.05rem] font-bold">{M.medsH}</h2>
-            <Button size="sm" variant="secondary" onClick={() => setDialog({ kind: 'med', med: null })} data-testid="meds-add-med"><Plus aria-hidden="true" className="h-4 w-4" />{M.addMed}</Button>
+            {!readOnly ? <Button size="sm" variant="secondary" onClick={() => setDialog({ kind: 'med', med: null })} data-testid="meds-add-med"><Plus aria-hidden="true" className="h-4 w-4" />{M.addMed}</Button> : null}
           </div>
           {active.length ? (
             <ul className="m-0 mt-2 list-none p-0">
@@ -254,13 +274,20 @@ export function MedsPage() {
                       <span className="text-[0.8rem] text-muted" data-testid="med-last">{last ? fill(M.lastTaken, { when: fmtWhen(last, now, timeZone, lang) }) : M.neverTaken}</span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      {dose ? (
-                        <Button size="sm" disabled={busyMed !== null} onClick={() => void quickSave(m)} aria-label={fill(M.quickAria, { name: m.name, dose })} data-testid="med-quick">{fill(M.quick, { dose })}</Button>
+                      {readOnly ? (
+                        // a medication with intakes is archived, not deleted – a change: its intakes go first
+                        !last ? <MedDelete M={M} name={m.name} busy={deleting} onDelete={() => void remove(() => api.deleteMedication(m.id), M.dlg.deletedMed)} /> : null
                       ) : (
-                        <Button size="sm" onClick={() => setDialog({ kind: 'intake', med: asIntakeMed(m), entry: null })} aria-label={fill(M.quickNoDoseAria, { name: m.name })} data-testid="med-quick">{M.quickNoDose}</Button>
+                        <>
+                          {dose ? (
+                            <Button size="sm" disabled={busyMed !== null} onClick={() => void quickSave(m)} aria-label={fill(M.quickAria, { name: m.name, dose })} data-testid="med-quick">{fill(M.quick, { dose })}</Button>
+                          ) : (
+                            <Button size="sm" onClick={() => setDialog({ kind: 'intake', med: asIntakeMed(m), entry: null })} aria-label={fill(M.quickNoDoseAria, { name: m.name })} data-testid="med-quick">{M.quickNoDose}</Button>
+                          )}
+                          {dose ? <Button size="sm" variant="secondary" onClick={() => setDialog({ kind: 'intake', med: asIntakeMed(m), entry: null })} aria-label={fill(M.otherTimeAria, { name: m.name })} data-testid="med-other">{M.otherTime}</Button> : null}
+                          <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'med', med: m })} aria-label={fill(M.editMedAria, { name: m.name })} data-testid="med-edit"><Pencil aria-hidden="true" className="h-4 w-4" />{M.editMed}</Button>
+                        </>
                       )}
-                      {dose ? <Button size="sm" variant="secondary" onClick={() => setDialog({ kind: 'intake', med: asIntakeMed(m), entry: null })} aria-label={fill(M.otherTimeAria, { name: m.name })} data-testid="med-other">{M.otherTime}</Button> : null}
-                      <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'med', med: m })} aria-label={fill(M.editMedAria, { name: m.name })} data-testid="med-edit"><Pencil aria-hidden="true" className="h-4 w-4" />{M.editMed}</Button>
                     </div>
                   </li>
                 );
@@ -270,7 +297,7 @@ export function MedsPage() {
             <div className="flex flex-col items-start gap-2 p-5" data-testid="meds-empty">
               <Pill aria-hidden="true" className="h-6 w-6 text-primary" />
               <h3 className="m-0 text-[1rem] font-bold">{M.medsEmptyH}</h3>
-              <p className="m-0 max-w-[640px] text-[0.9rem] leading-relaxed text-muted">{M.medsEmptyP}</p>
+              {!readOnly ? <p className="m-0 max-w-[640px] text-[0.9rem] leading-relaxed text-muted">{M.medsEmptyP}</p> : null}
             </div>
           )}
           {archived.length ? (
@@ -281,8 +308,14 @@ export function MedsPage() {
                   <li key={m.id} className="flex flex-wrap items-center justify-between gap-2 py-2" data-testid="med-archived-row">
                     <span className="min-w-0 text-[0.9rem] text-muted [overflow-wrap:anywhere]">{m.name} · {M.kinds[m.kind]}</span>
                     <span className="flex gap-2">
-                      <Button size="sm" variant="secondary" onClick={() => void setArchived(m, false)} aria-label={`${M.restore}: ${m.name}`} data-testid="med-restore">{M.restore}</Button>
-                      <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'med', med: m })} aria-label={fill(M.editMedAria, { name: m.name })}><Pencil aria-hidden="true" className="h-4 w-4" />{M.editMed}</Button>
+                      {readOnly ? (
+                        !lastIntakes[m.id] ? <MedDelete M={M} name={m.name} busy={deleting} onDelete={() => void remove(() => api.deleteMedication(m.id), M.dlg.deletedMed)} /> : null
+                      ) : (
+                        <>
+                          <Button size="sm" variant="secondary" onClick={() => void setArchived(m, false)} aria-label={`${M.restore}: ${m.name}`} data-testid="med-restore">{M.restore}</Button>
+                          <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'med', med: m })} aria-label={fill(M.editMedAria, { name: m.name })}><Pencil aria-hidden="true" className="h-4 w-4" />{M.editMed}</Button>
+                        </>
+                      )}
                     </span>
                   </li>
                 ))}
@@ -327,13 +360,14 @@ export function MedsPage() {
                       const m = data.medications.find((x) => x.id === it.medicationId);
                       setDialog({ kind: 'intake', med: m ? asIntakeMed(m) : { id: it.medicationId, name: it.medication.name, unit: it.unit, defaultDose: null }, entry: it });
                     } else if (it.kind === 'reading') setDialog({ kind: 'reading', entry: it });
-                  }} />
+                  }}
+                  onDelete={readOnly ? (it) => void remove(() => (it.kind === 'intake' ? api.deleteIntake(it.id) : api.deleteReading(it.id)), M.dlg.deletedEntry) : undefined} deleting={deleting} />
                 {data.truncated ? <p className="m-0 text-[0.8rem] text-muted" data-testid="meds-truncated">{M.truncated}</p> : null}
               </>
             ) : (
               <section className={cn(card, 'items-start gap-1 border-dashed p-6')} data-testid="meds-history-empty">
                 <h3 className="m-0 text-[1rem] font-bold">{kind === 'all' ? M.emptyRange : M.emptyFilter}</h3>
-                <p className="m-0 text-[0.9rem] text-muted">{M.emptyHint}</p>
+                {!readOnly ? <p className="m-0 text-[0.9rem] text-muted">{M.emptyHint}</p> : null}
               </section>
             )
           ) : null}
@@ -346,6 +380,7 @@ export function MedsPage() {
     <AccountShell current="meds" me={me.data}>
       <div className="flex flex-col gap-5" data-testid="meds">
         {heading}
+        {readOnly ? <ReadOnlyNotice access={person.access} text={t('gate_ro_entries')} /> : null}
         <MedicalNotice />
         {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
         {undo ? (
@@ -372,7 +407,15 @@ export function MedsPage() {
   );
 }
 
-function Timeline({ items, timeZone, units, lang, M, subId, onEdit }: { items: MedsItemDto[]; timeZone: string; units: GlucoseUnit; lang: string; M: MedsText; subId: string; onEdit: (it: MedsItemDto) => void }) {
+/** "Delete" of a medication on the read-only screen, after a second click */
+function MedDelete({ M, name, busy, onDelete }: { M: MedsText; name: string; busy: boolean; onDelete: () => void }) {
+  return <ConfirmDelete text={M.dlg.delete} label={`${M.dlg.delete}: ${name}`} ask={M.dlg.confirmDelete} yes={M.dlg.confirmYes} cancel={M.dlg.cancel} busy={busy} onDelete={onDelete} testId="med-delete" />;
+}
+
+/** `onDelete` (read-only screen): an intake or a reading gets "Delete" instead of "Edit" */
+function Timeline({ items, timeZone, units, lang, M, subId, onEdit, onDelete, deleting }: {
+  items: MedsItemDto[]; timeZone: string; units: GlucoseUnit; lang: string; M: MedsText; subId: string; onEdit: (it: MedsItemDto) => void; onDelete?: (it: MedsItemDto) => void; deleting: boolean;
+}) {
   return (
     <div className="flex flex-col gap-5" data-testid="meds-timeline">
       {groupByDay(items, timeZone).map((g) => (
@@ -402,6 +445,9 @@ function Timeline({ items, timeZone, units, lang, M, subId, onEdit }: { items: M
                   </span>
                   {it.kind === 'hba1c' ? (
                     <Link to={`/dashboard/journal?i=${subId}`} className="min-h-11 content-center text-[0.8rem] font-semibold text-primary hover:underline" aria-label={`${M.editInJournal}: ${title}, ${time}`}>{M.editInJournal}</Link>
+                  ) : onDelete ? (
+                    <ConfirmDelete text={M.dlg.delete} label={`${M.dlg.delete}: ${title} ${value}, ${time}`} ask={M.dlg.confirmDelete} yes={M.dlg.confirmYes} cancel={M.dlg.cancel}
+                      busy={deleting} onDelete={() => onDelete(it)} testId="meds-entry-delete" />
                   ) : (
                     <button type="button" onClick={() => onEdit(it)} className="min-h-11 px-1 text-[0.8rem] font-semibold text-primary hover:underline" aria-label={fill(M.editAria, { what: `${title} ${value}`, time })} data-testid="meds-entry-edit">{M.edit}</button>
                   )}

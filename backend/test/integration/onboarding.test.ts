@@ -260,22 +260,23 @@ describe('drugi opiekun: co najmniej dwóch odbiorców na Telegramie', () => {
 });
 
 describe('ekrany z planu i wiele osób', () => {
-  it('bez screen_sources znika krok źródło, a alarm „brak danych” i drugi opiekun nie zależą od planu: POST alarmu działa także bez screen_alerts (wygasła funkcja też)', async () => {
+  it('krok źródło, alarm „brak danych” i drugi opiekun nie zależą od planu: bez screen_sources krok źródło zostaje, POST alarmu działa także bez screen_alerts (wygasła funkcja też)', async () => {
     h = await createHarness();
     const u = await h.signup();
     const p = await person(h, u.token, 'onb-plan');
     expect(keysOf(await get(h, u.token))).toEqual(ALL_STEPS);
 
+    // CONTRACT CHANGE (R2B-3, decyzja właściciela 9.10.2026): Źródła danych są poza planem, więc brak screen_sources nie ukrywa już kroku „źródło”
     await h.ctx.db.query(`DELETE FROM subscription_entitlements WHERE subscription_id=$1 AND feature_key='screen_sources'`, [p.subscriptionId]);
-    expect(keysOf(await get(h, u.token))).toEqual(['person', 'no_data_alarm', 'second_caregiver', 'app', 'shifts']);
+    expect(keysOf(await get(h, u.token))).toEqual(ALL_STEPS);
 
     // CONTRACT CHANGE (decyzja właściciela 5.10.2026): wygasła funkcja alarmów (valid_until w przeszłości) kiedyś ukrywała alarm i drugiego opiekuna,
     // a POST alarmu dawał 403 screen_not_entitled. Alarm „brak danych” jest teraz zabezpieczeniem dla każdego klienta, niezależnie od planu.
     await h.ctx.db.query(`UPDATE subscription_entitlements SET valid_until=$2 WHERE subscription_id=$1 AND feature_key='screen_alerts'`, [p.subscriptionId, new Date(h.clock.now().getTime() - 1000)]);
     await noData(h, u.token, p.subscriptionId, { enabled: false, telegram: true, email: true });
     const j = await get(h, u.token);
-    expect(keysOf(j)).toEqual(['person', 'no_data_alarm', 'second_caregiver', 'app', 'shifts']);
-    expect(j.total).toBe(5);
+    expect(keysOf(j)).toEqual(ALL_STEPS);
+    expect(j.total).toBe(6);
     expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'todo', people: { done: 0, total: 1 } });
     const on = await h.api('POST', '/v1/me/onboarding/no-data-alarm', { token: u.token });
     expect(on.status).toBe(200);
@@ -310,10 +311,10 @@ describe('ekrany z planu i wiele osób', () => {
     expect(await auditCount(h, 'alerts.updated')).toBe(before + 1); // tylko osoba B
     expect(stepOf(await get(h, u.token), 'no_data_alarm')).toMatchObject({ state: 'done', people: { done: 2, total: 2 } });
 
-    // osoba bez ekranu Źródła danych nie zaniża wyniku: liczą się tylko osoby z tym ekranem
+    // Źródła danych są poza planem (R2B-3): osoba bez screen_sources też musi mieć odczyty, więc liczy się do „x z y”
     await h.ctx.db.query(`DELETE FROM glucose_readings WHERE instance_id=$1`, [a.instanceId]);
     await h.ctx.db.query(`DELETE FROM subscription_entitlements WHERE subscription_id=$1 AND feature_key='screen_sources'`, [a.subscriptionId]);
-    expect(stepOf(await get(h, u.token), 'source')).toMatchObject({ state: 'done', people: { done: 1, total: 1 } });
+    expect(stepOf(await get(h, u.token), 'source')).toMatchObject({ state: 'todo', people: { done: 1, total: 2 }, next: { subscriptionId: a.subscriptionId, subdomain: 'onb-a' } });
   });
 });
 

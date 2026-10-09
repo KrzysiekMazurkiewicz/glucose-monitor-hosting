@@ -127,15 +127,18 @@ describe('AUD-027: ekrany planu sprawdza serwer', () => {
     await dropScreens(h, b.subscriptionId);
     const call = (method: string, url: string, body?: unknown) => h!.api(method, url, { token: a.token, headers: method === 'POST' ? idem() : {}, ...(body === undefined ? {} : { body }) });
 
-    for (const url of ['/v1/me/journal', '/v1/me/reports', '/v1/me/meal-cards', '/v1/me/therapy']) {
+    for (const url of ['/v1/me/reports', '/v1/me/meal-cards', '/v1/me/therapy']) {
       expect(at(await call('GET', `${url}?subscriptionId=${a.subscriptionId}`)), `A ${url}`).toMatch(/^200/);
       const rb = await call('GET', `${url}?subscriptionId=${b.subscriptionId}`);
       expect(denied(rb), `B ${url} -> ${at(rb)}`).toBe(true);
       expect(denied(await call('GET', url)), `bez osoby (domyślna = B) ${url}`).toBe(true);
     }
-    expect((await call('GET', `/v1/me/journal?subscriptionId=${b.subscriptionId}`)).json.feature).toBe('screen_journal');
+    expect((await call('GET', `/v1/me/reports?subscriptionId=${b.subscriptionId}`)).json.feature).toBe('screen_reports');
     // HEAD idzie tą samą bramką co GET
-    expect((await h.api('HEAD', `/v1/me/journal?subscriptionId=${b.subscriptionId}`, { token: a.token })).status).toBe(403);
+    expect((await h.api('HEAD', `/v1/me/reports?subscriptionId=${b.subscriptionId}`, { token: a.token })).status).toBe(403);
+    // Dziennik B bez ekranu: same własne wpisy tylko do odczytu (R2B-3), A pełny
+    expect((await call('GET', `/v1/me/journal?subscriptionId=${b.subscriptionId}`)).json.items.map((x: { id: string }) => x.id)).toEqual([resB.journal_entries]);
+    expect(at(await call('GET', `/v1/me/journal?subscriptionId=${a.subscriptionId}`))).toMatch(/^200/);
     // osoba zasobu: wpis i pytanie B zamknięte, A otwarte
     expect(denied(await call('PATCH', `/v1/me/journal/${resB.journal_entries}`, { note: 'x' }))).toBe(true);
     expect((await call('PATCH', `/v1/me/journal/${resA.journal_entries}`, { note: 'x' })).status).toBe(200);
@@ -145,7 +148,7 @@ describe('AUD-027: ekrany planu sprawdza serwer', () => {
     expect(denied(await call('POST', `/v1/me/share?subscriptionId=${b.subscriptionId}`, { label: 'x', scope: 'now', days: 1, pin: false }))).toBe(true);
     expect((await call('POST', `/v1/me/share?subscriptionId=${a.subscriptionId}`, { label: 'x', scope: 'now', days: 1, pin: false })).status).toBe(201);
     // trasa konta (lista wszystkich osób, grafik dyżurów): wystarczy, że ekran ma A
-    for (const url of ['/v1/me/gear', '/v1/me/school', '/v1/me/data-sources', '/v1/me/shifts']) expect(at(await call('GET', url)), url).toMatch(/^200/);
+    for (const url of ['/v1/me/gear', '/v1/me/school', '/v1/me/shifts']) expect(at(await call('GET', url)), url).toMatch(/^200/);
     // nikt nie ma ekranu: trasa konta też zamknięta
     await dropScreens(h, a.subscriptionId);
     const gear = await call('GET', '/v1/me/gear');
@@ -281,5 +284,149 @@ describe('SCREEN_ROUTES: jedno miejsce mapowania tras /v1/me* na ekrany planu', 
     expect(shiftsSwitchOff({ enabled: false, nightReport: false })).toBe(true);
     for (const body of [undefined, {}, { enabled: true, daysBefore: 3 }, { daysBefore: 3 }]) expect(reminderSwitchOff(body), JSON.stringify(body)).toBe(false);
     expect(reminderSwitchOff({ enabled: false, daysBefore: 3 })).toBe(true);
+  });
+});
+
+/*
+ * R2B-3 (decyzje właściciela 9.10.2026): usuwanie pojedynczych wpisów jest zawsze dozwolone, a osoba bez ekranu widzi swoje wpisy tylko do odczytu
+ * (Dziennik, pytania do lekarza, Leki); dodawanie i zmiana nadal wymagają ekranu. Źródła danych są poza planem, jak alarm „brak danych”.
+ */
+describe('R2B-3: wpisy bez ekranu tylko do odczytu z usuwaniem, Źródła danych poza planem', () => {
+  const rows = async (hh: Harness, table: string, id: string) => Number((await hh.ctx.db.query(`SELECT count(*)::int AS n FROM ${table} WHERE id=$1`, [id])).rows[0].n);
+
+  /** wpisy Leków osoby: lek z przyjęciem, lek bez historii, pomiar (zapisane, póki osoba ma ekran) */
+  async function medsOf(hh: Harness, p: { token: string; subscriptionId: string }) {
+    const q = `?subscriptionId=${p.subscriptionId}`;
+    const post = (url: string, body: unknown) => hh.api('POST', url, { token: p.token, headers: idem(), body });
+    const med = await post(`/v1/me/meds/medications${q}`, { name: 'Lek A', kind: 'oral', unit: 'mg', defaultDose: 5 });
+    expect(med.status, JSON.stringify(med.json)).toBe(201);
+    const spare = await post(`/v1/me/meds/medications${q}`, { name: 'Lek B', kind: 'oral', unit: 'mg' });
+    const intake = await post('/v1/me/meds/intakes', { medicationId: med.json.id, at: iso(hh, 5) });
+    const reading = await post(`/v1/me/meds/readings${q}`, { type: 'weight', value: 70, at: iso(hh, 6) });
+    expect([spare.status, intake.status, reading.status]).toEqual([201, 201, 201]);
+    // ciała odpowiedzi (any) z typami z kontraktu tras
+    return { medication: med.json.id as string, spare: spare.json.id as string, intake: intake.json.id as string, reading: reading.json.id as string };
+  }
+
+  it('Źródła danych poza planem: 4 trasy osoby bez ekranów nie odpowiadają 403 (osoba wskazana i domyślna)', async () => {
+    h = await createHarness();
+    const b = await person(h);
+    await dropScreens(h, b.subscriptionId);
+    const call = (method: string, url: string, body?: unknown) => h!.api(method, url, { token: b.token, ...(body === undefined ? {} : { body }) });
+    for (const q of [`?subscriptionId=${b.subscriptionId}`, '']) {
+      const list = await call('GET', '/v1/me/data-sources');
+      expect(at(list)).toMatch(/^200/);
+      expect(list.json.items.map((s: { subscriptionId: string }) => s.subscriptionId)).toEqual([b.subscriptionId]);
+      const put = await call('PUT', `/v1/me/data-source${q}`, { kind: 'uploader' });
+      expect(at(put), `PUT /v1/me/data-source${q}`).toMatch(/^200/);
+      const check = await call('POST', `/v1/me/data-source/check${q}`);
+      expect(at(check), `POST /v1/me/data-source/check${q}`).toMatch(/^200/);
+      const uploader = await call('GET', `/v1/me/data-source/uploader${q}`);
+      expect(at(uploader), `GET /v1/me/data-source/uploader${q}`).toMatch(/^200/);
+      expect(uploader.json.apiSecret).toBeTruthy();
+    }
+  });
+
+  it('Dziennik bez screen_journal: tylko własne wpisy osoby (bez Nightscouta i reakcji cukru) i usunięcie wybranego; dodanie i zmiana dalej 403; cudzy wpis 404', async () => {
+    h = await createHarness();
+    const b = await person(h);
+    h.clock.advanceDays(1);
+    await pollGlucose(h.ctx);
+    b.token = await h.tokenFor(b.accountId); // doba > TTL sesji (12 h)
+    const q = `?subscriptionId=${b.subscriptionId}`;
+    const call = (method: string, url: string, body?: unknown) => h!.api(method, url, { token: b.token, headers: method === 'POST' ? idem() : {}, ...(body === undefined ? {} : { body }) });
+    const meal = await call('POST', `/v1/me/journal${q}`, { kind: 'meal', at: iso(h, 90), title: 'Obiad', carbs: 40 });
+    const note = await call('POST', `/v1/me/journal${q}`, { kind: 'note', at: iso(h, 30), note: 'spacer' });
+    expect([meal.status, note.status]).toEqual([201, 201]);
+    const full = await call('GET', `/v1/me/journal${q}&days=2`);
+    expect(full.json.items.some((x: { source: string }) => x.source === 'nightscout'), 'z ekranem: wpisy z Nightscouta są').toBe(true);
+
+    await dropScreens(h, b.subscriptionId);
+    for (const url of [`/v1/me/journal${q}&days=2`, '/v1/me/journal?days=2']) {
+      const r = await call('GET', url);
+      expect(at(r), url).toMatch(/^200/);
+      expect(r.json.subscriptionId).toBe(b.subscriptionId);
+      expect(r.json.items.map((x: { id: string }) => x.id).sort()).toEqual([meal.json.id, note.json.id].sort());
+      expect(r.json.items.every((x: { source: string; response?: unknown }) => x.source === 'own' && x.response === undefined), url).toBe(true);
+      expect(r.json.summary.meals.analysed).toBe(0);
+    }
+    // dodanie i zmiana dalej wymagają ekranu
+    const add = await call('POST', `/v1/me/journal${q}`, { kind: 'note', at: iso(h, 5), note: 'nowy' });
+    expect(add.json, at(add)).toMatchObject({ code: 'screen_not_entitled', feature: 'screen_journal' });
+    expect(denied(await call('PATCH', `/v1/me/journal/${note.json.id}`, { note: 'zmiana' }))).toBe(true);
+    // cudzy wpis: 404 jak dotąd, nic nie znika
+    const other = await h.signup();
+    const foreign = await h.api('DELETE', `/v1/me/journal/${note.json.id}`, { token: other.token });
+    expect(at(foreign)).toBe('404 journal_entry_not_found');
+    expect(await rows(h, 'journal_entries', note.json.id)).toBe(1);
+    // usunięcie wybranego wpisu bez ekranu
+    expect((await call('DELETE', `/v1/me/journal/${note.json.id}`)).status).toBe(204);
+    expect(await rows(h, 'journal_entries', note.json.id)).toBe(0);
+    expect((await call('GET', `/v1/me/journal${q}&days=2`)).json.items.map((x: { id: string }) => x.id)).toEqual([meal.json.id]);
+  });
+
+  it('pytania do lekarza bez screen_reports: wąski odczyt samych pytań i usunięcie; dodanie, oznaczenie i reszta Raportów dalej 403; cudze 404', async () => {
+    h = await createHarness();
+    const b = await person(h);
+    const res = await resources(h, b);
+    await dropScreens(h, b.subscriptionId);
+    const q = `?subscriptionId=${b.subscriptionId}`;
+    const call = (method: string, url: string, body?: unknown) => h!.api(method, url, { token: b.token, ...(body === undefined ? {} : { body }) });
+    for (const url of [`/v1/me/visit-questions${q}`, '/v1/me/visit-questions']) {
+      const r = await call('GET', url);
+      expect(at(r), url).toMatch(/^200/);
+      expect(r.json).toMatchObject({ subscriptionId: b.subscriptionId, items: [{ id: res.visit_questions, text: 'Czy zmienić bazę?', done: false }] });
+    }
+    expect(denied(await call('GET', `/v1/me/reports${q}`)), 'reszta Raportów zostaje płatna').toBe(true);
+    expect(denied(await call('POST', `/v1/me/visit-questions${q}`, { text: 'Nowe pytanie' }))).toBe(true);
+    expect(denied(await call('PATCH', `/v1/me/visit-questions/${res.visit_questions}`, { done: true }))).toBe(true);
+    const other = await h.signup();
+    expect(at(await h.api('DELETE', `/v1/me/visit-questions/${res.visit_questions}`, { token: other.token }))).toBe('404 question_not_found');
+    expect(at(await h.api('GET', `/v1/me/visit-questions${q}`, { token: other.token }))).toBe('404 subscription_not_found');
+    expect(await rows(h, 'visit_questions', res.visit_questions)).toBe(1);
+    expect((await call('DELETE', `/v1/me/visit-questions/${res.visit_questions}`)).status).toBe(204);
+    expect(await rows(h, 'visit_questions', res.visit_questions)).toBe(0);
+    expect((await call('GET', `/v1/me/visit-questions${q}`)).json.items).toEqual([]);
+  });
+
+  it('Leki bez screen_meds: odczyt widoku i usunięcie przyjęcia, pomiaru i leku; dodanie i zmiana dalej 403; cudze 404', async () => {
+    h = await createHarness();
+    const b = await person(h);
+    const m = await medsOf(h, b);
+    await dropScreens(h, b.subscriptionId);
+    const q = `?subscriptionId=${b.subscriptionId}`;
+    const call = (method: string, url: string, body?: unknown) => h!.api(method, url, { token: b.token, headers: method === 'POST' ? idem() : {}, ...(body === undefined ? {} : { body }) });
+    const view = await call('GET', `/v1/me/meds${q}`);
+    expect(at(view)).toMatch(/^200/);
+    expect(view.json.medications.map((x: { id: string }) => x.id).sort()).toEqual([m.medication, m.spare].sort());
+    expect(view.json.items.map((x: { id: string }) => x.id)).toEqual([m.intake, m.reading]);
+    expect(at(await call('GET', '/v1/me/meds'))).toMatch(/^200/);
+    // dodanie i zmiana dalej wymagają ekranu
+    const writes: [string, string, unknown][] = [
+      ['POST', `/v1/me/meds/medications${q}`, { name: 'x', kind: 'oral', unit: 'mg' }],
+      ['PATCH', `/v1/me/meds/medications/${m.medication}`, { name: 'y' }],
+      ['POST', '/v1/me/meds/intakes', { medicationId: m.medication }],
+      ['PATCH', `/v1/me/meds/intakes/${m.intake}`, { dose: 6 }],
+      ['POST', `/v1/me/meds/readings${q}`, { type: 'weight', value: 71 }],
+      ['PATCH', `/v1/me/meds/readings/${m.reading}`, { value: 72 }],
+    ];
+    for (const [method, url, body] of writes) {
+      const r = await call(method, url, body);
+      expect(r.json, `${method} ${url} -> ${at(r)}`).toMatchObject({ code: 'screen_not_entitled', feature: 'screen_meds' });
+    }
+    // cudze: 404 jak dotąd, nic nie znika
+    const other = await h.signup();
+    for (const url of [`/v1/me/meds/medications/${m.spare}`, `/v1/me/meds/intakes/${m.intake}`, `/v1/me/meds/readings/${m.reading}`]) {
+      expect((await h.api('DELETE', url, { token: other.token })).status, url).toBe(404);
+    }
+    expect(await rows(h, 'medications', m.spare) + await rows(h, 'med_intakes', m.intake) + await rows(h, 'measurements', m.reading)).toBe(3);
+    // usunięcie bez ekranu; lek z historią przyjęć dalej 409 (archiwizacja to zmiana), więc najpierw przyjęcie
+    expect((await call('DELETE', `/v1/me/meds/medications/${m.spare}`)).status).toBe(204);
+    expect(at(await call('DELETE', `/v1/me/meds/medications/${m.medication}`))).toBe('409 medication_in_use');
+    expect((await call('DELETE', `/v1/me/meds/intakes/${m.intake}`)).status).toBe(204);
+    expect((await call('DELETE', `/v1/me/meds/medications/${m.medication}`)).status).toBe(204);
+    expect((await call('DELETE', `/v1/me/meds/readings/${m.reading}`)).status).toBe(204);
+    const after = await call('GET', `/v1/me/meds${q}`);
+    expect([after.json.medications, after.json.items]).toEqual([[], []]);
   });
 });

@@ -59,9 +59,11 @@ describe('mock: GET …/impact and POST …/delete-person', () => {
       ['sub_2', 'ola-2', 'standard', 'active', true],
       ['sub_3', 'jan-3', 'standard', 'suspended', false],
     ]);
-    expect(imp.suspend).toMatchObject({ dataAfterSuspendDays: 60, warningDays: 14, billingContinues: true });
+    expect(imp.suspend).toMatchObject({ dataAfterSuspendDays: 60, warningDays: 14, billingPaused: true });
+    expect(imp.resume.billingResumes).toBe(false); // active: nothing paused
+    expect((await api.getAdminClientImpact('sub_3')).resume.billingResumes).toBe(true); // suspended by the admin, card: the suspension paused charging
     expect(imp.removePerson.windowHours).toBe(72);
-    expect((await api.getAdminClientImpact('sub_1')).suspend.billingContinues).toBe(false); // a trial: nothing is charged
+    expect((await api.getAdminClientImpact('sub_1')).suspend.billingPaused).toBe(false); // a trial: nothing is charged, nothing to pause
     expect(await code(api.getAdminClientImpact('sub_404'))).toMatchObject({ status: 404, code: 'subscription_not_found' });
   });
 
@@ -111,5 +113,13 @@ describe('mock: webhooks in manual review', () => {
     expect((await api.listAdminWebhooks())[0]).toMatchObject({ status: 'manual_review', resolution: null, lastError: 'dispute_opened' });
     expect(await api.resolveAdminWebhook(302, 'reject', 'Spór załatwiony poza systemem')).toEqual({ id: 302, status: 'rejected', resolution: 'rejected', lastError: 'dispute_opened' });
     expect((await api.listAdminWebhooks())[0]?.status).toBe('rejected');
+  });
+
+  // R2B-2: the backend has always wanted the reason for reject too (resolveBody); the mock keeps that rule, so the dialog of "Reject" is tested against it
+  it.each([['empty', ''], ['spaces only', '     '], ['two characters', ' ab '], ['501 characters', 'x'.repeat(501)]])('reject with a reason that is %s → 422 validation_error on `reason`, the event keeps waiting', async (_n, reason) => {
+    const api = withEvents(waiting({}));
+    expect(await code(api.resolveAdminWebhook(301, 'reject', reason))).toMatchObject({ status: 422, code: 'validation_error', errors: [{ field: 'reason' }] });
+    expect((await api.listAdminWebhooks())[0]).toMatchObject({ status: 'manual_review', resolution: null });
+    expect(await api.resolveAdminWebhook(301, 'reject', '  Settled outside the system  ')).toEqual({ id: 301, status: 'rejected', resolution: 'rejected', lastError: 'amount_or_currency_mismatch' });
   });
 });

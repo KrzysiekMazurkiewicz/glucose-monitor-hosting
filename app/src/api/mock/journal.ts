@@ -221,11 +221,14 @@ export function buildTherapy(
   };
 }
 
-export function buildJournal(slot: Slot, own: JournalEntryDto[], q: { days?: number; kind?: JournalKind }, now: number): JournalDto {
+/** `full` = false (the person has no Logbook screen): the own entries alone, read-only – no Nightscout entries, no glucose response (owner's decision 9.10.2026) */
+export function buildJournal(slot: Slot, own: JournalEntryDto[], q: { days?: number; kind?: JournalKind }, now: number, full = true): JournalDto {
   const days = q.days ?? 7;
   const from = now - days * DAY;
   const tz = tzOf(slot);
-  const analysed = withResponses(itemsFor(slot, own, from, now + DAY), readingsFor(slot, from - DAY, now), now);
+  const analysed = full
+    ? withResponses(itemsFor(slot, own, from, now + DAY), readingsFor(slot, from - DAY, now), now)
+    : own.filter((e) => Date.parse(e.at) >= from && Date.parse(e.at) <= now + DAY).sort((a, b) => b.at.localeCompare(a.at));
   const counts = new Map<string, number>();
   for (const e of own) for (const t of e.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
   return {

@@ -141,15 +141,21 @@ describe('state machine – hard rules', () => {
     const r = transition('provisioning', 'PROVISION_FAILED', okCtx);
     expect(r.ok && r.effects).toContain('rollback_done');
   });
-  it('service ending without payment stops billing at the provider (PR-14): purge and every GDPR request cancel, failed provisioning pauses, success resumes', () => {
-    const effectsOf = (f: SubStatus, e: SubEvent) => { const r = transition(f, e, okCtx); return r.ok ? r.effects : []; };
+  it('service ending without payment stops billing at the provider (PR-14): purge and every GDPR request cancel, failed provisioning pauses, success resumes; an admin suspension pauses and the admin resume resumes (owner decision 9.10.2026)', () => {
+    // jedyny guard z flagą: scheduled_deletion --ADMIN_RESUME--> active (konto zawieszone przez admina)
+    const effectsOf = (f: SubStatus, e: SubEvent) => { const r = transition(f, e, { ...okCtx, suspendedByAdmin: f === 'scheduled_deletion' && e === 'ADMIN_RESUME' }); return r.ok ? r.effects : []; };
     expect(effectsOf('scheduled_deletion', 'DELETION_DUE')).toContain('cancel_provider_subscription');
     for (const s of SUB_STATUSES) if (s !== 'deleted') expect(effectsOf(s, 'GDPR_DELETE_REQUESTED'), s).toContain('cancel_provider_subscription');
     expect(effectsOf('provisioning', 'PROVISION_FAILED')).toContain('pause_provider_billing');
     expect(effectsOf('provisioning', 'PROVISION_OK')).toContain('resume_provider_billing');
-    // tylko te przejścia ruszają rozliczenia u dostawcy; zawieszenie ich nie zmienia (ADMIN_SUSPEND czeka na decyzję właściciela, PR-14)
+    for (const s of ['active', 'past_due'] as const) expect(effectsOf(s, 'ADMIN_SUSPEND'), s).toContain('admin_pause_provider_billing');
+    for (const s of ['suspended', 'scheduled_deletion'] as const) expect(effectsOf(s, 'ADMIN_RESUME'), s).toContain('admin_resume_provider_billing');
+    // tylko te przejścia ruszają rozliczenia u dostawcy
     const billing = allowedPairs().filter(([f, e]) => effectsOf(f, e).some((x) => x.endsWith('_provider_subscription') || x.endsWith('_provider_billing'))).map(([f, e]) => `${f}|${e}`);
-    expect(billing.filter((p) => !p.endsWith('|GDPR_DELETE_REQUESTED')).sort()).toEqual(['provisioning|PROVISION_FAILED', 'provisioning|PROVISION_OK', 'scheduled_deletion|DELETION_DUE']);
+    expect(billing.filter((p) => !p.endsWith('|GDPR_DELETE_REQUESTED')).sort()).toEqual([
+      'active|ADMIN_SUSPEND', 'past_due|ADMIN_SUSPEND', 'provisioning|PROVISION_FAILED', 'provisioning|PROVISION_OK',
+      'scheduled_deletion|ADMIN_RESUME', 'scheduled_deletion|DELETION_DUE', 'suspended|ADMIN_RESUME',
+    ]);
   });
   it('transition is pure: same input, same output, input untouched', () => {
     const ctx = { ...okCtx };

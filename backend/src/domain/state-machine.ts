@@ -56,6 +56,8 @@ export type Effect =
   | 'cancel_provider_subscription' // zatrzymaj rozliczanie u dostawcy (RODO / usunięcie); trwała kolejka provider_cancellations
   | 'pause_provider_billing' // wstrzymaj pobieranie u dostawcy (nieudane zakładanie po wpłacie)
   | 'resume_provider_billing' // wznów pobieranie wstrzymane przez pause_provider_billing (instancja działa)
+  | 'admin_pause_provider_billing' // zawieszenie przez admina: wstrzymaj pobieranie subskrypcji cyklicznej u dostawcy (decyzja właściciela 9.10.2026)
+  | 'admin_resume_provider_billing' // wznowienie przez admina: wznów tylko pobieranie wstrzymane przez admin_pause_provider_billing
   | 'set_admin_suspension' // ustaw suspended_by_admin=true
   | 'clear_dunning' // czyści też suspended_by_admin
   | 'purge_instance'
@@ -123,7 +125,7 @@ export const TRANSITIONS: Record<SubStatus, Partial<Record<SubEvent, Rule>>> = {
     PAYMENT_SUCCEEDED: STAY('active'), // odnowienie: przedłużenie okresu
     PAYMENT_OVERDUE: T('past_due', ['set_grace']),
     SUBSCRIPTION_ENDED: T('suspended', ['set_retention', 'reconcile_instance']),
-    ADMIN_SUSPEND: T('suspended', ['set_retention', 'set_admin_suspension', 'reconcile_instance']),
+    ADMIN_SUSPEND: T('suspended', ['set_retention', 'set_admin_suspension', 'reconcile_instance', 'admin_pause_provider_billing']),
     GDPR_DELETE_REQUESTED: T('scheduled_deletion', ['set_gdpr_deadline', 'cancel_provider_subscription', 'reconcile_instance']),
   },
   past_due: {
@@ -131,12 +133,12 @@ export const TRANSITIONS: Record<SubStatus, Partial<Record<SubEvent, Rule>>> = {
     PAYMENT_OVERDUE: STAY('past_due'),
     GRACE_EXPIRED: T('suspended', ['set_retention', 'reconcile_instance'], gracePassed),
     SUBSCRIPTION_ENDED: T('suspended', ['set_retention', 'reconcile_instance']),
-    ADMIN_SUSPEND: T('suspended', ['set_retention', 'set_admin_suspension', 'reconcile_instance']),
+    ADMIN_SUSPEND: T('suspended', ['set_retention', 'set_admin_suspension', 'reconcile_instance', 'admin_pause_provider_billing']),
     GDPR_DELETE_REQUESTED: T('scheduled_deletion', ['set_gdpr_deadline', 'cancel_provider_subscription', 'reconcile_instance']),
   },
   suspended: {
     PAYMENT_SUCCEEDED: T_UNLESS_ADMIN_HELD('active', toActiveEffects), // suspended_by_admin=true => status bez zmian
-    ADMIN_RESUME: T('active', toActiveEffects),
+    ADMIN_RESUME: T('active', [...toActiveEffects, 'admin_resume_provider_billing']),
     SUBSCRIPTION_ENDED: STAY('suspended'),
     PAYMENT_OVERDUE: STAY('suspended'),
     RETENTION_WARNING_DUE: T('scheduled_deletion', ['send_deletion_warning'], retentionElapsed), // admin też podlega retencji: ten sam zegar co brak płatności (RETENTION_DAYS od zawieszenia)
@@ -145,7 +147,7 @@ export const TRANSITIONS: Record<SubStatus, Partial<Record<SubEvent, Rule>>> = {
   },
   scheduled_deletion: {
     PAYMENT_SUCCEEDED: T_UNLESS_ADMIN_HELD('active', toActiveEffects, paymentRestoresFromDeletion),
-    ADMIN_RESUME: T('active', toActiveEffects, adminResumeFromDeletion), // tylko konto zawieszone przez admina, które po retencji weszło w scheduled_deletion
+    ADMIN_RESUME: T('active', [...toActiveEffects, 'admin_resume_provider_billing'], adminResumeFromDeletion), // tylko konto zawieszone przez admina, które po retencji weszło w scheduled_deletion
     SUBSCRIPTION_ENDED: STAY('scheduled_deletion'),
     PAYMENT_OVERDUE: STAY('scheduled_deletion'),
     GDPR_DELETE_REQUESTED: { to: 'scheduled_deletion', noop: false, effects: ['set_gdpr_deadline', 'cancel_provider_subscription'] },
