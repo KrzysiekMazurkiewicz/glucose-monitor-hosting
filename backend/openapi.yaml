@@ -364,7 +364,7 @@ paths:
         Brak miejsc → 409 `capacity_full` (klient kieruje się na `/v1/waitlist`).
         Konto z niepotwierdzonym adresem e-mail → 409 `email_not_verified` (AUD-001; nic nie jest tworzone): najpierw link z maila po rejestracji (`POST /v1/auth/verify-email`).
         Wiele instancji na konto: kolejny checkout zalogowanego konta zakłada KOLEJNĄ instancję (osobna subskrypcja). Limit `MAX_INSTANCES_PER_ACCOUNT` (domyślnie 5, w trybie testowym 3) → 409 `instance_limit_reached` (pola `limit` i `current` = ile instancji konto ma teraz); konto z niezapłaconą instancją (`past_due`, `suspended`, retencja) → 409 `outstanding_payment`. Porzucony checkout (`pending_payment`) jest ponownie użyty i nie liczy się do limitu. Ponowne użycie zeruje oczekiwaną kwotę, ofertę i sesję poprzedniej próby, a poprzednia sesja Checkout jest wygaszana u dostawcy (AUD-057).
-        Okres próbny jest jeden na konto: konto, które miało już plan za 0 (także usunięty, po purge albo przełączony na płatny plan) → 409 `trial_already_used` (AUD-058); nic nie jest tworzone. W trybie `FREE_PLAN_ONLY_TEST_MODE` (plan darmowy jest jedynym planem) bez tego limitu.
+        Okres próbny jest jeden na konto: konto, które miało już plan za 0 (także usunięty, po purge albo przełączony na płatny plan) → 409 `trial_already_used` (AUD-058); nic nie jest tworzone. W trybie `FREE_PLAN_ONLY_TEST_MODE` (plan darmowy jest jedynym planem) bez tego limitu. Wyjątek (decyzja właściciela 9.10.2026): konto z aktywnym grantem (`admin_grants` bez `until` albo z `until` w przyszłości) na żywej osobie (poza usuniętą i zgłoszoną do usunięcia z RODO) zakłada kolejny okres próbny, np. dla drugiego dziecka; po końcu grantu znowu 409.
         Metoda spoza `GET /v1/billing/capabilities` (`methods`) → 422 `method_not_available`; metoda niewspierająca waluty planu (BLIK/P24 poza PLN, `sepa_debit` poza EUR) → 422 `currency_not_supported_for_method` (`capabilities.currencies`). Plan za 0 nie sprawdza metody/waluty.
         Komórka z `purchasable=false` (dostawca wymaga `stripe_price_id`, a komórka go nie ma) → 422 `price_not_purchasable`. Fałszywy dostawca i obecny Stripe (`price_data`, gdy brak id) mają `purchasable=true`.
         Semantyczny błąd `instanceSettings` (zakres per jednostka, złe jednostki, kolejność progów lub alarmów timeago) → 422 `invalid_instance_settings` z `errors[]` i czytelnym `detail`; nic nie jest zapisywane. `errors[].code` ∈ `out_of_range`, `wrong_units`, `threshold_order`, `timeago_order`; dokładne zakresy per jednostka (w tym lukę mmol 33,4–49 → `out_of_range`) opisuje schemat `InstanceSettings`.
@@ -2476,7 +2476,7 @@ paths:
       description: |
         Zawieszenie przez admina NIE jest bezterminowe: ten sam zegar co brak płatności – `suspendedAt` + `RETENTION_DAYS` (domyślnie 60 dni) → mail ostrzegawczy i `scheduled_deletion` → po `DELETION_WARNING_DAYS` (domyślnie 14 dni) usunięcie danych (nigdy bezpośrednio suspended → deleted). Płatność w tym czasie niczego nie wznawia i nie przesuwa zegara. `unsuspend` zeruje zegar. Terminy widzi klient w `GET /v1/me` (`suspendedAt`, `dataDeletionAt`).
         **Powód (AUD-174):** ciało `{ reason }` jest wymagane (po przycięciu spacji 3–500 znaków; brak ciała, pusty powód albo obce pole = 422 `validation_error`, `errors[0].field = reason`) i trafia do audytu jako `meta.adminReason` wpisu `subscription.ADMIN_SUSPEND`; klient go nie widzi. Odpowiedź niesie `deleteAfter`: najwcześniejszy termin usunięcia danych zapisany przez serwer, ten sam, który klient dostaje w mailu o zawieszeniu (podgląd przed zawieszeniem: `GET /v1/admin/clients/{subscriptionId}/impact`).
-        **Pobieranie opłat u dostawcy płatności nie jest wstrzymywane:** zawieszenie nie anuluje ani nie wstrzymuje subskrypcji cyklicznej, więc dostawca nadal obciąża kartę klienta. Wpłata odebrana w tym czasie jest zapisywana, nie wznawia konta i trafia do „Do zwrotu” (`paidWhileAdminSuspended`).
+        **Pobieranie opłat u dostawcy płatności jest wstrzymywane (decyzja właściciela 9.10.2026):** subskrypcja cykliczna u dostawcy (`billingMode=recurring` z subskrypcją Stripe) dostaje w tej samej transakcji zlecenie wstrzymania w trwałej kolejce (`provider_cancellations`, powód `admin_suspend`; Stripe `pause_collection` z `behavior: void`, jak po nieudanym zakładaniu): faktury z czasu zawieszenia są unieważniane. Płatność jednorazowa i odnowienie ręczne (BLIK, P24) oraz okres próbny nie mają czego wstrzymać. Subskrypcja nie jest anulowana. Wpłata, która mimo to dojdzie (faktura była już w drodze), jest zapisywana, nie wznawia konta i trafia do „Do zwrotu” (`paidWhileAdminSuspended`). Podgląd: `suspend.billingPaused` w `GET /v1/admin/clients/{subscriptionId}/impact`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/SubId' }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -2496,7 +2496,7 @@ paths:
       tags: [admin]
       summary: Wznów (suspended → active)
       description: >-
-        Ciało `{ reason }` jest wymagane i trafia do audytu jako `meta.adminReason` (jak przy `suspend`; 422 `validation_error` bez ważnego powodu). Wznowienie nie przedłuża okresu rozliczeniowego: odnowienie ręczne po końcu okresu, bez aktywnego grantu, scheduler zawiesi znowu (podgląd: `resume.periodEnded` w `GET /v1/admin/clients/{subscriptionId}/impact`).
+        Ciało `{ reason }` jest wymagane i trafia do audytu jako `meta.adminReason` (jak przy `suspend`; 422 `validation_error` bez ważnego powodu). Wznowienie nie przedłuża okresu rozliczeniowego: odnowienie ręczne po końcu okresu, bez aktywnego grantu, scheduler zawiesi znowu (podgląd: `resume.periodEnded` w `GET /v1/admin/clients/{subscriptionId}/impact`). Pobieranie u dostawcy wstrzymane przy zawieszeniu przez admina jest wznawiane (zlecenie `resume`, powód `admin_resume`, w tej samej transakcji); pobierania wstrzymanego z innego powodu (nieudane zakładanie) wznowienie nie zdejmuje. Podgląd: `resume.billingResumes`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/SubId' }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -2516,7 +2516,7 @@ paths:
       tags: [admin]
       summary: Zdejmij ręczne zawieszenie (suspended_by_admin=false, powrót do active; kontener wznowiony)
       description: >-
-        Tylko dla konta zawieszonego przez admina (`POST …/suspend`); inaczej 409 `not_suspended_by_admin`. Zeruje zegar retencji (`suspendedAt`, `dataDeletionAt` → null). Działa także po przejściu w `scheduled_deletion` z retencji (nie cofa żądania RODO). Wymaga sesji admina z 2FA, audytowane; ciało `{ reason }` jest wymagane i trafia do audytu jako `meta.adminReason` (obok kodu `reason: unsuspend`).
+        Tylko dla konta zawieszonego przez admina (`POST …/suspend`); inaczej 409 `not_suspended_by_admin`. Zeruje zegar retencji (`suspendedAt`, `dataDeletionAt` → null). Działa także po przejściu w `scheduled_deletion` z retencji (nie cofa żądania RODO). Wymaga sesji admina z 2FA, audytowane; ciało `{ reason }` jest wymagane i trafia do audytu jako `meta.adminReason` (obok kodu `reason: unsuspend`). Wznawia pobieranie u dostawcy wstrzymane przy zawieszeniu (jak `…/resume`; podgląd `resume.billingResumes`); po anulowaniu u dostawcy (RODO, purge) nie ma już czego wznawiać.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/SubId' }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -3014,7 +3014,7 @@ paths:
       tags: [admin]
       summary: Skutki akcji w karcie klienta liczone przez serwer (osoby konta, zawieszenie, wznowienie, usunięcie osoby)
       description: |
-        Tylko odczyt, dla okien „Usuń konto”, „Zawieś” i „Wznów” (AUD-023, AUD-174): okno pokazuje to, co serwer zaraz zrobi, a nie liczbę z listy zawężonej wyszukiwarką ani datę zgadywaną w przeglądarce. `people` to wszystkie żywe osoby (subskrypcje poza `deleted`) konta tej subskrypcji, od najstarszej, z subdomeną żywej instancji (null bez instancji), planem, jednym stanem w słowach panelu (`status`: jak `display` listy kont) i znacznikiem `current` (osoba tej karty); tyle osób usunie „Usuń konto”. `suspend`: terminy liczone tą samą funkcją co skutek zawieszenia (`deleteAfter` = teraz + `dataAfterSuspendDays` (30–90, efektywny limit z konsoli) + `warningDays` (`DELETION_WARNING_DAYS`)) i `billingContinues` (subskrypcja cykliczna u dostawcy: zawieszenie jej nie wstrzymuje). `resume.periodEnded`: odnowienie ręczne (albo anulowane na koniec okresu) po końcu okresu i bez aktywnego grantu, więc scheduler zawiesi konto znowu. `removePerson`: okno RODO jak u klienta (`windowHours`, `deleteAfter`). Każda rola panelu z 2FA.
+        Tylko odczyt, dla okien „Usuń konto”, „Zawieś” i „Wznów” (AUD-023, AUD-174): okno pokazuje to, co serwer zaraz zrobi, a nie liczbę z listy zawężonej wyszukiwarką ani datę zgadywaną w przeglądarce. `people` to wszystkie żywe osoby (subskrypcje poza `deleted`) konta tej subskrypcji, od najstarszej, z subdomeną żywej instancji (null bez instancji), planem, jednym stanem w słowach panelu (`status`: jak `display` listy kont) i znacznikiem `current` (osoba tej karty); tyle osób usunie „Usuń konto”. `suspend`: terminy liczone tą samą funkcją co skutek zawieszenia (`deleteAfter` = teraz + `dataAfterSuspendDays` (30–90, efektywny limit z konsoli) + `warningDays` (`DELETION_WARNING_DAYS`)) i `billingPaused` (subskrypcja cykliczna u dostawcy: zawieszenie wstrzyma jej pobieranie; ta sama reguła co zlecenie przy `suspend`). `resume.periodEnded`: odnowienie ręczne (albo anulowane na koniec okresu) po końcu okresu i bez aktywnego grantu, więc scheduler zawiesi konto znowu. `resume.billingResumes`: wznowienie przez admina wznowi pobieranie u dostawcy, bo wstrzymało je zawieszenie przez admina (pobierania wstrzymanego z innego powodu albo już anulowanego nie wznawia). `removePerson`: okno RODO jak u klienta (`windowHours`, `deleteAfter`). Każda rola panelu z 2FA.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ name: subscriptionId, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
@@ -5180,18 +5180,19 @@ components:
               current: { type: boolean }
         suspend:
           type: object
-          required: [dataAfterSuspendDays, warningDays, deleteAfter, billingContinues]
+          required: [dataAfterSuspendDays, warningDays, deleteAfter, billingPaused]
           properties:
             dataAfterSuspendDays: { type: integer }
             warningDays: { type: integer }
             deleteAfter: { type: string, format: date-time }
-            billingContinues: { type: boolean }
+            billingPaused: { type: boolean, description: 'Subskrypcja cykliczna u dostawcy: zawieszenie wstrzyma pobieranie (Stripe pause_collection, faktury z czasu zawieszenia unieważniane). Zastępuje `billingContinues` (decyzja właściciela 9.10.2026).' }
         resume:
           type: object
-          required: [periodEnded, currentPeriodEnd]
+          required: [periodEnded, currentPeriodEnd, billingResumes]
           properties:
             periodEnded: { type: boolean }
             currentPeriodEnd: { type: [string, 'null'], format: date-time }
+            billingResumes: { type: boolean, description: 'Wznowienie przez admina wznowi pobieranie u dostawcy, które wstrzymało zawieszenie przez admina.' }
         removePerson:
           type: object
           required: [windowHours, deleteAfter]

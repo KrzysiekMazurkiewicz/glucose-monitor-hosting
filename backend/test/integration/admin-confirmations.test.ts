@@ -176,7 +176,7 @@ describe('GET /v1/admin/clients/{id}/impact: skutki akcji liczy serwer', () => {
     expect((await h.api('GET', `/v1/admin/clients/${a.subscriptionId}/impact`)).status).toBe(401); // bez sesji
   });
 
-  it('zawieszenie: termin = teraz + RETENTION_DAYS + DELETION_WARNING_DAYS, taki jak zapisze „suspend”; karta płaci dalej tylko przy subskrypcji u dostawcy', async () => {
+  it('zawieszenie: termin = teraz + RETENTION_DAYS + DELETION_WARNING_DAYS, taki jak zapisze „suspend”; pobieranie wstrzymane tylko przy subskrypcji u dostawcy', async () => {
     const admin = await makeAdmin();
     const paid = await placeOrder(h);
     await payRecurring(h, paid, { providerSubId: 'sub_pr21_card' });
@@ -184,13 +184,13 @@ describe('GET /v1/admin/clients/{id}/impact: skutki akcji liczy serwer', () => {
     const trial = await person((await h.signup()).token, 'proba-pr21');
 
     const imp = (await get(admin.token, `/v1/admin/clients/${paid.subscriptionId}/impact`)).json;
-    expect(imp.suspend).toMatchObject({ dataAfterSuspendDays: 60, warningDays: 14, billingContinues: true });
+    expect(imp.suspend).toMatchObject({ dataAfterSuspendDays: 60, warningDays: 14, billingPaused: true });
     expect(imp.suspend.deleteAfter).toBe(new Date(h.clock.now().getTime() + 74 * DAY).toISOString());
     const real = await post(admin.token, `/v1/admin/subscriptions/${paid.subscriptionId}/suspend`, { reason: 'Spór o płatność' });
     expect(real.json.deleteAfter).toBe(imp.suspend.deleteAfter);
 
     const t = (await get(admin.token, `/v1/admin/clients/${trial.subscriptionId}/impact`)).json;
-    expect(t.suspend.billingContinues).toBe(false); // okres próbny: nic nie jest pobierane
+    expect(t.suspend.billingPaused).toBe(false); // okres próbny: nic nie jest pobierane, nie ma czego wstrzymać
   });
 
   it('wznowienie: periodEnded tylko dla odnowienia ręcznego po końcu okresu bez aktywnego grantu (scheduler zawiesiłby konto znowu)', async () => {
@@ -198,11 +198,11 @@ describe('GET /v1/admin/clients/{id}/impact: skutki akcji liczy serwer', () => {
     const o = await placeOrder(h, { method: 'blik', planId: 'standard-month-pln' });
     await h.postWebhook(stripeEvent('payment_intent.succeeded', StripeFixtures.paymentIntentSucceeded({ piId: 'pi_pr21_first', subscriptionId: o.subscriptionId, amount: 1499, currency: 'pln' }), { created: h.clock.now() }));
     await h.queue.drain();
-    const read = async () => (await get(admin.token, `/v1/admin/clients/${o.subscriptionId}/impact`)).json.resume as { periodEnded: boolean; currentPeriodEnd: string | null };
+    const read = async () => (await get(admin.token, `/v1/admin/clients/${o.subscriptionId}/impact`)).json.resume as { periodEnded: boolean; currentPeriodEnd: string | null; billingResumes: boolean };
     expect((await read()).periodEnded).toBe(false); // okres opłacony
     const ended = new Date(h.clock.now().getTime() - DAY);
     await h.ctx.db.query('UPDATE subscriptions SET current_period_end=$2 WHERE id=$1', [o.subscriptionId, ended]);
-    expect(await read()).toEqual({ periodEnded: true, currentPeriodEnd: ended.toISOString() });
+    expect(await read()).toEqual({ periodEnded: true, currentPeriodEnd: ended.toISOString(), billingResumes: false }); // BLIK: pobierania nie było co wstrzymać
     expect((await post(admin.token, '/v1/admin/grants', { subscriptionId: o.subscriptionId, plan: 'plus', instanceIds: null, months: 1, reason: 'family', notify: false })).status).toBe(200);
     expect((await read()).periodEnded).toBe(false); // grant trzyma subskrypcję (markOverdue go pomija)
   });

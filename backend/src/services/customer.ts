@@ -23,7 +23,7 @@ import { instanceHost, instanceUrl } from './instance-spec.js';
 import { checkoutReturnUrl } from './urls.js';
 import { activePlanCurrencies, assertCurrencySupported, assertMethodAvailable, availableMethods, methodCurrencies, methodMode } from './payment-methods.js';
 import { assertValidInstanceSettings, disabledAlarmKeys, disablesLowAlarm, type InstanceSettings } from './ns-settings.js';
-import { activeGrantOf } from './grants.js';
+import { activeGrantOf, activeGrantSql } from './grants.js';
 import { eraseAccount } from './retention.js';
 import { serviceState } from './system-status.js';
 import { liveSubscriptionSql } from './live-subscriptions.js';
@@ -213,8 +213,9 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
     if (!live && held >= ctx.config.maxInstancesPerAccount)
       throw new ProblemError(409, 'instance_limit_reached', `This account already has ${held} Nightscout instance(s) – the limit is ${ctx.config.maxInstancesPerAccount}`, { limit: ctx.config.maxInstancesPerAccount, current: held });
     if (!live && cap.free <= 0) throw new ProblemError(409, 'capacity_full', 'No free slots – join the waitlist', { waitlist: '/v1/waitlist' });
-    // jeden okres próbny na konto (AUD-058); tryb testowy bez planów płatnych ma tylko plan darmowy, więc tam bez limitu (zostaje MAX_INSTANCES_PER_ACCOUNT)
-    if (plan.tier === 'trial' && !ctx.config.freePlanOnlyTestMode && await trialUsed(tx, accountId))
+    // jeden okres próbny na konto (AUD-058); tryb testowy bez planów płatnych ma tylko plan darmowy, więc tam bez limitu (zostaje MAX_INSTANCES_PER_ACCOUNT).
+    // Konto z aktywnym grantem zakłada okres próbny kolejnej osoby, np. drugiego dziecka (decyzja właściciela 9.10.2026).
+    if (plan.tier === 'trial' && !ctx.config.freePlanOnlyTestMode && await trialUsed(tx, accountId) && !await grantedAccount(tx, accountId, now))
       throw new ProblemError(409, 'trial_already_used', 'This account has already used its free trial – choose a paid plan');
     // region danych nowej osoby: region kraju zamówienia, zapisany jawnie (nie DEFAULT kolumny); host tego procesu musi być serwerem tego regionu,
     // inaczej 409 `region_not_open` przed zapisem. Porzucony checkout (live) ma już swoją instancję i swój region.
@@ -326,6 +327,12 @@ async function trialUsed(db: Pick<Ctx['db'], 'query'>, accountId: string): Promi
     [accountId],
   );
   return r.rows[0].used === true;
+}
+
+/** Konto ma aktywny grant (bez daty końca albo z końcem w przyszłości) na żywej osobie: poza usuniętą i zgłoszoną do usunięcia z RODO. */
+async function grantedAccount(db: Pick<Ctx['db'], 'query'>, accountId: string, now: Date): Promise<boolean> {
+  const r = await db.query(`SELECT 1 FROM subscriptions s WHERE s.account_id=$1 AND ${liveSubscriptionSql('s')} AND ${activeGrantSql('s', '$2')} LIMIT 1`, [accountId, now]);
+  return (r.rowCount ?? 0) > 0;
 }
 
 /**

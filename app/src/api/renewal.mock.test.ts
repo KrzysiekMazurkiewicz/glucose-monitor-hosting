@@ -5,7 +5,7 @@ import { makeApi } from '@/test/render';
 
 /*
  * The mock answers like the backend (backend/test/integration/renewal-after-end.test.ts): a new checkout once the provider ended an automatic
- * renewal (AUD-013), and one free trial per account (AUD-058).
+ * renewal (AUD-013), and one free trial per account (AUD-058) unless the account has an active grant (owner decision 9.10.2026).
  */
 
 const CONSENTS = { terms: true, privacy: true, healthData: true, termsVersion: 'test' } as const;
@@ -51,5 +51,15 @@ describe('mock API: one free trial per account (AUD-058)', () => {
   it('a customer seeded on a trial has used it', async () => {
     const api = makeApi((db) => seedCustomer(db, { planId: 'trial-14d' }));
     expect(await caught(api.checkout(trialOrder('trial-again'), 'trial-once-0004'))).toMatchObject({ problem: { code: 'trial_already_used' } });
+  });
+
+  it('an account with an active grant orders a trial for the next person; once the grant has ended it is 409 again (owner decision 9.10.2026)', async () => {
+    const granted = makeApi((db) => seedCustomer(db, { planId: 'trial-14d', grant: { plan: 'hosting', untilDays: null } }));
+    const second = await granted.checkout(trialOrder('trial-second-child'), 'trial-grant-0001');
+    expect(second.payment).toMatchObject({ method: 'none', amountMinor: 0 });
+    const dated = makeApi((db) => seedCustomer(db, { planId: 'trial-14d', grant: { plan: 'plus', untilDays: 30 } }));
+    expect((await dated.checkout(trialOrder('trial-dated-grant'), 'trial-grant-0002')).payment.method).toBe('none');
+    const ended = makeApi((db) => seedCustomer(db, { planId: 'trial-14d', grant: { plan: 'hosting', untilDays: -1 } }));
+    expect(await caught(ended.checkout(trialOrder('trial-after-grant'), 'trial-grant-0003'))).toMatchObject({ problem: { code: 'trial_already_used', status: 409 } });
   });
 });

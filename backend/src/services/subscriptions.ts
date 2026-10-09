@@ -6,7 +6,7 @@ import { audit } from './audit.js';
 import { effectiveAdminLimits } from './admin-limits.js';
 import { dropRetained } from './plans.js';
 import { enqueueEmail } from './outbox.js';
-import { enqueueProviderAction, providerSubsOf } from './provider-cancellations.js';
+import { ADMIN_PAUSE_REASON, ADMIN_RESUME_REASON, adminPausesBilling, enqueueProviderAction, providerSubsOf } from './provider-cancellations.js';
 
 export interface SubRow {
   id: string;
@@ -193,6 +193,13 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
   }
   if (has('resume_provider_billing') && next.provider_sub_id) {
     await enqueueProviderAction(ctx, tx, after, { subscriptionId: sub.id, providerSubId: next.provider_sub_id, action: 'resume', reason: 'provision_ok' });
+  }
+  // zawieszenie przez admina: nie pobieramy opłat za usługę, którą sami zablokowaliśmy; wznowienie zdejmuje tylko to wstrzymanie (decyzja właściciela 9.10.2026)
+  if (has('admin_pause_provider_billing') && adminPausesBilling(next)) {
+    await enqueueProviderAction(ctx, tx, after, { subscriptionId: sub.id, providerSubId: next.provider_sub_id, action: 'pause', reason: ADMIN_PAUSE_REASON });
+  }
+  if (has('admin_resume_provider_billing') && next.provider_sub_id) {
+    await enqueueProviderAction(ctx, tx, after, { subscriptionId: sub.id, providerSubId: next.provider_sub_id, action: 'resume', reason: ADMIN_RESUME_REASON });
   }
   return { applied: true, sub: next, from: sub.status, to: res.to };
 }

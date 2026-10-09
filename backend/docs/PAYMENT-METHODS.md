@@ -31,6 +31,17 @@
 
 `subscriptions.payment_method` i `payments.method` to zwykły `text` – bez CHECK, więc nowe metody nie wymagają migracji (migracja 005 nie jest potrzebna). Webhooki: `recurring` ⇒ `invoice.paid` / `invoice.payment_failed` (jak karta), `manual_renewal` ⇒ `payment_intent.succeeded` z metadanymi `gh_*` (jak BLIK). Fake Stripe (`FakePaymentProvider`, `StripeFixtures.paymentIntentSucceeded({ method })`) odtwarza tylko te wzorce – nie udaje zachowania prawdziwego Stripe (asynchroniczne potwierdzenia SEPA, spory, zwroty).
 
+## Zawieszenie przez admina a pobieranie opłat
+
+Decyzja właściciela z 9.10.2026 (R2B-1): nie pobieramy opłat za usługę, którą sami zablokowaliśmy.
+
+| Tryb | Zawieszenie (`POST /v1/admin/subscriptions/{id}/suspend`) | Wznowienie (`…/unsuspend`, `…/resume`) |
+|---|---|---|
+| `recurring` z subskrypcją u dostawcy (karta, SEPA, PayPal, BLIK przy `BLIK_RECURRING_ENABLED`) | zlecenie `pause` w kolejce `provider_cancellations` (powód `admin_suspend`), Stripe `pause_collection: { behavior: 'void' }`: faktury z czasu zawieszenia są unieważniane, subskrypcja trwa | zlecenie `resume` (powód `admin_resume`), tylko gdy pobieranie wstrzymało to zawieszenie; kolejna faktura w zwykłym terminie, unieważnione nie są pobierane wstecz |
+| `manual_renewal` (BLIK, P24) i okres próbny | bez zlecenia: nic nie jest pobierane automatycznie | bez zlecenia |
+
+Wpłata, która mimo to dojdzie (faktura była już w drodze: wystawiona przed wstrzymaniem, np. zaległa przy `past_due`), jest zapisywana, nie wznawia konta i trafia do „Do zwrotu” (`docs/WEBHOOKS.md`). Czy Stripe ponawia płatność faktury wystawionej przed wstrzymaniem, nie sprawdzono na koncie testowym; obsługa wpłaty jest ta sama w obu przypadkach. Pobierania wstrzymanego z innego powodu (nieudane zakładanie) wznowienie przez admina nie zdejmuje. Anulowanie (RODO, purge) wygrywa ze wstrzymaniem. Szczegóły: `docs/STATE-MACHINE.md` (reguła 6).
+
 ## Dane do faktury (firma, NIP)
 
 Dane nabywcy zbiera Stripe, nie my. W Checkout subskrypcji kartą jest pole „Kupuję jako firma” (`tax_id_collection`), a nazwa firmy i adres zapisują się w kliencie Stripe (`customer_update.name` i `address` = `auto`; klient jest już założony, więc bez `name` Stripe odrzuca sesję) i trafiają na fakturę. U nas nie ma kopii tych danych: mniej danych osobowych do ochrony i kasowania. BLIK, P24 i SEPA nie mają tego pola (to płatności konsumenckie). Ekran „Plan i faktury” mówi klientowi, jak to zrobić. Faktura już wystawiona w Stripe się nie zmienia; zmianę danych na kolejnych fakturach klient zgłasza do wsparcia albo robi sam w portalu płatności, jeśli właściciel włączy w Stripe (Ustawienia, Billing, Portal klienta) sekcję z informacjami o kliencie (nazwa, adres, numery podatkowe).

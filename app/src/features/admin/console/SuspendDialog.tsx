@@ -16,7 +16,7 @@ import { useConsole } from './shared';
 
 /*
  * "Suspend" and "Resume" of the client drawer (AUD-174): the effects first, as the server counts them when the dialog opens (GET /v1/admin/clients/{id}/impact:
- * the date the data can be deleted, whether the payment provider keeps charging), then a reason that goes to the audit log. The button that acts stays off until the
+ * the date the data can be deleted, whether charging at the payment provider is paused or starts again), then a reason that goes to the audit log. The button that acts stays off until the
  * effects have been read and the reason has at least 3 characters (the server's own bound), so a click is never blind.
  */
 
@@ -61,9 +61,10 @@ export function SuspendDialog({ mode, c, onClose, onDone }: { mode: 'suspend' | 
       fill(T.confirm.s.delete, { date: formatDate(data.suspend.deleteAfter, lang), days: data.suspend.dataAfterSuspendDays, warn: data.suspend.warningDays }),
       T.confirm.s.pay,
     );
-    if (data.suspend.billingContinues) effects.push(T.confirm.s.stripe);
+    if (data.suspend.billingPaused) effects.push(T.confirm.s.stripe);
   } else if (data) {
     effects.push(T.confirm.r.ns, T.confirm.r.clock, T.confirm.r.mail);
+    if (data.resume.billingResumes) effects.push(T.confirm.r.stripe);
     if (!c.suspendedByAdmin) effects.push(T.confirm.r.paid);
     if (data.resume.periodEnded && data.resume.currentPeriodEnd) effects.push(fill(T.confirm.r.ended, { date: formatDate(data.resume.currentPeriodEnd, lang) }));
   }
