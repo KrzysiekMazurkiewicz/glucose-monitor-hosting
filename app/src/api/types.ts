@@ -1922,13 +1922,15 @@ export interface AdminClientImpactDto {
     warningDays: number;
     /** earliest day the data can be deleted if the person is suspended now */
     deleteAfter: Iso;
-    /** a subscription at the payment provider keeps charging while the person is suspended (the suspension does not pause it) */
-    billingContinues: boolean;
+    /** a recurring subscription at the payment provider: the suspension pauses its charging (invoices of the suspension are voided; owner decision 9.10.2026) */
+    billingPaused: boolean;
   };
   resume: {
     /** a hand-renewed (or cancelled) period that has ended and has no grant: resuming does not extend it and the scheduler suspends the person again */
     periodEnded: boolean;
     currentPeriodEnd: Iso | null;
+    /** resuming starts charging at the payment provider again: the suspension by the admin paused it (a pause for another reason stays) */
+    billingResumes: boolean;
   };
   removePerson: { windowHours: number; deleteAfter: Iso };
 }

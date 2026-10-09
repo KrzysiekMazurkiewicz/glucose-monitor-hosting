@@ -60,8 +60,8 @@ const openDrawer = async (id: string) => within(await screen.findByTestId('admin
 const impact = (over: Partial<AdminClientImpactDto> = {}): AdminClientImpactDto => ({
   subscriptionId: 'sub_003',
   people: [{ subscriptionId: 'sub_003', subdomain: 'ola-2', planId: 'standard-month-eur', tier: 'standard', status: 'active', current: true }],
-  suspend: { dataAfterSuspendDays: 60, warningDays: 14, deleteAfter: '2027-01-20T10:00:00.000Z', billingContinues: true },
-  resume: { periodEnded: false, currentPeriodEnd: null },
+  suspend: { dataAfterSuspendDays: 60, warningDays: 14, deleteAfter: '2027-01-20T10:00:00.000Z', billingPaused: true },
+  resume: { periodEnded: false, currentPeriodEnd: null, billingResumes: false },
   removePerson: { windowHours: 72, deleteAfter: '2026-10-12T10:00:00.000Z' },
   ...over,
 });
@@ -190,7 +190,7 @@ describe('AUD-174: "Suspend" and "Resume" ask first, say what happens and want a
     expect(suspend).not.toHaveBeenCalled();
   });
 
-  it('the dialog names the effects with the dates from the server; charging at the payment provider is named only when it goes on', async () => {
+  it('the dialog names the effects with the dates from the server; the pause of charging at the payment provider is named only when the server pauses it', async () => {
     const user = userEvent.setup();
     const api = apiOf(FAMILY());
     const ask = vi.spyOn(api, 'getAdminClientImpact').mockResolvedValue(impact());
@@ -204,12 +204,12 @@ describe('AUD-174: "Suspend" and "Resume" ask first, say what happens and want a
     expect(lines[1]).toMatch(/e-mail about the suspension/);
     expect(lines[2]).toBe(`The data is deleted ${formatDate('2027-01-20T10:00:00.000Z', 'en')} at the earliest: after 60 days of suspension the customer gets a warning, then has 14 more days. Resuming resets this date.`);
     expect(lines[3]).toMatch(/will not restore the account.*To refund/);
-    expect(lines[4]).toMatch(/does not pause charging at the payment provider.*refund every payment by hand/);
+    expect(lines[4]).toBe('Charging at the payment provider is paused: the invoices of the recurring subscription during the suspension are voided, so the customer pays nothing for that time. Resuming starts charging again.');
     expect(ask).toHaveBeenCalledWith('sub_003', expect.anything());
 
     await user.click(within(dlg).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.getByTestId('adm-ola-2')).toHaveFocus()); // a dialog opened from code gives the focus back to the button
-    ask.mockResolvedValue(impact({ suspend: { dataAfterSuspendDays: 60, warningDays: 14, deleteAfter: '2027-01-20T10:00:00.000Z', billingContinues: false } }));
+    ask.mockResolvedValue(impact({ suspend: { dataAfterSuspendDays: 60, warningDays: 14, deleteAfter: '2027-01-20T10:00:00.000Z', billingPaused: false } }));
     await user.click(await openDrawer('adm-ola-2'));
     dlg = await screen.findByTestId('adm-suspend-dialog');
     await waitFor(() => expect([...within(dlg).getByTestId('adm-suspend-effects').querySelectorAll('li')]).toHaveLength(4)); // no line about the provider
@@ -233,7 +233,7 @@ describe('AUD-174: "Suspend" and "Resume" ask first, say what happens and want a
     expect(api.getDb().adminCustomers.find((c) => c.id === 'sub_003')).toMatchObject({ accountStatus: 'suspended', suspendedByAdmin: true });
   });
 
-  it('"Resume" of a suspension by the admin asks for a reason too (the unsuspend route); the effects are the restart, the reset of the date and the e-mail', async () => {
+  it('"Resume" of a suspension by the admin asks for a reason too (the unsuspend route); the effects are the restart, the reset of the date, the e-mail and charging again', async () => {
     const user = userEvent.setup();
     const api = apiOf(FAMILY());
     const resume = vi.spyOn(api, 'resumeCustomer');
@@ -245,6 +245,7 @@ describe('AUD-174: "Suspend" and "Resume" ask first, say what happens and want a
       'The Nightscout of this person is started again and their alarms go out again.',
       'The date the data is deleted is reset.',
       'The customer gets an e-mail that the service is restored.',
+      'Charging at the payment provider, paused by the suspension, starts again. Invoices voided during the suspension are not charged later; the next one comes on the usual date.',
     ]);
     const confirm = within(dlg).getByTestId('adm-suspend-confirm');
     expect(confirm).toBeDisabled();
@@ -255,13 +256,25 @@ describe('AUD-174: "Suspend" and "Resume" ask first, say what happens and want a
     expect(api.getDb().adminCustomers.find((c) => c.id === 'sub_004')?.accountStatus).toBe('active');
   });
 
+  it('"Resume" names charging again only when the server resumes it: charging paused for another reason stays paused and the dialog does not promise it', async () => {
+    const user = userEvent.setup();
+    const api = apiOf(FAMILY());
+    vi.spyOn(api, 'getAdminClientImpact').mockResolvedValue(impact({ resume: { periodEnded: false, currentPeriodEnd: null, billingResumes: false } }));
+    renderApp('/admin/clients?client=sub_004', api);
+    await user.click(await openDrawer('adm-jan-3'));
+    const dlg = await screen.findByTestId('adm-suspend-dialog');
+    const lines = [...(await within(dlg).findByTestId('adm-suspend-effects')).querySelectorAll('li')].map((li) => li.textContent ?? '');
+    expect(lines).toHaveLength(3);
+    expect(dlg).not.toHaveTextContent('payment provider');
+  });
+
   it('"Resume" of an account suspended for non-payment says that no payment is recorded and, when the period ended, that the scheduler suspends it again', async () => {
     const user = userEvent.setup();
     const rows = FAMILY();
     rows[3] = client(4, { email: 'rodzina@example.test', subdomain: 'jan-3', accountStatus: 'suspended', suspendedByAdmin: false, billingMode: 'manual_renewal' });
     const api = apiOf(rows);
     const resume = vi.spyOn(api, 'resumeCustomer');
-    vi.spyOn(api, 'getAdminClientImpact').mockResolvedValue(impact({ resume: { periodEnded: true, currentPeriodEnd: '2026-10-01T10:00:00.000Z' } }));
+    vi.spyOn(api, 'getAdminClientImpact').mockResolvedValue(impact({ resume: { periodEnded: true, currentPeriodEnd: '2026-10-01T10:00:00.000Z', billingResumes: false } }));
     renderApp('/admin/clients?client=sub_004', api);
     await user.click(await openDrawer('adm-jan-3'));
     const dlg = await screen.findByTestId('adm-suspend-dialog');

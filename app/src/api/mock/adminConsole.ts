@@ -368,11 +368,13 @@ export function webhookReviewsOf(rows: AdminCustomerDto[], events: AdminWebhookD
 
 /**
  * GET /v1/admin/clients/{id}/impact of the mock: the people of the account are the rows with the same e-mail (an account is an e-mail here), the dates are the demo
- * server's retention and removal window. `billingContinues` is a client who pays by card (recurring) and is not on trial.
+ * server's retention and removal window. `billingPaused` is a client who pays by card (recurring) and is not on trial, `billingResumes` such a client
+ * suspended by the admin (the demo has no charging paused for another reason).
  */
 export function impactOf(rows: AdminCustomerDto[], c: AdminCustomerDto, granted: ReadonlySet<string>, now: number): AdminClientImpactDto {
   const account = rows.filter((r) => r.email.toLowerCase() === c.email.toLowerCase());
   const suspendDays = MOCK_RETENTION.dataAfterSuspendDays + MOCK_RETENTION.warningDays;
+  const card = c.billingMode === 'recurring' && c.plan !== 'trial';
   return {
     subscriptionId: c.id,
     people: account.map((r) => ({
@@ -386,10 +388,10 @@ export function impactOf(rows: AdminCustomerDto[], c: AdminCustomerDto, granted:
     suspend: {
       ...MOCK_RETENTION,
       deleteAfter: iso(now + suspendDays * DAY),
-      billingContinues: c.billingMode === 'recurring' && c.plan !== 'trial',
+      billingPaused: card,
     },
     // the demo has no hand-renewed period that ended: a payment-suspended client in the seed has a period that ended a week ago, so say so for them
-    resume: { periodEnded: c.accountStatus === 'suspended' && !c.suspendedByAdmin && c.billingMode === 'manual_renewal', currentPeriodEnd: c.accountStatus === 'suspended' ? iso(now - 7 * DAY) : null },
+    resume: { periodEnded: c.accountStatus === 'suspended' && !c.suspendedByAdmin && c.billingMode === 'manual_renewal', currentPeriodEnd: c.accountStatus === 'suspended' ? iso(now - 7 * DAY) : null, billingResumes: card && c.accountStatus === 'suspended' && c.suspendedByAdmin },
     removePerson: { windowHours: MOCK_REMOVAL_WINDOW_HOURS, deleteAfter: iso(now + MOCK_REMOVAL_WINDOW_HOURS * HOUR) },
   };
 }

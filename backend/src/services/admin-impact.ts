@@ -2,6 +2,7 @@ import type { Ctx } from '../ctx.js';
 import { ProblemError } from './errors.js';
 import { ACCOUNT_ROWS } from './admin.js';
 import { activeGrantSql } from './grants.js';
+import { adminPausesBilling, adminResumeResumesBilling } from './provider-cancellations.js';
 import { retentionFrom } from './subscriptions.js';
 
 /*
@@ -61,7 +62,8 @@ export async function adminClientImpact(ctx: Ctx, subscriptionId: string) {
   const me = subs.find((s) => s.id === subscriptionId);
   if (!me) throw new ProblemError(404, 'subscription_not_found', 'No such subscription'); // usunięta w trakcie odczytu
 
-  // zawieszenie: te same terminy co skutek `set_retention` (subscriptions.ts); pobieranie u dostawcy trwa dalej, bo ADMIN_SUSPEND go nie wstrzymuje
+  // zawieszenie: te same terminy co skutek `set_retention` (subscriptions.ts); pobieranie u dostawcy wstrzymuje i wznawia ta sama reguła co zlecenia
+  // ADMIN_SUSPEND / ADMIN_RESUME (provider-cancellations.ts)
   const retention = await retentionFrom(ctx, now);
   // wznowienie nie przedłuża okresu: odnowienie ręczne (albo anulowane na koniec okresu) po końcu okresu i bez aktywnego grantu zawiesi scheduler znowu (markOverdue)
   const periodEnded = (me.billing_mode === 'manual_renewal' || me.cancel_at_period_end) && !!me.current_period_end && me.current_period_end.getTime() <= now.getTime() && !me.has_grant;
@@ -77,9 +79,9 @@ export async function adminClientImpact(ctx: Ctx, subscriptionId: string) {
       dataAfterSuspendDays: retention.dataAfterSuspendDays,
       warningDays: retention.warningDays,
       deleteAfter: retention.deleteAfter.toISOString(),
-      billingContinues: me.billing_mode === 'recurring' && !!me.provider_sub_id,
+      billingPaused: adminPausesBilling(me),
     },
-    resume: { periodEnded, currentPeriodEnd: iso(me.current_period_end) },
+    resume: { periodEnded, currentPeriodEnd: iso(me.current_period_end), billingResumes: await adminResumeResumesBilling(ctx.db, me.provider_sub_id) },
     removePerson: { windowHours: ctx.config.gdprDeleteDelayHours, deleteAfter: removeAfter.toISOString() },
   };
 }

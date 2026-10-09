@@ -6,7 +6,8 @@ import { audit } from './audit.js';
  * Trwała kolejka zleceń do dostawcy płatności (PR-14, AUD-009, AUD-056, migracja 058). Zakończenie usługi bez płatności zapisuje zlecenie w tej
  * samej transakcji co przejście subskrypcji, a nie w hooku po commicie (tam błąd Stripe'a albo restart procesu gubił je bez śladu):
  *  - cancel: RODO, purge (po retencji i po RODO), wygaśnięcie zamówienia, subskrypcja zastąpiona nową (ponowione zamówienie, przejście na Plus),
- *  - pause / resume: nieudane zakładanie po wpłacie wstrzymuje pobieranie, udane po ponowieniu je wznawia.
+ *  - pause / resume: nieudane zakładanie po wpłacie wstrzymuje pobieranie, udane po ponowieniu je wznawia; zawieszenie przez admina wstrzymuje
+ *    pobieranie subskrypcji cyklicznej, a wznowienie przez admina je wznawia (decyzja właściciela 9.10.2026).
  * Zaraz po commicie jedna próba (bez czekania na tick), potem pętla maintenance orchestratora z backoffem do skutku. Po PROVIDER_ACTION_FAIL_AFTER
  * nieudanych próbach wiersz dostaje `failed` (audyt `subscription.provider_cancel_failed`, log `error`, zadanie z błędem w heartbeat) i jest
  * ponawiany dalej co najwyżej co godzinę – sprawa zamyka się sama, gdy support poprawi ją w Stripe.
@@ -40,10 +41,39 @@ export function providerSubsOf(sub: { provider_sub_id: string | null; pending_pr
 }
 
 /**
+ * Powody zleceń zawieszenia przez admina (decyzja właściciela 9.10.2026). Wstrzymanie ma właściciela: wznowienie zdejmuje tylko wstrzymanie swojego
+ * rodzaju, więc wznowienie przez admina nie wznowi pobierania wstrzymanego z innego powodu (nieudane zakładanie), a udane zakładanie – wstrzymanego
+ * przez zawieszenie.
+ */
+export const ADMIN_PAUSE_REASON = 'admin_suspend';
+export const ADMIN_RESUME_REASON = 'admin_resume';
+
+/** Zawieszenie przez admina wstrzymuje tylko subskrypcję cykliczną u dostawcy; płatność jednorazowa (BLIK, P24) i trial nie mają czego wstrzymać. */
+export function adminPausesBilling<T extends { billing_mode: string; provider_sub_id: string | null }>(sub: T): sub is T & { provider_sub_id: string } {
+  return sub.billing_mode === 'recurring' && !!sub.provider_sub_id;
+}
+
+/** Ostatnie zlecenie subskrypcji u dostawcy, anulowanie przed wszystkim (po nim nic się już nie zmienia): stan pobierania i kto go ustawił. */
+export async function lastProviderAction(q: Queryable, providerSubId: string): Promise<{ action: ProviderAction; reason: string } | null> {
+  const r = (await q.query(
+    `SELECT action, reason FROM provider_cancellations WHERE provider_sub_id=$1 ORDER BY (action = 'cancel') DESC, id DESC LIMIT 1`, [providerSubId],
+  )).rows[0];
+  return r ? { action: r.action, reason: r.reason } : null;
+}
+
+/** Podgląd okna „Wznów” w panelu: czy wznowienie przez admina zapisze wznowienie pobierania (to samo sprawdzenie co `enqueueProviderAction`). */
+export async function adminResumeResumesBilling(q: Queryable, providerSubId: string | null): Promise<boolean> {
+  if (!providerSubId) return false;
+  const last = await lastProviderAction(q, providerSubId);
+  return last?.action === 'pause' && last.reason === ADMIN_PAUSE_REASON;
+}
+
+/**
  * Zlecenie w transakcji wywołującego, który trzyma FOR UPDATE subskrypcji (dwa przejścia tej samej subskrypcji nie zapiszą sprzecznych zleceń).
  * Anulowanie danej subskrypcji u dostawcy jest jedno na zawsze (unikalny indeks; anulowanej Stripe nie wznawia), więc RODO, a potem purge tej
- * samej subskrypcji nie dublują go. Wstrzymanie tylko wtedy, gdy ostatnim zleceniem nie jest już wstrzymanie, wznowienie tylko po wstrzymaniu,
- * po anulowaniu żadne. Po commicie jedna próba od razu; gdy się nie uda (albo proces padnie), ponowi pętla maintenance.
+ * samej subskrypcji nie dublują go. Wstrzymanie tylko wtedy, gdy ostatnim zleceniem nie jest już wstrzymanie, wznowienie tylko po wstrzymaniu
+ * swojego rodzaju (ADMIN_RESUME_REASON po ADMIN_PAUSE_REASON, inne po innych), po anulowaniu żadne. Po commicie jedna próba od razu; gdy się nie
+ * uda (albo proces padnie), ponowi pętla maintenance.
  */
 export async function enqueueProviderAction(
   ctx: Ctx, tx: Tx, after: AfterCommit,
@@ -51,10 +81,10 @@ export async function enqueueProviderAction(
 ): Promise<boolean> {
   const now = ctx.clock.now();
   if (a.action !== 'cancel') {
-    const last: ProviderAction | undefined = (await tx.query(
-      `SELECT action FROM provider_cancellations WHERE provider_sub_id=$1 ORDER BY (action = 'cancel') DESC, id DESC LIMIT 1`, [a.providerSubId],
-    )).rows[0]?.action;
-    if (last === 'cancel' || (a.action === 'pause' ? last === 'pause' : last !== 'pause')) return false;
+    const last = await lastProviderAction(tx, a.providerSubId);
+    if (last?.action === 'cancel' || (a.action === 'pause' ? last?.action === 'pause' : last?.action !== 'pause')) return false;
+    // pobieranie wstrzymane z innego powodu zostaje wstrzymane: zdjęcie zawieszenia nie zdejmuje wstrzymania po nieudanym zakładaniu i odwrotnie
+    if (a.action === 'resume' && (a.reason === ADMIN_RESUME_REASON) !== (last?.reason === ADMIN_PAUSE_REASON)) return false;
   }
   const id: number | undefined = (await tx.query(
     `INSERT INTO provider_cancellations(subscription_id, provider_sub_id, action, reason, next_attempt_at, created_at) VALUES ($1,$2,$3,$4,$5,$5)

@@ -1102,8 +1102,10 @@ export class MockApi implements GlucoApi {
       const country = db.account?.country ?? orderCountry ?? null;
       this.assertCountryOpen(country);
       if (db.adminCustomers.some((c) => c.subdomain === sd)) fail('subdomain_taken', 409, 'Subdomain is already taken');
-      // backend: one free trial per account (AUD-058), refused after the instance limit and the capacity; here before the focus swap below, so a refused order changes nothing
-      const trialTaken = plan.priceMinor === 0 && db.trialUsed === true;
+      // backend: one free trial per account (AUD-058), refused after the instance limit and the capacity; here before the focus swap below, so a refused order changes nothing.
+      // An account with an active grant on a live person orders a trial for the next person (owner decision 9.10.2026).
+      const granted = all.some((x) => x.status !== 'deleted' && !x.deletionRequestedByCustomer && !!x.grant && (x.grant.until === null || Date.parse(x.grant.until) > Date.now()));
+      const trialTaken = plan.priceMinor === 0 && db.trialUsed === true && !granted;
       const refuseTrial = () => fail('trial_already_used', 409, 'This account has already used its free trial – choose a paid plan');
       if (!live) {
         if (all.some((x) => x.status === 'past_due' || x.status === 'suspended' || x.deletionScheduled)) {
