@@ -6,7 +6,7 @@ import { seedConsole } from '@/api/mock/adminConsole';
 import type { Db } from '@/api/mock/db';
 import { seedAdmin } from '@/api/mock/seed';
 import type { AdminClientImpactDto, AdminCustomerDto, AdminWebhookDto, AdminWebhookReviewDto } from '@/api/types';
-import { formatDate, formatMoney } from '@/lib/format';
+import { formatDate, formatDateTime, formatMoney } from '@/lib/format';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 import { consoleText } from './consoleText';
 
@@ -370,8 +370,12 @@ describe('AUD-179: "Approve" shows the money and the customer, wants a reason an
     await waitFor(() => expect(screen.queryByTestId('adm-wh-dialog')).not.toBeInTheDocument());
     expect(within(box).getByRole('button', { name: 'Approve' })).toBeInTheDocument(); // still on the list, waiting
     expect(api.getDb().adminConsole?.webhooks?.[0]).toMatchObject({ id: 302, status: 'manual_review', resolution: null });
-    // "Reject" closes it
+    // "Reject" closes it, with the reason of the admin (R2B-2: it is no longer one click with a fixed phrase)
     await user.click(within(box).getByRole('button', { name: 'Reject' }));
+    const rej = await screen.findByTestId('adm-wh-reject-dialog');
+    await user.type(within(rej).getByTestId('adm-wh-reject-note'), 'Settled outside the system');
+    await user.click(within(rej).getByTestId('adm-wh-reject-confirm'));
+    await waitFor(() => expect(resolve).toHaveBeenCalledWith(302, 'reject', 'Settled outside the system'));
     await waitFor(() => expect(within(box).queryByRole('button', { name: 'Reject' })).not.toBeInTheDocument());
   });
 
@@ -409,6 +413,112 @@ describe('AUD-179: "Approve" shows the money and the customer, wants a reason an
   });
 });
 
+describe('R2B-2: "Reject" asks for a reason, as "Approve", "Suspend" and "Resume" do', () => {
+  const openReject = async (user: ReturnType<typeof userEvent.setup>, box: HTMLElement) => {
+    await user.click(await within(box).findByRole('button', { name: 'Reject' }));
+    return screen.findByTestId('adm-wh-reject-dialog');
+  };
+
+  it('a click on "Reject" only opens a dialog and sends nothing; the button that confirms stays off without a reason (also for spaces only and for 2 characters)', async () => {
+    const user = userEvent.setup();
+    const api = apiOf(FAMILY(), withEvent(waiting()));
+    const resolve = vi.spyOn(api, 'resolveAdminWebhook');
+    renderApp('/admin/payments', api);
+    const dlg = await openReject(user, await screen.findByTestId('admin-webhooks'));
+    expect(resolve).not.toHaveBeenCalled(); // one click no longer rejects
+    const confirm = within(dlg).getByTestId('adm-wh-reject-confirm');
+    expect(confirm).toBeDisabled();
+    const note = within(dlg).getByTestId('adm-wh-reject-note');
+    await user.type(note, '     ');
+    expect(confirm).toBeDisabled();
+    await user.clear(note);
+    await user.type(note, ' ab ');
+    expect(confirm).toBeDisabled();
+    await user.type(note, 'c');
+    expect(confirm).toBeEnabled();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('the dialog names the event, why it waits and what rejecting does; it needs no read of the review, so it opens at once', async () => {
+    const user = userEvent.setup();
+    const api = apiOf(FAMILY(), withEvent(waiting()));
+    const review = vi.spyOn(api, 'getAdminWebhookReview');
+    renderApp('/admin/payments', api);
+    const dlg = await openReject(user, await screen.findByTestId('admin-webhooks'));
+    expect(dlg).toHaveAccessibleName('Reject this event?');
+    expect(within(dlg).getByTestId('adm-wh-reject-event')).toHaveTextContent(`invoice.paid · received ${formatDateTime('2026-10-07T08:00:00.000Z', 'en')}`);
+    expect(within(dlg).getByTestId('adm-wh-reject-why')).toHaveTextContent('The amount or currency of the payment differs from the expected one.');
+    expect(within(dlg).getByTestId('adm-wh-reject-effect')).toHaveTextContent('Rejecting closes the event without applying it');
+    expect(within(dlg).getByTestId('adm-wh-reject-effect')).toHaveTextContent('cannot be approved afterwards');
+    expect(within(dlg).getByTestId('adm-wh-reject-effect')).toHaveTextContent('Rejecting refunds nothing');
+    expect(review).not.toHaveBeenCalled();
+  });
+
+  it('the reason of the admin goes to the server trimmed, the toast says the event is rejected, the event leaves the waiting list and the dialog closes', async () => {
+    const user = userEvent.setup();
+    const api = apiOf(FAMILY(), withEvent(waiting()));
+    const resolve = vi.spyOn(api, 'resolveAdminWebhook');
+    renderApp('/admin/payments', api);
+    const box = await screen.findByTestId('admin-webhooks');
+    const dlg = await openReject(user, box);
+    await user.type(within(dlg).getByTestId('adm-wh-reject-note'), '  Settled outside the system, the customer paid by transfer  ');
+    await user.click(within(dlg).getByTestId('adm-wh-reject-confirm'));
+    await waitFor(() => expect(resolve).toHaveBeenCalledWith(301, 'reject', 'Settled outside the system, the customer paid by transfer'));
+    await waitFor(() => expect(live()).toHaveTextContent('Rejected: the event is closed without effect.'));
+    await waitFor(() => expect(screen.queryByTestId('adm-wh-reject-dialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(within(box).queryByRole('button', { name: 'Reject' })).not.toBeInTheDocument());
+    expect(api.getDb().adminConsole?.webhooks?.[0]).toMatchObject({ id: 301, status: 'rejected', resolution: 'rejected' });
+  });
+
+  it('two quick clicks on the confirmation are one request', async () => {
+    const user = userEvent.setup();
+    const api = apiOf(FAMILY(), withEvent(waiting()));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const real = api.resolveAdminWebhook.bind(api);
+    const resolve = vi.spyOn(api, 'resolveAdminWebhook').mockImplementation(async (id, resolution, reason) => { await gate; return real(id, resolution, reason); });
+    renderApp('/admin/payments', api);
+    const dlg = await openReject(user, await screen.findByTestId('admin-webhooks'));
+    await user.type(within(dlg).getByTestId('adm-wh-reject-note'), 'Settled outside the system');
+    await user.dblClick(within(dlg).getByTestId('adm-wh-reject-confirm'));
+    expect(resolve).toHaveBeenCalledTimes(1);
+    release();
+    await waitFor(() => expect(screen.queryByTestId('adm-wh-reject-dialog')).not.toBeInTheDocument());
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('somebody was first (409 not_in_review): the dialog says so, the reason is kept and the list is read again', async () => {
+    const user = userEvent.setup();
+    const api = apiOf(FAMILY(), withEvent(waiting()));
+    const list = vi.spyOn(api, 'listAdminWebhooks');
+    vi.spyOn(api, 'resolveAdminWebhook').mockRejectedValue(new ApiError(makeProblem('not_in_review', 409, 'Event is not awaiting manual review')));
+    renderApp('/admin/payments', api);
+    const dlg = await openReject(user, await screen.findByTestId('admin-webhooks'));
+    await user.type(within(dlg).getByTestId('adm-wh-reject-note'), 'Second decision');
+    const before = list.mock.calls.length;
+    await user.click(within(dlg).getByTestId('adm-wh-reject-confirm'));
+    expect(await within(dlg).findByRole('alert')).toBeInTheDocument();
+    expect(within(dlg).getByTestId('adm-wh-reject-note')).toHaveValue('Second decision');
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(before));
+    expect(screen.getByTestId('adm-wh-reject-dialog')).toBeInTheDocument();
+  });
+
+  it('"Cancel" sends nothing, leaves the event on the list and gives the focus back to the "Reject" button', async () => {
+    const user = userEvent.setup();
+    const api = apiOf(FAMILY(), withEvent(waiting()));
+    const resolve = vi.spyOn(api, 'resolveAdminWebhook');
+    renderApp('/admin/payments', api);
+    const box = await screen.findByTestId('admin-webhooks');
+    const dlg = await openReject(user, box);
+    await user.type(within(dlg).getByTestId('adm-wh-reject-note'), 'Changed my mind');
+    await user.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByTestId('adm-wh-reject-dialog')).not.toBeInTheDocument());
+    expect(resolve).not.toHaveBeenCalled();
+    await waitFor(() => expect(within(box).getByRole('button', { name: 'Reject' })).toHaveFocus());
+    expect(api.getDb().adminConsole?.webhooks?.[0]).toMatchObject({ id: 301, status: 'manual_review', resolution: null });
+  });
+});
+
 describe('texts: the dialogs are in Polish, English and German', () => {
   type Tree = { [k: string]: string | Tree };
   const leaves = (o: Tree, path = ''): Array<[string, string]> =>
@@ -421,6 +531,7 @@ describe('texts: the dialogs are in Polish, English and German', () => {
       ...leaves(T.del as unknown as Tree, 'del.'),
       ...leaves(T.confirm as unknown as Tree, 'confirm.'),
       ...leaves(T.whApprove as unknown as Tree, 'whApprove.'),
+      ...leaves(T.whReject as unknown as Tree, 'whReject.'),
     ];
   };
 
@@ -447,6 +558,25 @@ describe('texts: the dialogs are in Polish, English and German', () => {
       expect(dlg).toHaveAccessibleName(title);
       await within(dlg).findByTestId('adm-suspend-effects');
       expect(within(dlg).getByTestId('adm-suspend-confirm')).toHaveTextContent(suspendBtn);
+      unmount();
+    }
+    await act(() => setupI18n('en'));
+  });
+
+  it('the dialog of "Reject" renders in Polish and German (the title, the reason field and the buttons)', async () => {
+    const user = userEvent.setup();
+    for (const [lang, button, title, label, confirmBtn] of [
+      ['pl', 'Odrzuć', 'Odrzucić zdarzenie?', 'Powód odrzucenia (zapisywany w dzienniku audytu)', 'Odrzuć zdarzenie'],
+      ['de', 'Ablehnen', 'Dieses Ereignis ablehnen?', 'Grund der Ablehnung (im Audit-Protokoll gespeichert)', 'Ereignis ablehnen'],
+    ] as const) {
+      await act(() => setupI18n(lang));
+      const { unmount } = renderApp('/admin/payments', apiOf(FAMILY(), withEvent(waiting())));
+      const box = await screen.findByTestId('admin-webhooks');
+      await user.click(await within(box).findByRole('button', { name: button }));
+      const dlg = await screen.findByTestId('adm-wh-reject-dialog');
+      expect(dlg).toHaveAccessibleName(title);
+      expect(within(dlg).getByLabelText(label)).toBe(within(dlg).getByTestId('adm-wh-reject-note'));
+      expect(within(dlg).getByTestId('adm-wh-reject-confirm')).toHaveTextContent(confirmBtn);
       unmount();
     }
     await act(() => setupI18n('en'));

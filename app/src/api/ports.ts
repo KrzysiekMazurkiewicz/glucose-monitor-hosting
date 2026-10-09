@@ -491,7 +491,8 @@ export interface GlucoApi {
   /** GET /v1/admin/attention (real): counts of the open cases from the server's own list of sources (events to review, failed events, failed set-ups, failed provider orders) */
   getAdminAttention(o?: CallOptions): Promise<AdminAttentionDto>;
   /**
-   * POST /v1/admin/webhooks/{id}/resolve (real) – manual review: approve = apply, reject = record without effect. `reason` is the admin's own (3–500 characters, audited).
+   * POST /v1/admin/webhooks/{id}/resolve (real) – manual review: approve = apply, reject = record without effect. `reason` is the admin's own and required for BOTH (3–500 characters after trimming, else 422 `validation_error` on
+   * `reason`; audited): the "Approve" and the "Reject" dialogs of the panel ask for it, nothing sends a fixed phrase.
    * The answer is the stored event: an approval that left the event in `manual_review` has `resolution: null` (nothing changed). 409 `not_in_review` when somebody was first.
    */
   resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<AdminWebhookResolutionDto>;

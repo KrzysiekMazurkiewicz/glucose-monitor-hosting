@@ -265,6 +265,14 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     const { fetchImpl } = fakeFetch(() => json({ id: 7, status: 'manual_review', resolution: null, lastError: 'dispute_opened' }));
     expect(await createHttpApi('', { fetchImpl }).resolveAdminWebhook(7, 'approve', 'Sprawdzone w panelu operatora')).toEqual({ id: 7, status: 'manual_review', resolution: null, lastError: 'dispute_opened' });
   });
+
+  it('admin: a rejection carries the reason of the admin (the same body as an approval) and the answer reaches the screen as it is', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ id: 9, status: 'rejected', resolution: 'rejected', lastError: 'amount_or_currency_mismatch' }));
+    expect(await createHttpApi('', { fetchImpl }).resolveAdminWebhook(9, 'reject', 'Sprawa załatwiona poza systemem')).toEqual({ id: 9, status: 'rejected', resolution: 'rejected', lastError: 'amount_or_currency_mismatch' });
+    expect(calls[0]?.url).toBe('/v1/admin/webhooks/9/resolve');
+    expect(calls[0]?.init.method).toBe('POST');
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ resolution: 'reject', reason: 'Sprawa załatwiona poza systemem' });
+  });
 });
 
 describe('HTTP adapter – Karta ICE (openapi: /me/ice, /me/ice/link, /ice/{token})', () => {
