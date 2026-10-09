@@ -112,4 +112,12 @@ describe('mock: webhooks in manual review', () => {
     expect(await api.resolveAdminWebhook(302, 'reject', 'Spór załatwiony poza systemem')).toEqual({ id: 302, status: 'rejected', resolution: 'rejected', lastError: 'dispute_opened' });
     expect((await api.listAdminWebhooks())[0]?.status).toBe('rejected');
   });
+
+  // R2B-2: the backend has always wanted the reason for reject too (resolveBody); the mock keeps that rule, so the dialog of "Reject" is tested against it
+  it.each([['empty', ''], ['spaces only', '     '], ['two characters', ' ab '], ['501 characters', 'x'.repeat(501)]])('reject with a reason that is %s → 422 validation_error on `reason`, the event keeps waiting', async (_n, reason) => {
+    const api = withEvents(waiting({}));
+    expect(await code(api.resolveAdminWebhook(301, 'reject', reason))).toMatchObject({ status: 422, code: 'validation_error', errors: [{ field: 'reason' }] });
+    expect((await api.listAdminWebhooks())[0]).toMatchObject({ status: 'manual_review', resolution: null });
+    expect(await api.resolveAdminWebhook(301, 'reject', '  Settled outside the system  ')).toEqual({ id: 301, status: 'rejected', resolution: 'rejected', lastError: 'amount_or_currency_mismatch' });
+  });
 });

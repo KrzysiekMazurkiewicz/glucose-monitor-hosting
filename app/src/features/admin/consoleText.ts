@@ -240,7 +240,6 @@ const pl = {
   approve: 'Zatwierdź',
   reject: 'Odrzuć',
   whResolved: 'Zdarzenie rozpatrzone',
-  whReason: 'Rozpatrzone ręcznie w panelu admina',
   // dialog of "Approve" for an event in manual review (GET /v1/admin/webhooks/{id}/review) and what the answer of the server says
   whApprove: {
     h: 'Zatwierdzić zdarzenie?',
@@ -281,6 +280,15 @@ const pl = {
     waitingWhy: 'Powód: {why}',
     gone: 'To zdarzenie nie czeka już na decyzję (status: {status}).',
     close: 'Zamknij',
+  },
+  // dialog of "Reject" for an event in manual review (R2B-2): the reason of the admin goes to the audit log; the event line and "why it waits" come from whApprove
+  whReject: {
+    h: 'Odrzucić zdarzenie?',
+    effect: 'Odrzucenie zamyka zdarzenie bez jego zastosowania: subskrypcja klienta zostaje, jak jest (wpłata nie zostanie zaliczona, okres rozliczeniowy się nie przedłuży). Zdarzenie zniknie z kolejki „Do sprawdzenia” i nie da się go potem zatwierdzić. Odrzucenie niczego nie zwraca: jeśli wpłata ma wrócić do klienta, zrób zwrot u operatora płatności.',
+    noteL: 'Powód odrzucenia (zapisywany w dzienniku audytu)',
+    notePh: 'Np. sprawa załatwiona poza systemem, klient zapłacił przelewem',
+    confirm: 'Odrzuć zdarzenie',
+    done: 'Odrzucone: zdarzenie zamknięte bez skutku.',
   },
   noWebhooks: 'Brak zdarzeń.',
   whReviewH: 'Do sprawdzenia',
@@ -627,7 +635,6 @@ const en: ConsoleText = {
   approve: 'Approve',
   reject: 'Reject',
   whResolved: 'Event resolved',
-  whReason: 'Resolved manually in the admin panel',
   whApprove: {
     h: 'Approve this event?',
     event: '{type} · received {date}',
@@ -667,6 +674,14 @@ const en: ConsoleText = {
     waitingWhy: 'Reason: {why}',
     gone: 'This event no longer waits for a decision (status: {status}).',
     close: 'Close',
+  },
+  whReject: {
+    h: 'Reject this event?',
+    effect: 'Rejecting closes the event without applying it: the subscription of the customer stays as it is (the payment is not credited and the billing period is not extended). The event leaves the “To review” queue and cannot be approved afterwards. Rejecting refunds nothing: if the payment should go back to the customer, refund it at the payment provider.',
+    noteL: 'Reason for rejecting (kept in the audit log)',
+    notePh: 'E.g. settled outside the system, the customer paid by bank transfer',
+    confirm: 'Reject the event',
+    done: 'Rejected: the event is closed without effect.',
   },
   noWebhooks: 'No events.',
   whReviewH: 'To review',
@@ -951,6 +966,14 @@ const de: ConsoleText = {
     waitingWhy: 'Grund: {why}',
     gone: 'Dieses Ereignis wartet nicht mehr auf eine Entscheidung (Status: {status}).',
     close: 'Schließen',
+  },
+  whReject: {
+    h: 'Dieses Ereignis ablehnen?',
+    effect: 'Das Ablehnen schließt das Ereignis, ohne es anzuwenden: Das Abo des Kunden bleibt, wie es ist (die Zahlung wird nicht angerechnet, der Abrechnungszeitraum nicht verlängert). Das Ereignis verlässt die Warteschlange „Zu prüfen“ und lässt sich danach nicht mehr genehmigen. Das Ablehnen erstattet nichts: Soll die Zahlung an den Kunden zurück, erstatten Sie sie beim Zahlungsanbieter.',
+    noteL: 'Grund der Ablehnung (im Audit-Protokoll gespeichert)',
+    notePh: 'Z. B. außerhalb des Systems erledigt, Kunde hat per Überweisung gezahlt',
+    confirm: 'Ereignis ablehnen',
+    done: 'Abgelehnt: Das Ereignis ist ohne Wirkung geschlossen.',
   },
   paymentsPageH: 'Zahlungen',
   webhooksH: 'Abrechnungsereignisse (Webhooks)',
