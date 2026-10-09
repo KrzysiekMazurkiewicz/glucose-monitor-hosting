@@ -25,6 +25,10 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, require
     scope: 'magic-link', max: rl.magicLinkAccountMax, timeWindow: rl.accountWindow, count: 'attempts',
     key: (req) => { const email = bodyEmail(req); return email ? `${email} ${keyAddress(req.ip)}` : null; },
   });
+  // magic link per adres e-mail (R2B-2): górny pułap maili na jedną skrzynkę, niezależny od IP i od tego, czy konto istnieje (klucz to sam znormalizowany e-mail,
+  // 20 na godzinę). Idzie PO limicie per konto i adres: preHandlery wykonują się po kolei, a pierwszy 429 przerywa, więc prośba odrzucona tamtym limitem (i bez maila)
+  // tego pułapu nie zużywa. 429 ma ten sam kształt co tamten, więc odpowiedź nie zdradza ani istnienia konta, ani tego, który limit zadziałał
+  const magicLinkPerEmail = accountThrottle(app, { scope: 'magic-link-email', max: rl.magicLinkEmailMax, timeWindow: rl.magicLinkEmailWindow, count: 'attempts' });
 
   // double-submit: GET ustawia cookie gh_csrf (nie httpOnly) i zwraca ten sam token; dalsze POST/PUT/PATCH/DELETE z cookie sesji niosą go w X-CSRF-Token
   app.get('/v1/auth/csrf', async (req, reply) => issueCsrf(ctx, req, reply));
@@ -41,7 +45,11 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, require
     const b = loginBody.parse(req.body);
     return { session: startSession(ctx, reply, await loginWithPassword(ctx, b.email, b.password)) };
   });
-  app.post('/v1/auth/magic-link', { config: strict, ...magicLinkPerAccount }, async (req, reply) => {
+  app.post('/v1/auth/magic-link', {
+    config: strict,
+    preHandler: [magicLinkPerAccount.preHandler, magicLinkPerEmail.preHandler],
+    onSend: [magicLinkPerAccount.onSend, magicLinkPerEmail.onSend],
+  }, async (req, reply) => {
     await requestMagicLink(ctx, magicLinkBody.parse(req.body).email);
     return reply.status(202).send({ accepted: true }); // zawsze to samo – brak enumeracji kont
   });

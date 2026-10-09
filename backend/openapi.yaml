@@ -219,6 +219,11 @@ paths:
     post:
       tags: [auth]
       summary: Wyślij link logujący (zawsze 202 – brak enumeracji kont)
+      description: |
+        Odpowiedź jest zawsze taka sama (202 `{ accepted: true }`), także dla adresu bez konta. Limity, wszystkie z 429 `rate_limited` (`Retry-After` w sekundach, ten sam kształt, więc odpowiedź nie zdradza ani istnienia konta, ani tego, który limit zadziałał):
+        per IP (`RATE_LIMIT_AUTH_MAX` w `RATE_LIMIT_STRICT_WINDOW`, wspólny z rejestracją i logowaniem), per konto i adres (`RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX` w `RATE_LIMIT_ACCOUNT_WINDOW`: klucz to znormalizowany e-mail razem z adresem IP, IPv6 jako /64) oraz
+        **pułap per adres e-mail: najwyżej 20 próśb na godzinę**, niezależnie od IP i od tego, czy konto istnieje (stały, decyzja właściciela 9.10.2026). Pułap liczy tylko prośby, które przeszły limit per konto i adres, więc odrzucone nim prośby (bez maila) go nie zużywają.
+        E-mail jest normalizowany jak przy logowaniu (spacje na brzegach, wielkość liter). Liczniki nie przechowują adresu e-mail (klucz to jego SHA-256).
       requestBody:
         required: true
         content: { application/json: { schema: { type: object, required: [email], additionalProperties: false, properties: { email: { type: string, format: email } } } } }
@@ -2437,6 +2442,7 @@ paths:
       summary: Ręczny review zdarzenia w manual_review (approve = zastosuj mimo niezgodności; reject = odrzuć)
       description: |
         `approve` przetwarza zdarzenie ponownie z `force` i **oznacza je jako zatwierdzone (`resolution: approved`) tylko wtedy, gdy przestało czekać** (`processed`, `ignored`, `skipped_stale`). Gdy wynik to dalej `manual_review` (np. spór `dispute_opened`, wpłata za subskrypcję usuniętą z RODO, `billing_mode_conflict`), odpowiedź to 200 z `status: manual_review`, `resolution: null` i `lastError` (powód, dla którego dalej czeka): pola `review_*` zostają puste, a w audycie jest `webhook.review_approve_no_effect` zamiast `webhook.review_approved`. Takie zdarzenie można odrzucić (`reject`). Dwa równoległe zatwierdzenia: drugie dostaje 409 `not_in_review`. `reason` (po przycięciu spacji 3–500 znaków, dla `approve` i `reject`) trafia do audytu.
+        **Powód przy `reject` (R2B-2):** odrzucenie wymaga powodu tak samo jak zatwierdzenie, zawieszenie i wznowienie. Brak ciała, brak albo pusty powód, za krótki lub za długi, powód niebędący tekstem i obce pole to 422 `validation_error` (`errors[0].field = reason`; obce pole: `(body)`), ten sam kod i kształt co przy `suspend` bez powodu, a zdarzenie dalej czeka. Powód (przycięty) zapisuje się w zdarzeniu (`review_reason`) i w audycie `webhook.review_rejected` (`meta.reason`).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:

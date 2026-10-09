@@ -663,6 +663,8 @@ export type AppConfig = {
     /** z sesją (klucz per sesja) w budgetWindow; publiczne GET z cache per IP w budgetWindow */
     readMax: number; writeMax: number; publicIpMax: number; budgetWindow: string;
     loginAccountMax: number; magicLinkAccountMax: number; accountWindow: string;
+    /** pułap maili z magic linkiem na jeden adres e-mail, niezależny od IP i konta (decyzja właściciela 9.10.2026): stały, bez zmiennej środowiskowej */
+    magicLinkEmailMax: number; magicLinkEmailWindow: string;
   };
   /** Zaufane proxy (X-Forwarded-For); domyślnie false. */
   trustProxy: TrustProxy;
@@ -947,6 +949,7 @@ export function loadConfig(
       max: e.RATE_LIMIT_MAX, authMax: e.RATE_LIMIT_AUTH_MAX, window: e.RATE_LIMIT_WINDOW, strictWindow: e.RATE_LIMIT_STRICT_WINDOW,
       readMax: e.RATE_LIMIT_READ_MAX, writeMax: e.RATE_LIMIT_WRITE_MAX, publicIpMax: e.RATE_LIMIT_PUBLIC_IP_MAX, budgetWindow: e.RATE_LIMIT_BUDGET_WINDOW,
       loginAccountMax: e.RATE_LIMIT_LOGIN_ACCOUNT_MAX, magicLinkAccountMax: e.RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX, accountWindow: e.RATE_LIMIT_ACCOUNT_WINDOW,
+      magicLinkEmailMax: 20, magicLinkEmailWindow: '1 hour',
     },
     trustProxy: e.TRUST_PROXY,
     clientIpHeader: parseClientIpHeader(e.CLIENT_IP_HEADER, e.CLIENT_IP_HEADER_FROM),
