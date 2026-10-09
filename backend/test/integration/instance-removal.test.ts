@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { purgeSubscription } from '../../src/orchestrator/purge.js';
-import { createHarness, type Harness } from '../helpers/harness.js';
+import { StripeFixtures, createHarness, stripeEvent, type Harness } from '../helpers/harness.js';
 
 let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
@@ -9,6 +9,17 @@ const trial = (subdomain: string) => ({ planId: 'trial-14d', subdomain, apiSecre
 
 async function order(hh: Harness, token: string, subdomain: string) {
   const r = await hh.api('POST', '/v1/checkout', { token, headers: { 'idempotency-key': `rm-${subdomain}-0001` }, body: trial(subdomain) });
+  await hh.queue.drain();
+  return r;
+}
+
+/** druga osoba tego samego konta: okres próbny jest jeden na konto (AUD-058), więc płatny Standard opłacony od razu (invoice.paid) */
+async function orderPaid(hh: Harness, token: string, subdomain: string) {
+  const r = await hh.api('POST', '/v1/checkout', { token, headers: { 'idempotency-key': `rm-${subdomain}-0001` }, body: { ...trial(subdomain), planId: 'standard-month-eur' } });
+  const at = hh.clock.now();
+  await hh.postWebhook(stripeEvent('invoice.paid', StripeFixtures.invoicePaid({
+    invoiceId: `in_${subdomain}`, subscriptionId: r.json.subscriptionId, providerSubId: `sub_${subdomain}`, amount: 349, currency: 'eur', periodStart: at, periodEnd: new Date(at.getTime() + 31 * 86_400_000),
+  }), { created: at }));
   await hh.queue.drain();
   return r;
 }
@@ -42,7 +53,7 @@ describe('one trial Nightscout can be removed; the login stays', () => {
     const other = await h.signup();
     const a = await order(h, u.token, 'rm-one');
     h.clock.advance(1000);
-    const b = await order(h, u.token, 'rm-two');
+    const b = await orderPaid(h, u.token, 'rm-two');
 
     const stolen = await h.api('POST', `/v1/me/instance/remove?subscriptionId=${a.json.subscriptionId}`, {
       token: other.token, headers: { 'idempotency-key': 'remove-other-01' }, body: { confirm: 'DELETE' },

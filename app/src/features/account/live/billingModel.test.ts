@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { InstanceDto, MeDto, PlanDto, PlansCatalogDto, SubscriptionDto } from '@/api/types';
 import { trialDaysLeft } from '@/features/dashboard/AccountNav';
-import { actionOf, isGranted, isTrial, monthlyPlan, personSub, rowsOf, shownTier, withSubscription } from './billingModel';
+import { actionOf, isGranted, isTrial, monthlyPlan, personSub, renewalEnded, rowsOf, shownTier, withSubscription } from './billingModel';
 
 const px = (priceMinor: number, purchasable = true) => ({ priceMinor, purchasable });
 
@@ -129,6 +129,20 @@ describe('a grant covers the people it names', () => {
     const ended = { ...trialSub(), status: 'suspended', access: { source: 'none', tier: 'trial', until: null, features: [] } } as SubscriptionDto;
     expect(isTrial(ended)).toBe(true);
     expect(actionOf(ended, true)).toBe('upgrade');
+  });
+});
+
+describe('renewalEnded: the automatic renewal ended at the provider (AUD-013)', () => {
+  const paid = () => sub({ id: 'standard-month-eur', priceMinor: 349, currency: 'EUR', interval: 'month' });
+  it('only a recurring subscription the server marks as ended at the provider; older backends (no field) keep the portal', () => {
+    expect(renewalEnded({ ...paid(), status: 'suspended', providerSubscriptionEnded: true })).toBe(true);
+    expect(renewalEnded({ ...paid(), status: 'suspended', providerSubscriptionEnded: false })).toBe(false);
+    expect(renewalEnded({ ...paid(), status: 'suspended' })).toBe(false);
+    expect(renewalEnded({ ...paid(), status: 'suspended', billingMode: 'manual_renewal', providerSubscriptionEnded: true })).toBe(false);
+  });
+
+  it('the row action stays "resume" (pay and resume)', () => {
+    expect(actionOf({ ...paid(), status: 'suspended', suspensionReason: 'payment', providerSubscriptionEnded: true }, true)).toBe('resume');
   });
 });
 

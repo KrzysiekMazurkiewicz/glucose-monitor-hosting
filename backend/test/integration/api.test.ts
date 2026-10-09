@@ -92,7 +92,7 @@ describe('suspended does not delete / delete not before delete_after (API level)
     const o = await placeOrder(h);
     await payRecurring(h, o); await h.queue.drain();
     const admin = await makeAdmin();
-    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin.token });
+    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: admin.token, body: { reason: 'Powód testowy' } });
     expect((await subRow(h, o.subscriptionId)).status).toBe('suspended');
     const tok = await h.tokenFor(o.accountId);
     await h.api('POST', '/v1/me/cancel', { token: tok });
@@ -157,10 +157,10 @@ describe('admin: 2FA required', () => {
     expect(insts.json.capacity.total).toBe(5);
     const blob = JSON.stringify([accs.json, insts.json, (await h.api('GET', '/v1/admin/webhooks', { token: a.token })).json]);
     for (const needle of ['my-very-secret-api-123', 'api_secret', 'password_hash', 'mongo_password']) expect(blob).not.toContain(needle);
-    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: a.token })).json.status).toBe('suspended');
+    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: a.token, body: { reason: 'Powód testowy' } })).json.status).toBe('suspended');
     await h.queue.drain();
     expect((await instRow(h, o.instanceId)).status).toBe('stopped');
-    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/resume`, { token: a.token })).json.status).toBe('active');
+    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/resume`, { token: a.token, body: { reason: 'Powód testowy' } })).json.status).toBe('active');
     await h.queue.drain();
     expect((await instRow(h, o.instanceId)).status).toBe('running');
     expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/retry-provisioning`, { token: a.token })).status).toBe(409);
@@ -264,7 +264,9 @@ describe('Idempotency-Key on payment operations and provisioning', () => {
     expect(again.json.subscriptionId).toBe(o.subscriptionId);
     expect(await n('SELECT count(*)::int AS n FROM instances')).toBe(1);
     expect((await instRow(h, o.instanceId)).subdomain).toBe('second-try');
-    await payRecurring(h, o, { amount: 1499, currency: 'pln' }); await h.queue.drain();
+    // zamówienie BLIK jednorazowo płaci payment_intent.succeeded (faktura cykliczna na subskrypcji płaconej ręcznie to manual_review, AUD-057)
+    await h.postWebhook(stripeEvent('payment_intent.succeeded', StripeFixtures.paymentIntentSucceeded({ piId: 'pi_second_try', subscriptionId: o.subscriptionId, amount: 1499, currency: 'pln' }), { created: h.clock.now() }));
+    await h.queue.drain();
     const third = await h.api('POST', '/v1/checkout', { token: o.token, headers: { 'idempotency-key': randomUUID() }, body: body('third-try') });
     expect(third.status).toBe(201);
     expect(third.json.subscriptionId).not.toBe(o.subscriptionId);

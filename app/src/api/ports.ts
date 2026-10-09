@@ -9,7 +9,7 @@ import type {
   PaymentMethodType,
   AdminActivityDto,
   AdminBuildsDto,
-  AdminAccountDeletionDto, AdminClientDto,
+  AdminAccountDeletionDto, AdminClientDto, AdminClientImpactDto, AdminPersonDeletionDto, AdminSuspendResultDto, AdminWebhookResolutionDto, AdminWebhookReviewDto,
   AdminCustomerDto,
   AdminGrantDto,
   AdminGrantRequest,
@@ -26,9 +26,14 @@ import type {
   AdminLimitsPreviewRequest,
   AdminLimitsUpdate,
   AdminLimitsUpdateResult,
+  AdminAttentionDto,
   AdminWebhookDto,
+  AdminWebhookPageDto,
+  AdminWebhookQueueStatus,
+  AdminWebhookRetryDto,
   AdminLoginRequest,
   MarkRefundedResultDto,
+  AdminCustomersPageDto,
   AdminCustomersQuery,
   AdminEventDto,
   AdminMetricsDto,
@@ -86,6 +91,7 @@ import type {
   ShareCreatedDto,
   SharedViewDto,
   ShareInput,
+  ShareLinkDto,
   ShareListDto,
   ShiftsDto,
   ShiftsInput,
@@ -240,7 +246,10 @@ export interface GlucoApi {
   getSubscription(o?: CallOptions & { subscriptionId?: string }): Promise<SubscriptionDto>;
   /** POST /v1/checkout – Idempotency-Key required; paid plan → payment.checkoutUrl (one redirect to Stripe Checkout) */
   checkout(req: CheckoutRequest, key: string): Promise<CheckoutResponseDto>;
-  /** POST /v1/me/renew – Idempotency-Key required; only billingMode=manual_renewal; 409 suspended_by_admin for admin suspensions */
+  /**
+   * POST /v1/me/renew – Idempotency-Key required; billingMode=manual_renewal, or a recurring subscription whose provider subscription ended
+   * (`providerSubscriptionEnded`: a new checkout of the same subscription, only a method that renews automatically); 409 suspended_by_admin for admin suspensions
+   */
   renew(req: RenewRequest, key: string, subscriptionId?: string): Promise<RenewResponseDto>;
   /** POST /v1/me/cancel – end one subscription at period end (`cancel_at_period_end`). The person stays listed until then. Trial (`trial-14d`) is allowed. */
   cancelSubscription(subscriptionId?: string): Promise<SubscriptionDto>;
@@ -296,7 +305,7 @@ export interface GlucoApi {
   updateReading(id: string, patch: ReadingPatch): Promise<MedsReadingItemDto>;
   /** DELETE /v1/me/meds/readings/{id} */
   deleteReading(id: string): Promise<void>;
-  /** GET /v1/me/meds/export.csv – the CSV text (medications, intakes, readings, HbA1c) */
+  /** GET /v1/me/meds/export.csv – the CSV text (medications, intakes, readings, HbA1c); also without screen_meds (one's own data, AUD-027) */
   exportMedsCsv(q: { subscriptionId?: string; days?: number }): Promise<string>;
   /** GET /v1/me/reports – 14 / 30 / 90 days */
   getReport(q: { subscriptionId?: string; days?: 14 | 30 | 90 }, o?: CallOptions): Promise<ReportDto>;
@@ -321,7 +330,7 @@ export interface GlucoApi {
   createSchoolLink(subscriptionId?: string): Promise<SchoolCardDto>;
   /** DELETE /v1/me/school/link */
   revokeSchoolLink(subscriptionId?: string): Promise<SchoolCardDto>;
-  /** GET /v1/school/:token – the teacher view, no login (404 for an unknown / turned-off link); `showValue` false → no `value` / `delta5` in the response */
+  /** GET /v1/school/:token – the teacher view, no login (404 for an unknown / turned-off link and when the person's plan lost the School pack); `showValue` false → no `value` / `delta5` in the response */
   getTeacherView(token: string, o?: CallOptions): Promise<TeacherViewDto>;
   /** GET /v1/me/ice – the ICE card of the people whose subscription has the screen (403 `screen_not_entitled` when none does; Opieka › Karta ICE) */
   listIce(subscriptionId?: string, o?: CallOptions): Promise<{ items: IceCardDto[] }>;
@@ -345,7 +354,12 @@ export interface GlucoApi {
   createShare(body: ShareInput, subscriptionId?: string): Promise<ShareCreatedDto>;
   /** DELETE /v1/me/share/:id */
   revokeShare(id: string): Promise<void>;
-  /** GET /v1/share/:token – public; 401 pin_required / pin_invalid, 429 pin_locked, 404 for a revoked or expired link */
+  /** POST /v1/me/share/:id/unlock – switches a link back on after the third PIN lock (counters from zero, the PIN stays); 404 `share_not_found` */
+  unlockShare(id: string): Promise<ShareLinkDto>;
+  /**
+   * GET /v1/share/:token – public; 401 pin_required / pin_invalid (`pinLength`, `triesLeft`), 429 pin_locked (`retryAfterSeconds`; `blocked` after the third lock),
+   * 404 for a revoked or expired link and when the person's plan lost Sharing (before any PIN, AUD-027)
+   */
   getSharedView(token: string, pin: string | null, o?: CallOptions): Promise<SharedViewDto>;
   /** POST /v1/promo/check – the price with a promo code before paying (422 promo_invalid + errors[0].code) */
   checkPromo(body: { code: string; planId: string; interval?: 'month' | 'year'; currency?: 'EUR' | 'PLN' | 'USD' }): Promise<PromoQuoteDto>;
@@ -464,12 +478,25 @@ export interface GlucoApi {
   /** PUT /v1/admin/aaps/build-window – 422 `aaps_window_invalid` (errors[]: start, end, timezone, days), 403 `aaps_window_forbidden`. Does not interrupt a running build */
   updateAapsBuildWindow(body: AapsBuildWindowDto): Promise<AapsBuildWindowAdminDto>;
   /* admin console – contract: src/api/ADMIN-API.md */
-  /** GET /v1/admin/instances (real; metrics only where measured) */
+  /** GET /v1/admin/instances (real; metrics only where measured): every live instance, pages of 200 read one after another; `total` is counted by the server */
   listAdminInstances(o?: CallOptions): Promise<AdminInstancesDto>;
-  /** GET /v1/admin/webhooks (real) */
+  /** GET /v1/admin/webhooks?limit=50 (real): the 50 latest events of any status, a preview only – what waits for a human is read by status (`listAdminWebhooksByStatus`) */
   listAdminWebhooks(o?: CallOptions): Promise<AdminWebhookDto[]>;
-  /** POST /v1/admin/webhooks/{id}/resolve (real) – manual review: approve = apply, reject = record without effect */
-  resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<void>;
+  /** GET /v1/admin/webhooks?status=&limit=&offset= (real): the events in one status, newest first, paged, with the total – so a case older than the latest 50 never falls out of view (AUD-020) */
+  listAdminWebhooksByStatus(q: { status: AdminWebhookQueueStatus; limit?: number; offset?: number }, o?: CallOptions): Promise<AdminWebhookPageDto>;
+  /** POST /v1/admin/webhooks/{id}/retry (real, owner of the panel only): a `failed` event is processed again, once (409 `not_failed` when it is not failed any more); 502 `webhook_retry_failed` when it throws again */
+  retryAdminWebhook(id: number): Promise<AdminWebhookRetryDto>;
+  /** POST /v1/admin/subscriptions/{id}/retry-provisioning (real): a failed set-up starts again (409 `transition_not_allowed` when the subscription is not failed) */
+  retryAdminProvisioning(subscriptionId: string): Promise<void>;
+  /** GET /v1/admin/attention (real): counts of the open cases from the server's own list of sources (events to review, failed events, failed set-ups, failed provider orders) */
+  getAdminAttention(o?: CallOptions): Promise<AdminAttentionDto>;
+  /**
+   * POST /v1/admin/webhooks/{id}/resolve (real) – manual review: approve = apply, reject = record without effect. `reason` is the admin's own (3–500 characters, audited).
+   * The answer is the stored event: an approval that left the event in `manual_review` has `resolution: null` (nothing changed). 409 `not_in_review` when somebody was first.
+   */
+  resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<AdminWebhookResolutionDto>;
+  /** GET /v1/admin/webhooks/{id}/review – the customer, the amount received and the amounts expected, and the reason an event waits (the "Approve" dialog) */
+  getAdminWebhookReview(id: number, o?: CallOptions): Promise<AdminWebhookReviewDto>;
   /** GET /v1/admin/servers (nodes with their region and the server registry, read-only) */
   getAdminServers(o?: CallOptions): Promise<AdminServersDto>;
   /** GET /v1/admin/regions – counters per data region (people, clients, servers, seats), read-only */
@@ -533,12 +560,21 @@ export interface GlucoApi {
   getAdminClient(subscriptionId: string, o?: CallOptions): Promise<AdminClientDto>;
   /** PUT /v1/admin/clients/{subscriptionId}/note { note } */
   setAdminNote(subscriptionId: string, note: string): Promise<void>;
-  /** GET /v1/admin/accounts */
+  /**
+   * GET /v1/admin/accounts, ONE page: `limit` accounts (default 50, max 200) from `offset`, with `total` and the sums per status and per region counted by the server
+   * over all pages. `q`, `status` and `region` are filtered by the server (client rows without a subscription are left out).
+   */
+  listAdminCustomerPage(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomersPageDto>;
+  /** GET /v1/admin/accounts, EVERY row that matches (pages of 200 accounts read one after another): the CSV, the refunds, the "needs attention" list, the grant picker */
   listAdminCustomers(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomerDto[]>;
-  /** POST /v1/admin/subscriptions/{id}/suspend (sets suspensionReason=admin) */
-  suspendCustomer(subscriptionId: string): Promise<void>;
-  /** POST /v1/admin/subscriptions/{id}/unsuspend (admin suspension) or /resume (payment suspension) */
-  resumeCustomer(subscriptionId: string, byAdmin: boolean): Promise<void>;
+  /** POST /v1/admin/subscriptions/{id}/suspend { reason } (sets suspensionReason=admin). `reason` is required (3–500 characters after trimming, audited; 422 validation_error otherwise). The answer has the date the data can be deleted */
+  suspendCustomer(subscriptionId: string, reason: string): Promise<AdminSuspendResultDto>;
+  /** POST /v1/admin/subscriptions/{id}/unsuspend (admin suspension) or /resume (payment suspension), both with the required { reason } */
+  resumeCustomer(subscriptionId: string, byAdmin: boolean, reason: string): Promise<void>;
+  /** GET /v1/admin/clients/{subscriptionId}/impact – the people of the whole account and the dates the actions of the drawer will set, read when a dialog opens */
+  getAdminClientImpact(subscriptionId: string, o?: CallOptions): Promise<AdminClientImpactDto>;
+  /** POST /v1/admin/clients/{subscriptionId}/delete-person { confirmEmail }: ONE person of the account, by the customer's own removal path (72 h window, mail to the customer); the other people stay. Owner of the panel only (403 forbidden), 422 confirm_mismatch */
+  deleteCustomerPerson(subscriptionId: string, confirmEmail: string): Promise<AdminPersonDeletionDto>;
   /** POST /v1/admin/clients/{subscriptionId}/delete-account { confirmEmail }: the whole account of this subscription (every person, every Nightscout, the data) at the next orchestrator tick, no mail to the customer. Owner of the panel only (403 forbidden for support / finance), 422 confirm_mismatch, 409 account_not_deletable */
   deleteCustomerAccount(subscriptionId: string, confirmEmail: string): Promise<AdminAccountDeletionDto>;
   /** POST /v1/admin/payments/{id}/mark-refunded (id = unrefundedPayments[].id). Idempotent (alreadyMarked). 404 payment_not_found, 409 payment_not_received_on_admin_suspended, 403 without a 2FA session */

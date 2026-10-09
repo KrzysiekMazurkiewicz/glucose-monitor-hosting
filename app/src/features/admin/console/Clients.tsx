@@ -1,17 +1,28 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router';
-import type { AdminCustomerDto } from '@/api/types';
+import { useApi } from '@/api/context';
+import { toProblem } from '@/api/problem';
+import type { AdminCustomerDto, AdminStatusFilter, ProblemDetails } from '@/api/types';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
 import { agoText, btnGhost, card, money, mb, PageTitle, pct, Pill, REGION_PILL, STATUS_TONE, statusOf, useConsole, type ClientStatus } from './shared';
 
-/* Klienci – filters with counts, the client table (email, people, plan, status, resources, activity, MRR); a row opens the drawer */
+/* Klienci – filters with counts, the client table (email, people, plan, status, resources, activity, MRR); a row opens the drawer.
+   The list is read from the server: search, status chip, region and page are its parameters, and the numbers on the chips come from the server too. */
 
 type Filter = 'all' | ClientStatus | 'refund';
-const FILTERS: Filter[] = ['all', 'active', 'trial', 'failed', 'unpaid', 'granted', 'suspended', 'refund'];
+const FILTERS: Filter[] = ['all', 'active', 'trial', 'failed', 'unpaid', 'granted', 'suspended', 'provisionFailed', 'refund'];
+/**
+ * the chip → the `status` the server filters and counts by: the chip "Payment failed" is `payment_failed`, and the chip "Setup failed"
+ * (`provisionFailed`, PR-19) is the `failed` of the API: a set-up that failed after a payment
+ */
+const API_STATUS: Record<Filter, AdminStatusFilter> = { all: 'all', active: 'active', trial: 'trial', failed: 'payment_failed', unpaid: 'unpaid', granted: 'granted', suspended: 'suspended', provisionFailed: 'failed', refund: 'refund' };
+/** clients (accounts) on a page of the table; a client with several people has several rows */
+export const PAGE_SIZE = 50;
 
 export function initialsOf(email: string): string {
   const name = email.split('@')[0] ?? '';
@@ -26,41 +37,64 @@ export function csv(rows: AdminCustomerDto[], status: (c: AdminCustomerDto) => s
 
 export function Clients() {
   const { t } = useTranslation();
-  const { T, lang, customers, instances, grants, activity, openClient } = useConsole();
+  const api = useApi();
+  const { T, lang, instances, grants, activity, q, epoch, openClient } = useConsole();
   const [filter, setFilter] = useState<Filter>('all');
   // the region filter lives in the address (?region=eu-central), so the overview can link to it and a reload keeps it
   const [params, setParams] = useSearchParams();
   const region = params.get('region');
   const setRegion = (r: string | null) => setParams((p) => { const n = new URLSearchParams(p); if (r) n.set('region', r); else n.delete('region'); return n; }, { replace: true });
   const [now] = useState(() => Date.now());
-  const all = customers.data ?? [];
-  const match = (c: AdminCustomerDto, f: Filter) => (f === 'all' ? true : f === 'refund' ? c.paidWhileAdminSuspended : statusOf(c, grants.data) === f);
-  const inRegion = (c: AdminCustomerDto, r: string | null) => !r || c.region === r;
-  // counts are faceted: a status chip counts inside the chosen region, a region chip inside the chosen status
-  const rows = all.filter((c) => match(c, filter) && inRegion(c, region));
-  const regionKeys = [...new Set([...all.map((c) => c.region).filter((r): r is string => !!r), ...(region ? [region] : [])])].sort();
+  // a change of the search, the status chip or the region starts again from the first page
+  const view = JSON.stringify([q, filter, region]);
+  const [paging, setPaging] = useState({ view, offset: 0 });
+  if (paging.view !== view) setPaging({ view, offset: 0 });
+  const offset = paging.view === view ? paging.offset : 0;
+  const page = useAsync((signal) => api.listAdminCustomerPage({ q, status: API_STATUS[filter], region, offset, limit: PAGE_SIZE }, { signal }), [api, q, filter, region, offset, epoch]);
+  const data = page.data;
+  const rows = data?.items ?? [];
+  const total = data?.total ?? 0;
+  const nf = new Intl.NumberFormat(lang);
+  // clients were deleted or filtered away while the admin was on a later page: back to the last page that has any
+  if (data && offset > 0 && offset >= total) setPaging({ view, offset: total ? Math.floor((total - 1) / PAGE_SIZE) * PAGE_SIZE : 0 });
+  // counts are faceted by the server: a status chip counts inside the chosen region, a region chip inside the chosen status (accounts, not rows)
+  const regionKeys = data ? [...new Set([...data.regions.items.map((r) => r.key), ...(region ? [region] : [])])].sort() : [];
+  const regionCount = (r: string | null) => (r === null ? data?.regions.total : data?.regions.items.find((x) => x.key === r)?.count) ?? 0;
   const items = instances.data?.items ?? [];
   const usage = (c: AdminCustomerDto) => {
     const own = items.filter((i) => i.subscriptionId === c.id || i.subdomain === c.subdomain);
     const m = own.filter((i) => i.metrics);
     return { n: Math.max(1, own.length), cpu: m.length ? m.reduce((a, i) => a + i.metrics!.cpuPct, 0) : null, disk: m.length ? m.reduce((a, i) => a + i.metrics!.diskMb, 0) : null, hosts: own.map((i) => i.subdomain) };
   };
-  const maxCpu = Math.max(1, ...all.map((c) => usage(c).cpu ?? 0));
+  const maxCpu = Math.max(1, ...rows.map((c) => usage(c).cpu ?? 0));
 
-  function exportCsv() {
-    const blob = new Blob([csv(rows, (c) => statusOf(c, grants.data))], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'glucarehub-clients.csv';
-    a.click();
-    URL.revokeObjectURL(a.href);
+  const [exporting, setExporting] = useState(false);
+  const [exportProblem, setExportProblem] = useState<ProblemDetails | null>(null);
+  async function exportCsv() {
+    setExporting(true);
+    setExportProblem(null);
+    try {
+      // everything the filters match: the page already holds it when it is the only one, otherwise every page is read from the server
+      const all = data && offset === 0 && total <= PAGE_SIZE ? data.items : await api.listAdminCustomers({ q, status: API_STATUS[filter], region });
+      const blob = new Blob([csv(all, (c) => statusOf(c, grants.data))], { type: 'text/csv;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'glucarehub-clients.csv';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } catch (e) {
+      setExportProblem(toProblem(e));
+    } finally {
+      setExporting(false);
+    }
   }
 
   return (
     <>
       <PageTitle title={T.clientsH} sub={T.clientsP}>
-        <button type="button" onClick={exportCsv} className={cn(btnGhost, 'h-[38px] rounded-[10px] px-3.5')} disabled={!rows.length}>{T.exportCsv}</button>
+        <button type="button" onClick={() => void exportCsv()} className={cn(btnGhost, 'h-[38px] rounded-[10px] px-3.5')} disabled={!total || exporting}>{exporting ? T.exportBusy : T.exportCsv}</button>
       </PageTitle>
+      {exportProblem ? <ProblemAlert problem={exportProblem} className="mb-0!" /> : null}
       <section className={cn(card, 'overflow-hidden')}>
         <div role="group" aria-label={t('filter')} className="flex flex-wrap gap-1.5 border-b border-border px-4 py-3.5">
           {FILTERS.map((f) => {
@@ -69,26 +103,26 @@ export function Clients() {
             return (
               <button key={f} type="button" aria-pressed={on} onClick={() => setFilter(f)} className={cn('flex h-8 items-center gap-[7px] rounded-full border px-3 text-[0.8rem] font-semibold', on ? 'border-foreground bg-foreground text-surface' : 'border-border bg-surface text-muted hover:text-foreground')}>
                 {label}
-                <span aria-hidden="true" className="text-[0.69rem] font-bold tabular-nums opacity-70">{all.filter((c) => match(c, f) && inRegion(c, region)).length}</span>
+                <span aria-hidden="true" className="text-[0.69rem] font-bold tabular-nums opacity-70">{data?.counts[API_STATUS[f]] ?? 0}</span>
               </button>
             );
           })}
         </div>
-        {all.length || region ? (
+        {data && (data.counts.all || region) ? (
           <div role="group" aria-label={T.regionFilterLabel} className="flex flex-wrap gap-1.5 border-b border-border px-4 py-3" data-testid="client-region-filter">
             {[null, ...regionKeys].map((r) => {
               const on = r === region;
               return (
                 <button key={r ?? 'all'} type="button" aria-pressed={on} onClick={() => setRegion(r)} data-testid={`client-region-chip-${r ?? 'all'}`} className={cn('flex h-8 items-center gap-[7px] rounded-full border px-3 text-[0.8rem] font-semibold', on ? 'border-foreground bg-foreground text-surface' : 'border-border bg-surface text-muted hover:text-foreground')}>
                   {r ?? T.regionAll}
-                  <span aria-hidden="true" className="text-[0.69rem] font-bold tabular-nums opacity-70">{all.filter((c) => match(c, filter) && inRegion(c, r)).length}</span>
+                  <span aria-hidden="true" className="text-[0.69rem] font-bold tabular-nums opacity-70">{regionCount(r)}</span>
                 </button>
               );
             })}
           </div>
         ) : null}
-        <p className="sr-only" role="status" aria-live="polite" data-testid="admin-count">{customers.data ? t('a_results', { n: rows.length }) : ''}</p>
-        {customers.status === 'error' ? <div className="p-4"><ProblemAlert problem={customers.error} onRetry={customers.reload} className="mb-0!" /></div> : null}
+        <p className="sr-only" role="status" aria-live="polite" data-testid="admin-count">{data ? t('a_results', { n: Math.min(PAGE_SIZE, Math.max(0, total - offset)) }) : ''}</p>
+        {page.status === 'error' ? <div className="p-4"><ProblemAlert problem={page.error} onRetry={page.reload} className="mb-0!" /></div> : null}
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1100px] border-collapse text-[0.875rem]" data-testid="customers">
             <caption className="sr-only">{T.clientsH}</caption>
@@ -105,7 +139,7 @@ export function Clients() {
               </tr>
             </thead>
             <tbody>
-              {!customers.data && customers.status === 'loading' ? (
+              {!data && page.status === 'loading' ? (
                 <tr><td colSpan={8} className="p-4"><Skeleton className="h-40 w-full" /></td></tr>
               ) : null}
               {rows.map((c) => {
@@ -160,10 +194,21 @@ export function Clients() {
                   </tr>
                 );
               })}
-              {customers.data && !rows.length ? <tr><td colSpan={8} className="px-4 py-10 text-center text-muted">{T.noClients}</td></tr> : null}
+              {data && !rows.length ? <tr><td colSpan={8} className="px-4 py-10 text-center text-muted">{T.noClients}</td></tr> : null}
             </tbody>
           </table>
         </div>
+        {data && total ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-4 py-3" data-testid="clients-pager">
+            <span className="text-[0.8rem] text-muted tabular-nums" data-testid="clients-shown">{fill(T.clientsShown, { from: nf.format(offset + 1), to: nf.format(Math.min(offset + PAGE_SIZE, total)), total: nf.format(total) })}</span>
+            {total > PAGE_SIZE ? (
+              <nav aria-label={T.pagerLabel} className="flex gap-2">
+                <button type="button" disabled={offset === 0} onClick={() => setPaging({ view, offset: Math.max(0, offset - PAGE_SIZE) })} className={btnGhost} data-testid="clients-prev">{T.pagerPrev}</button>
+                <button type="button" disabled={offset + PAGE_SIZE >= total} onClick={() => setPaging({ view, offset: offset + PAGE_SIZE })} className={btnGhost} data-testid="clients-next">{T.pagerNext}</button>
+              </nav>
+            ) : null}
+          </div>
+        ) : null}
       </section>
     </>
   );

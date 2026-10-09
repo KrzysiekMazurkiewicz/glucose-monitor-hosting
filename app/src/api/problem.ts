@@ -95,6 +95,8 @@ export function problemFromResponse(status: number, body: unknown, requestId?: s
     if (typeof body['limit'] === 'number') p.limit = body['limit'];
     if (typeof body['current'] === 'number') p.current = body['current'];
     if (typeof body['triesLeft'] === 'number') p.triesLeft = body['triesLeft'];
+    if (typeof body['pinLength'] === 'number') p.pinLength = body['pinLength'];
+    if (body['blocked'] === true) p.blocked = true;
     if (typeof body['attemptsLeft'] === 'number') p.attemptsLeft = body['attemptsLeft'];
     const cause = body['cause'];
     if (cause === 'not_keystore' || cause === 'bad_password' || cause === 'unsupported' || cause === 'no_key') p.cause = cause;

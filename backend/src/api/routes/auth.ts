@@ -7,17 +7,24 @@ import { registrationLocale } from '../../i18n/locale-prefs.js';
 import { adminLoginBody, loginBody, magicLinkBody, magicVerifyBody, signupBody, verifyCodeBody } from '../schemas.js';
 import { principalOf } from '../app.js';
 import { clearSessionCookies, issueCsrf, peekSessionAccount, startSession } from '../session.js';
-import { accountThrottle } from '../account-throttle.js';
-import { ipKey } from '../rate-budgets.js';
+import { accountLimiter, accountThrottle, bodyEmail } from '../account-throttle.js';
+import { ipKey, keyAddress } from '../rate-budgets.js';
+import { ProblemError } from '../../services/errors.js';
 
 export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, requireValidSession: (r: FastifyRequest) => Promise<void>) {
   const rl = ctx.config.rateLimit;
   // ostre trasy PRZED uwierzytelnieniem (rejestracja, logowanie, magic link): RATE_LIMIT_AUTH_MAX w RATE_LIMIT_STRICT_WINDOW, klucz ZAWSZE per IP (ipKey):
   // domyślny klucz budżetów dawał każdemu żądaniu z wymyślonym cookie gh_session albo nagłówkiem Bearer własny licznik, więc limit prób nie działał
   const strict = { rateLimit: { max: rl.authMax, timeWindow: rl.strictWindow, keyGenerator: ipKey } };
-  // logowanie klienta i admina mają wspólny licznik per e-mail
-  const loginPerAccount = accountThrottle(app, { scope: 'login', max: rl.loginAccountMax, timeWindow: rl.accountWindow, count: 'failures' });
-  const magicLinkPerAccount = accountThrottle(app, { scope: 'magic-link', max: rl.magicLinkAccountMax, timeWindow: rl.accountWindow, count: 'attempts' });
+  // logowanie klienta i admina mają wspólny licznik porażek per e-mail; logowanie admina rozstrzyga blokadę samo (niżej)
+  const loginPerAccount = accountLimiter(app, { scope: 'login', max: rl.loginAccountMax, timeWindow: rl.accountWindow, count: 'failures' });
+  // złe kody TOTP przy poprawnym haśle admina, ten sam limit i okno: zgadywanie kodu przez kogoś, kto zna hasło
+  const adminCodePerAccount = accountLimiter(app, { scope: 'admin-totp', max: rl.loginAccountMax, timeWindow: rl.accountWindow, count: 'failures' });
+  // magic link per konto i adres (AUD-054): prośby z jednego adresu nie odcinają od linku właściciela skrzynki, który prosi z innego
+  const magicLinkPerAccount = accountThrottle(app, {
+    scope: 'magic-link', max: rl.magicLinkAccountMax, timeWindow: rl.accountWindow, count: 'attempts',
+    key: (req) => { const email = bodyEmail(req); return email ? `${email} ${keyAddress(req.ip)}` : null; },
+  });
 
   // double-submit: GET ustawia cookie gh_csrf (nie httpOnly) i zwraca ten sam token; dalsze POST/PUT/PATCH/DELETE z cookie sesji niosą go w X-CSRF-Token
   app.get('/v1/auth/csrf', async (req, reply) => issueCsrf(ctx, req, reply));
@@ -30,7 +37,7 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, require
     // Ten sam kształt także, gdy rejestracja przejęła niepotwierdzone konto na ten adres (createAccount)
     return reply.status(201).send({ accountId: acc.id, emailVerified: false, session: startSession(ctx, reply, issueToken(ctx, acc, false, 'signup')) });
   });
-  app.post('/v1/auth/login', { config: strict, ...loginPerAccount }, async (req, reply) => {
+  app.post('/v1/auth/login', { config: strict, ...loginPerAccount.hooks }, async (req, reply) => {
     const b = loginBody.parse(req.body);
     return { session: startSession(ctx, reply, await loginWithPassword(ctx, b.email, b.password)) };
   });
@@ -58,8 +65,22 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, require
     clearSessionCookies(ctx, reply);
     return reply.status(204).send();
   });
-  app.post('/v1/admin/login', { config: strict, ...loginPerAccount }, async (req, reply) => {
+  // AUD-054: wyczerpany licznik porażek (wspólny z logowaniem klienta, więc wyczerpie go każdy, kto zna e-mail) nie zamyka właściciela panelu. Hasło i kod
+  // są wtedy i tak sprawdzane, a przechodzi tylko komplet; każda porażka dostaje ten sam 429 co dotąd po tej samej pracy (argon2, te same operacje na
+  // licznikach), więc blokada nie zdradza, czy hasło było dobre. Kod zgadywany przy poprawnym haśle liczy adminCodePerAccount; po jego wyczerpaniu kod
+  // nie jest sprawdzany wcale
+  app.post('/v1/admin/login', { config: strict, onSend: loginPerAccount.hooks.onSend }, async (req, reply) => {
+    const locked = await loginPerAccount.exceeded(req);
     const b = adminLoginBody.parse(req.body);
-    return { session: startSession(ctx, reply, await loginWithPassword(ctx, b.email, b.password, b.totp, true)) };
+    const codeLocked = await adminCodePerAccount.exceeded(req);
+    try {
+      return { session: startSession(ctx, reply, await loginWithPassword(ctx, b.email, b.password, codeLocked ? undefined : b.totp, true)) };
+    } catch (e) {
+      const badCode = e instanceof ProblemError && e.code === 'totp_required';
+      // jedna operacja na liczniku kodów w każdej porażce; +1 tylko za kod naprawdę sprawdzony
+      await (badCode && !codeLocked ? adminCodePerAccount.hit(req) : adminCodePerAccount.exceeded(req));
+      if (!(e instanceof ProblemError) || e.status !== 401) throw e;
+      throw locked ?? (badCode && codeLocked ? codeLocked : e);
+    }
   });
 }

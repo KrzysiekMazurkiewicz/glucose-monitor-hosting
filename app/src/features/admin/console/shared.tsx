@@ -1,6 +1,6 @@
 import { Info } from 'lucide-react';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import type { AdminActivityDto, AdminCustomerDto, AdminGrantDto, AdminInstancesDto, Currency, HostBackupPanelDto, ProblemDetails } from '@/api/types';
+import type { AdminActivityDto, AdminCustomerDto, AdminCustomersPageDto, AdminGrantDto, AdminInstancesDto, Currency, HostBackupPanelDto, ProblemDetails } from '@/api/types';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { Async } from '@/lib/async';
@@ -8,27 +8,39 @@ import { formatMoney, moneyCurrency } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
 import type { ConsoleText } from '../consoleText';
+import type { AttentionData } from './attention';
 
 /* the admin console's shared data and small building blocks (1:1 the "Panel admina" mock-up) */
 
 export type Screen = 'overview' | 'clients' | 'resources' | 'grants' | 'payments' | 'builds' | 'backups' | 'logs' | 'pricing' | 'settings';
 export const SCREENS: Screen[] = ['overview', 'clients', 'resources', 'grants', 'payments', 'builds', 'backups', 'logs', 'pricing', 'settings'];
 
-export type ClientStatus = 'active' | 'trial' | 'failed' | 'unpaid' | 'granted' | 'suspended';
+export type ClientStatus = 'active' | 'trial' | 'failed' | 'unpaid' | 'granted' | 'suspended' | 'provisionFailed';
 
 export interface ConsoleData {
   T: ConsoleText;
   lang: string;
-  /** every client (the top search narrows it) */
-  customers: Async<AdminCustomerDto[]>;
-  /** clients with payments to refund (GET /v1/admin/accounts, status=refund) */
+  /**
+   * The sums of the clients as the server counted them over ALL pages (GET /v1/admin/accounts, one row asked for): the Overview tiles and the badge of the sidebar.
+   * Not narrowed by the top search. The list itself (search, chips, pages) is read by the Clients screen.
+   */
+  stats: Async<AdminCustomersPageDto>;
+  /** clients with a payment to chase (GET /v1/admin/accounts, status=past_due), every page: the "needs attention" list */
+  pastDue: Async<AdminCustomerDto[]>;
+  /** clients whose set-up failed after a payment (GET /v1/admin/accounts, status=failed), every page: the "needs attention" list (PR-19) */
+  failedSetup: Async<AdminCustomerDto[]>;
+  /** clients with payments to refund (GET /v1/admin/accounts, status=refund), every page */
   refunds: Async<AdminCustomerDto[]>;
   instances: Async<AdminInstancesDto>;
   grants: Async<AdminGrantDto[] | null>;
   activity: Async<AdminActivityDto | null>;
   /** GET /v1/admin/backups: the "needs attention" list takes its `alerts[]` from here; null = the server has no backup panel (503 backup_not_configured) */
   backups: Async<HostBackupPanelDto | null>;
+  /** the cases that wait for a human (events by status, the server's counts): "needs attention", the top bar and Payments read them; an action reloads them */
+  attention: AttentionData;
   q: string;
+  /** goes up with every reloadAll(): a screen that reads its own data includes it in its deps to read again */
+  epoch: number;
   openClient: (subscriptionId: string) => void;
   openGrant: (subscriptionId?: string) => void;
   go: (s: Screen) => void;
@@ -57,11 +69,13 @@ export function useNarrow(maxPx = 767): boolean {
   return narrow;
 }
 
-/** the status pill of a client in the mock-up's words */
-export function statusOf(c: AdminCustomerDto, grants: AdminGrantDto[] | null | undefined): ClientStatus {
+/** the status pill of a client in the mock-up's words; a grant counts only while it lasts (`until` empty or later than `now`, AUD-182) */
+export function statusOf(c: AdminCustomerDto, grants: AdminGrantDto[] | null | undefined, now = Date.now()): ClientStatus {
   if (c.accountStatus === 'suspended') return 'suspended';
+  // the client status of a failed set-up is only "pending" (backend client-status.ts), so the console reads the internal state (AUD-175)
+  if (c.provisioningFailed) return 'provisionFailed';
   if (c.accountStatus === 'past_due') return c.billingMode === 'manual_renewal' ? 'unpaid' : 'failed';
-  if (grants?.some((g) => g.subscriptionId === c.id)) return 'granted';
+  if (grants?.some((g) => g.subscriptionId === c.id && (g.until === null || Date.parse(g.until) > now))) return 'granted';
   if (c.plan === 'trial') return 'trial';
   return 'active';
 }
@@ -73,6 +87,7 @@ export const STATUS_TONE: Record<ClientStatus, string> = {
   unpaid: 'bg-[#FBF0DE] text-[#9A5B10]',
   granted: 'bg-[#EEEAF6] text-[#5B4A8A]',
   suspended: 'bg-[#ECE8DF] text-[#4A5654]',
+  provisionFailed: 'bg-[#FBE4E4] text-[#B42A2A]',
 };
 
 /** tones of the region state and of the state of a server in the registry (same palette as the client status) */

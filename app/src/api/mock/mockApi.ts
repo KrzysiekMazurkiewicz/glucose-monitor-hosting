@@ -8,7 +8,7 @@ import type { AapsDemoStage, CallOptions, GlucoApi } from '../ports';
 import type {
   AdminActivityDto,
   AdminBuildsDto,
-  AdminAccountDeletionDto, AdminClientDto,
+  AdminAccountDeletionDto, AdminClientDto, AdminClientImpactDto, AdminPersonDeletionDto, AdminSuspendResultDto, AdminWebhookResolutionDto, AdminWebhookReviewDto,
   AdminCustomerDto,
   AdminGrantDto,
   AdminGrantRequest,
@@ -25,8 +25,13 @@ import type {
   AdminLimitsPreviewRequest,
   AdminLimitsUpdate,
   AdminLimitsUpdateResult,
+  AdminAttentionDto,
   AdminWebhookDto,
+  AdminWebhookPageDto,
+  AdminWebhookQueueStatus,
+  AdminWebhookRetryDto,
   InstanceDto,
+  AdminCustomersPageDto,
   AdminCustomersQuery,
   AdminLoginRequest,
   InstanceSettingsDto,
@@ -138,6 +143,7 @@ import type {
   ShareCreatedDto,
   SharedViewDto,
   ShareInput,
+  ShareLinkDto,
   ShareListDto,
   ShiftsDto,
   ShiftsInput,
@@ -167,7 +173,7 @@ import { MODE_LIMITS, emptyModes, endOpen, modesView, resolveEnd, validateModeIn
 import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear';
 import { mockGlucose } from './glucose';
 import { addDays, emptyShifts, sharedViewOf, shiftsView, todayLocal, type MockShareLink } from './care';
-import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, MOCK_INSTANCE_MEM_MB, MOCK_SEAT_HARDWARE, MOCK_SEAT_MEMORY_BUDGET, paymentsOf, regionsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
+import { activityOf, approvalLeavesWaiting, buildsOf, clientOf, customerPage, grantFrom, impactOf, instancesOf, MOCK_INSTANCE_MEM_MB, MOCK_REMOVAL_WINDOW_HOURS, MOCK_SEAT_HARDWARE, MOCK_SEAT_MEMORY_BUDGET, paymentsOf, regionsOf, revenueOf, seedConsole, serversOf, settingsOf, webhookReviewsOf, webhooksOf, type MockConsole, type SeededConsole } from './adminConsole';
 import { accountFieldError, countActiveAccounts, limitValues, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, seatsFieldError, type LimitsProbe } from './adminLimits';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
@@ -208,6 +214,23 @@ function hash(s: string): string {
 
 function fail(code: ProblemCode, status: number, title: string, extra: Partial<ProblemDetails> = {}): never {
   throw new ApiError(makeProblem(code, status, title, extra));
+}
+
+/** backend `api/screen-gate.ts` (AUD-027): 403 `screen_not_entitled` with the key of the first screen when the person has none of the screens of the call */
+function screenOf(sub: SubscriptionDto, ...screens: [string, ...string[]]): void {
+  if (screens.some((k) => (sub.entitlements ?? []).some((e) => e.key === `screen_${k}`))) return;
+  fail('screen_not_entitled', 403, `This subscription does not include the ${screens[0]} screen`, { feature: `screen_${screens[0]}` });
+}
+
+/** backend `alertsSwitchOff`: without Notifications only switching rules off, the free rules (no data, urgent low) and switching quiet hours off pass */
+function alertsSwitchOff(b: AlertsUpdate): boolean {
+  return (b.rules !== undefined || b.quiet !== undefined) && (b.rules ?? []).every((r) => !r.enabled || RULE_DEFS[r.rule]?.free === true) && (!b.quiet || !b.quiet.enabled);
+}
+
+/** backend `shiftsSwitchOff`: without On-call only switching the roster or the night report off passes */
+function shiftsSwitchOff(b: ShiftsInput): boolean {
+  const set = Object.entries(b).filter(([, v]) => v !== undefined);
+  return set.length > 0 && set.every(([k, v]) => (k === 'enabled' || k === 'nightReport') && v === false);
 }
 
 function invalid(errors: FieldProblem[]): never {
@@ -485,6 +508,7 @@ export class MockApi implements GlucoApi {
       sub.graceUntil = null;
       sub.deletionScheduled = false;
       sub.cancelAtPeriodEnd = false;
+      sub.providerSubscriptionEnded = false;
       sub.currentPeriodEnd = end;
       sub.nextBillingAt = cs.billingMode === 'recurring' ? end : null;
       sub.renewalRequired = cs.billingMode === 'manual_renewal';
@@ -1078,11 +1102,15 @@ export class MockApi implements GlucoApi {
       const country = db.account?.country ?? orderCountry ?? null;
       this.assertCountryOpen(country);
       if (db.adminCustomers.some((c) => c.subdomain === sd)) fail('subdomain_taken', 409, 'Subdomain is already taken');
+      // backend: one free trial per account (AUD-058), refused after the instance limit and the capacity; here before the focus swap below, so a refused order changes nothing
+      const trialTaken = plan.priceMinor === 0 && db.trialUsed === true;
+      const refuseTrial = () => fail('trial_already_used', 409, 'This account has already used its free trial – choose a paid plan');
       if (!live) {
         if (all.some((x) => x.status === 'past_due' || x.status === 'suspended' || x.deletionScheduled)) {
           fail('outstanding_payment', 409, 'Settle the unpaid instance first');
         }
         if (all.length >= MAX_INSTANCES) fail('instance_limit_reached', 409, 'Instance limit reached', { limit: MAX_INSTANCES });
+        if (trialTaken) refuseTrial();
         if (db.subscription) {
           // the new instance takes the focus; the current one joins the others
           db.others = [...(db.others ?? []), { subscription: db.subscription, instance: db.instance, backups: db.backups, provisioning: db.provisioning }];
@@ -1093,6 +1121,7 @@ export class MockApi implements GlucoApi {
         }
       }
       if (!live && db.capacity.taken >= db.capacity.total) fail('capacity_full', 409, 'No free slots – join the waitlist');
+      if (live && trialTaken) refuseTrial();
       // the order goes through: an account that had no country keeps the one it ordered with (a refused order saves nothing, as the backend rolls the transaction back)
       if (db.account && !db.account.country && country) db.account.country = country;
       const method: PaymentMethodType = req.method ?? 'card';
@@ -1115,6 +1144,7 @@ export class MockApi implements GlucoApi {
         nextBillingAt: null,
         cancelAtPeriodEnd: false,
         renewalRequired: false,
+        providerSubscriptionEnded: false,
         graceUntil: null,
         suspendedAt: null,
         suspensionReason: null,
@@ -1140,6 +1170,7 @@ export class MockApi implements GlucoApi {
       let payment: PaymentInfoDto;
       if (free) {
         // price 0 → no provider (202): the trial period is activated at once and the instance is built
+        db.trialUsed = true;
         payment = { method: 'none', provider: null, billingMode, blikMode: null, amountMinor: 0, currency: plan.currency, checkoutUrl: null };
         const end = addDaysIso(plan.intervalCount);
         db.subscription.currentPeriodEnd = end;
@@ -1159,14 +1190,19 @@ export class MockApi implements GlucoApi {
       const sub = this.sub(subscriptionId);
       if (req.method) this.assertMethodAvailable(req.method);
       if (sub.suspensionReason === 'admin') suspendedByAdmin();
-      if (sub.billingMode !== 'manual_renewal') fail('not_manual_renewal', 409, 'This subscription renews automatically');
+      // backend (AUD-013): a recurring subscription whose provider subscription ended gets a new checkout of the same subscription, renewing automatically
+      const restart = sub.billingMode === 'recurring' && sub.providerSubscriptionEnded === true;
+      if (sub.billingMode !== 'manual_renewal' && !restart) fail('not_manual_renewal', 409, 'This subscription renews automatically');
       if (sub.status !== 'active' && sub.status !== 'past_due' && sub.status !== 'suspended') fail('renewal_not_allowed', 409, 'Renewal is not possible in the current state');
       const plan = this.lookup(sub.plan.id, sub.plan.interval, sub.plan.currency);
       if (!plan || plan.priceMinor === 0) fail('free_plan', 409, 'Free plan cannot be renewed with a payment');
       const method: PaymentMethodType = req.method ?? 'blik';
       this.assertCurrencySupported(method, plan);
+      if (restart && methodMode(method, this.db.flags, plan.currency) !== 'recurring') {
+        fail('method_not_available', 422, `Payment method ${method} does not renew automatically – choose one that does`, { method });
+      }
       this.db.counters.renewals += 1;
-      return { subscriptionId: sub.id, payment: this.startCheckout('renewal', method, plan, 'manual_renewal', req.promoCode) };
+      return { subscriptionId: sub.id, payment: this.startCheckout('renewal', method, plan, restart ? 'recurring' : 'manual_renewal', req.promoCode) };
     });
   }
 
@@ -1323,6 +1359,19 @@ export class MockApi implements GlucoApi {
     return { subscription: this.db.subscription!, instance: this.db.instance };
   }
 
+  /** backend `screen-gate.ts` on a route of the account (a list of every person, the on-call roster): one person with the screen is enough; no people – nothing to gate */
+  private accountScreen(screen: string): void {
+    const people = this.slots().filter((x) => x.instance && x.subscription.status !== 'deleted');
+    if (people.length && !people.some((x) => (x.subscription.entitlements ?? []).some((e) => e.key === `screen_${screen}`))) {
+      fail('screen_not_entitled', 403, `This subscription does not include the ${screen} screen`, { feature: `screen_${screen}` });
+    }
+  }
+
+  /** the subscription of a person of the account (a record's owner) */
+  private subById(id: string | null | undefined): SubscriptionDto | undefined {
+    return this.slots().find((x) => x.subscription.id === id)?.subscription;
+  }
+
   private ownEntries(subId: string): JournalEntryDto[] {
     this.db.journal ??= {};
     return (this.db.journal[subId] ??= []);
@@ -1347,6 +1396,7 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     if (q.days !== undefined && (q.days < 1 || q.days > 90 || !Number.isInteger(q.days))) invalid([{ field: 'days', code: 'too_big' }]);
     const slot = this.slotOf(q.subscriptionId);
+    screenOf(slot.subscription, 'journal');
     return structuredClone(buildJournal(slot, this.ownEntries(slot.subscription.id), q, Date.now()));
   }
 
@@ -1355,12 +1405,15 @@ export class MockApi implements GlucoApi {
     this.requireSession();
     if (q.days !== undefined && (q.days < 7 || q.days > 90 || !Number.isInteger(q.days))) invalid([{ field: 'days', code: 'too_small' }]);
     const slot = this.slotOf(q.subscriptionId);
+    screenOf(slot.subscription, 'meals');
     return structuredClone(buildMealCards(slot, this.ownEntries(slot.subscription.id), q.days ?? 90, Date.now()));
   }
 
   async createJournalEntry(input: JournalEntryInput, key?: string, subscriptionId?: string): Promise<JournalEntryDto> {
     return this.idem(key, 'journal', { ...input, subscriptionId: subscriptionId ?? null }, () => {
       const slot = this.slotOf(subscriptionId);
+      // an entry is added from Logbook, Today and Therapy
+      screenOf(slot.subscription, 'journal', 'today', 'therapy');
       const e = { ...input, tags: normalizeTags(input.tags) };
       this.assertEntry(e);
       const own = this.ownEntries(slot.subscription.id);
@@ -1385,6 +1438,8 @@ export class MockApi implements GlucoApi {
     this.csrfCheck();
     this.requireSession();
     const { list, index } = this.findEntry(id);
+    const owner = this.subById(this.subOfEntry(id));
+    if (owner) screenOf(owner, 'journal', 'today', 'therapy');
     const cur = list[index]!;
     const next: JournalEntryDto = { ...cur, ...patch, tags: patch.tags ? normalizeTags(patch.tags) : cur.tags } as JournalEntryDto;
     this.assertEntry({ ...next, kind: cur.kind });
@@ -1398,6 +1453,8 @@ export class MockApi implements GlucoApi {
     this.csrfCheck();
     this.requireSession();
     const { list, index } = this.findEntry(id);
+    const owner = this.subById(this.subOfEntry(id));
+    if (owner) screenOf(owner, 'journal', 'today', 'therapy');
     list.splice(index, 1);
     this.persist(this.db);
   }
@@ -1610,7 +1667,8 @@ export class MockApi implements GlucoApi {
 
   async exportMedsCsv(q: { subscriptionId?: string; days?: number }): Promise<string> {
     await this.gate();
-    const slot = this.medsSlot(q.subscriptionId);
+    // like the backend: the CSV of one's own data works without `screen_meds` (AUD-027)
+    const slot = this.slotOf(q.subscriptionId);
     const days = q.days ?? 90;
     if (!Number.isInteger(days) || days < 1 || days > 1095) invalid([{ field: 'days', code: 'custom', message: 'days must be 1 to 1095' }]);
     return `\ufeff${buildMedsCsv(slot, this.medsOf(slot.subscription.id), this.ownEntries(slot.subscription.id), days, Date.now())}`;
@@ -1621,6 +1679,7 @@ export class MockApi implements GlucoApi {
     const days = q.days ?? 14;
     if (![14, 30, 90].includes(days)) invalid([{ field: 'days', code: 'custom', message: 'days: 14, 30 or 90' }]);
     const slot = this.slotOf(q.subscriptionId);
+    screenOf(slot.subscription, 'reports');
     const id = slot.subscription.id;
     const p = this.prefsOf(id);
     const therapy = p.readTherapy ? buildTherapy(slot, this.ownEntries(id), { loop: this.hasLoop(id), readTherapy: true, days, loopState: null }, Date.now()).avg : null;
@@ -1713,6 +1772,7 @@ export class MockApi implements GlucoApi {
   async listDataSources(o?: CallOptions): Promise<DataSourcesDto> {
     await this.gate(o);
     this.requireSession();
+    this.accountScreen('sources');
     return { items: this.slots().filter((s) => s.instance).map((s) => this.sourceView(s)), regions: { linkup: MockApi.LINKUP_REGIONS, dexcomshare: MockApi.DEXCOM_REGIONS } };
   }
 
@@ -1720,6 +1780,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'sources');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     if (slot.instance.state !== 'online') fail('instance_not_running', 409, 'The Nightscout of this person is not running – resume it first');
     const id = slot.subscription.id;
@@ -1751,6 +1812,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'sources');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const d = this.db.dataSources?.[slot.subscription.id];
     if (d && d.kind !== 'uploader') {
@@ -1765,6 +1827,7 @@ export class MockApi implements GlucoApi {
   async getUploaderConfig(subscriptionId?: string, o?: CallOptions): Promise<UploaderConfigDto> {
     await this.gate(o);
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'sources');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const apiSecret = `demo-secret-${slot.instance.subdomain}`;
     const host = slot.instance.url.replace(/^https:\/\//, '');
@@ -1790,6 +1853,7 @@ export class MockApi implements GlucoApi {
   async listSchool(o?: CallOptions): Promise<{ items: SchoolCardDto[] }> {
     await this.gate(o);
     this.requireSession();
+    this.accountScreen('school');
     return { items: this.slots().filter((s) => s.instance).map((s) => this.schoolView(s.subscription.id)) };
   }
 
@@ -1797,6 +1861,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'school');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const errors: FieldProblem[] = [];
     if (body.lowThreshold < 55 || body.lowThreshold > 100) errors.push({ field: 'lowThreshold', code: 'too_small', message: '55–100' });
@@ -1815,6 +1880,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'school');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const id = slot.subscription.id;
     const map = (this.db.school ??= {});
@@ -1841,6 +1907,8 @@ export class MockApi implements GlucoApi {
     const entry = Object.entries(this.db.school ?? {}).find(([, r]) => r.token === token && Date.parse(schoolExpiry(r)) > Date.now());
     if (!entry) return fail('not_found', 404, 'This link does not work');
     const [subId, row] = entry;
+    // like the backend: the person lost the School pack – the same 404 (AUD-027)
+    if (!(this.subById(subId)?.entitlements ?? []).some((e) => e.key === 'screen_school')) return fail('not_found', 404, 'This link does not work');
     row.viewedAt = new Date().toISOString();
     this.persist(this.db);
     const g = mockGlucose(this.slots()).find((x) => x.subscriptionId === subId);
@@ -1998,6 +2066,7 @@ export class MockApi implements GlucoApi {
   async getShifts(o?: CallOptions): Promise<ShiftsDto> {
     await this.gate(o);
     this.requireSession();
+    this.accountScreen('shifts');
     return this.shiftsNow();
   }
 
@@ -2010,6 +2079,7 @@ export class MockApi implements GlucoApi {
   async updateShifts(body: ShiftsInput): Promise<ShiftsDto> {
     await this.gate();
     this.csrfCheck();
+    if (!shiftsSwitchOff(body)) this.accountScreen('shifts');
     const cur = this.db.shifts ?? emptyShifts();
     const next = { ...cur, ...Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined)) };
     if (next.dayStart >= next.nightStart) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'nightStart', code: 'order', message: 'The night shift must start after the day shift' }] });
@@ -2022,6 +2092,7 @@ export class MockApi implements GlucoApi {
   async setShiftOverride(body: { day: string; slot: ShiftSlot; recipientId: string | null }): Promise<ShiftsDto> {
     await this.gate();
     this.csrfCheck();
+    this.accountScreen('shifts');
     const today = todayLocal();
     if (body.day < addDays(today, -1) || body.day > addDays(today, 14)) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'day', code: 'out_of_range', message: 'From yesterday to 14 days ahead' }] });
     if (body.recipientId) this.checkRecipients([{ field: 'recipientId', id: body.recipientId }]);
@@ -2035,8 +2106,13 @@ export class MockApi implements GlucoApi {
   /* ------------------------------------------------------- Udostępnianie */
 
   private shareRow(l: MockShareLink): ShareListDto['links'][number] {
-    const { token: _t, pin: _p, instanceId: _i, pinFails: _f, lockedUntil: _l, ...dto } = l;
-    return { ...dto, expired: !!l.expiresAt && Date.parse(l.expiresAt) <= Date.now() };
+    const { token: _t, pin: _p, instanceId: _i, pinFails: _f, lockedUntil: _l, failSince: _s, ...dto } = l;
+    // a row persisted by an older build has none of the PIN fields: defaults that mean "nothing happened"
+    const inDay = !!l.failSince && l.failSince > Date.now() - 86_400_000;
+    return {
+      ...dto, expired: !!l.expiresAt && Date.parse(l.expiresAt) <= Date.now(),
+      pinLength: l.pin ? (l.pin.length === 6 ? 6 : 4) : null, pinFailed: l.pin && inDay ? l.pinFails : 0, pinLocks: l.pinLocks ?? 0, pinBlocked: l.pinBlocked ?? false,
+    };
   }
 
   async listShare(o?: CallOptions): Promise<ShareListDto> {
@@ -2061,6 +2137,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'share');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const errors: FieldProblem[] = [];
     if (!body.label.trim() || body.label.trim().length > 40) errors.push({ field: 'label', code: 'too_small', message: '1–40 characters' });
@@ -2069,11 +2146,12 @@ export class MockApi implements GlucoApi {
     const list = (this.db.share ??= []);
     if (list.filter((l) => !l.expiresAt || Date.parse(l.expiresAt) > Date.now()).length >= 20) fail('share_limit_reached', 409, 'At most 20 active links – revoke one first');
     const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[b % 64]).join('');
-    const pin = body.pin ? String(crypto.getRandomValues(new Uint32Array(1))[0]! % 10_000).padStart(4, '0') : null;
+    const pin = body.pin ? String(crypto.getRandomValues(new Uint32Array(1))[0]! % 1_000_000).padStart(6, '0') : null;
     const row: MockShareLink = {
       id: crypto.randomUUID(), subscriptionId: slot.subscription.id, subdomain: slot.instance.subdomain, label: body.label.trim(), scope: body.scope,
-      url: `${window.location.origin}/v/${token}`, hasPin: !!pin, createdAt: new Date().toISOString(), expiresAt: body.days ? new Date(Date.now() + body.days * 86_400_000).toISOString() : null,
-      expired: false, viewedAt: null, views: 0, token, pin, instanceId: slot.instance.id, pinFails: 0, lockedUntil: null,
+      url: `${window.location.origin}/v/${token}`, hasPin: !!pin, pinLength: pin ? 6 : null, pinFailed: 0, pinLocks: 0, pinBlocked: false,
+      createdAt: new Date().toISOString(), expiresAt: body.days ? new Date(Date.now() + body.days * 86_400_000).toISOString() : null,
+      expired: false, viewedAt: null, views: 0, token, pin, instanceId: slot.instance.id, pinFails: 0, lockedUntil: null, failSince: null,
     };
     list.unshift(row);
     this.persist(this.db);
@@ -2090,22 +2168,45 @@ export class MockApi implements GlucoApi {
     this.persist(this.db);
   }
 
+  async unlockShare(id: string): Promise<ShareLinkDto> {
+    await this.gate();
+    this.csrfCheck();
+    const l = (this.db.share ?? []).find((x) => x.id === id);
+    if (!l) return fail('share_not_found', 404, 'No such link');
+    const owner = this.subById(l.subscriptionId);
+    if (owner) screenOf(owner, 'share');
+    Object.assign(l, { pinFails: 0, failSince: null, lockedUntil: null, pinLocks: 0, pinBlocked: false });
+    this.persist(this.db);
+    return this.shareRow(l);
+  }
+
   async getSharedView(token: string, pin: string | null, o?: CallOptions): Promise<SharedViewDto> {
     await this.gate(o);
     const l = (this.db.share ?? []).find((x) => x.token === token && (!x.expiresAt || Date.parse(x.expiresAt) > Date.now()));
     if (!l) return fail('not_found', 404, 'This link does not work');
+    // like the backend: the person lost Sharing – the same 404, before the PIN is looked at (AUD-027)
+    if (!(this.subById(l.subscriptionId)?.entitlements ?? []).some((e) => e.key === 'screen_share')) return fail('not_found', 404, 'This link does not work');
     if (l.pin) {
-      if (l.lockedUntil && l.lockedUntil > Date.now()) fail('pin_locked', 429, 'Too many wrong PINs – try again later', { retryAfterSeconds: Math.ceil((l.lockedUntil - Date.now()) / 1000) });
-      if (!pin) fail('pin_required', 401, 'This link needs a PIN');
+      const now = Date.now();
+      const pinLength = l.pin.length;
+      if (l.pinBlocked) fail('pin_locked', 429, 'Too many wrong PINs – the link stays blocked until its owner unlocks it', { blocked: true });
+      if (l.lockedUntil && l.lockedUntil > now) fail('pin_locked', 429, 'Too many wrong PINs – try again later', { retryAfterSeconds: Math.ceil((l.lockedUntil - now) / 1000) });
+      if (!pin) fail('pin_required', 401, 'This link needs a PIN', { pinLength });
       if (pin !== l.pin) {
+        // the rules of share.ts: a day from the first wrong PIN, a lock at every 5th, the third lock switches the link off; nothing clears the count but the day
+        if (!l.failSince || l.failSince <= now - 86_400_000) Object.assign(l, { pinFails: 0, failSince: now });
         l.pinFails += 1;
-        const lock = l.pinFails >= 5;
-        if (lock) Object.assign(l, { pinFails: 0, lockedUntil: Date.now() + 15 * 60_000 });
+        const lock = l.pinFails % 5 === 0;
+        if (lock) {
+          l.lockedUntil = now + 15 * 60_000;
+          l.pinLocks = (l.pinLocks ?? 0) + 1;
+          if (l.pinLocks >= 3) l.pinBlocked = true;
+        }
         this.persist(this.db);
+        if (l.pinBlocked) fail('pin_locked', 429, 'Too many wrong PINs – the link stays blocked until its owner unlocks it', { blocked: true });
         if (lock) fail('pin_locked', 429, 'Too many wrong PINs – try again later', { retryAfterSeconds: 900 });
-        fail('pin_invalid', 401, 'Wrong PIN', { triesLeft: 5 - l.pinFails });
+        fail('pin_invalid', 401, 'Wrong PIN', { triesLeft: 5 - (l.pinFails % 5), pinLength });
       }
-      l.pinFails = 0;
     }
     if (!l.viewedAt || Date.now() - Date.parse(l.viewedAt) > 5 * 60_000) Object.assign(l, { viewedAt: new Date().toISOString(), views: l.views + 1 });
     this.persist(this.db);
@@ -2187,6 +2288,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    if (!alertsSwitchOff(body)) screenOf(slot.subscription, 'alerts');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const id = slot.subscription.id;
     const a = this.alertsDb();
@@ -2224,13 +2326,14 @@ export class MockApi implements GlucoApi {
       const first = Math.min(...today.map((h) => Date.parse(h.at)));
       fail('test_daily_limit', 429, 'At most 20 tests a day', { retryAfterSeconds: Math.max(1, Math.ceil((first + 86_400_000 - Date.now()) / 1000)) } as Partial<ProblemDetails>);
     }
-    // every enabled recipient on every working channel (the demo has no limit on SMS until 100 this month); an unconfirmed e-mail / SMS is skipped (AUD-006)
+    // every enabled recipient on every working channel (the demo has no limit on SMS until 100 this month); an unconfirmed e-mail / SMS is skipped (AUD-006),
+    // and so is push without a single device of the account (AUD-026)
     const at = new Date().toISOString();
     const label: Record<string, string> = { telegram: 'Telegram', sms: 'SMS', push: 'push', email: 'e-mail' };
     const deliveries: AlertHistoryDto['deliveries'] = [];
     const parts: string[] = [];
     for (const r of a.recipients.map(normRecipient).filter((x) => x.enabled)) {
-      for (const c of r.channels.filter((x) => x.enabled && !x.failed && !deliverable(x))) deliveries.push({ recipientId: r.id, recipient: r.name, channel: c.kind, status: 'skipped', error: 'unverified', at, updatedAt: at });
+      for (const c of r.channels.filter((x) => x.enabled && !x.failed && !deliverable(x))) deliveries.push({ recipientId: r.id, recipient: r.name, channel: c.kind, status: 'skipped', error: c.noDevices ? 'no_devices' : 'unverified', at, updatedAt: at });
     }
     for (const r of reachable(a.recipients)) {
       const kinds = r.channels.filter(deliverable).map((c) => c.kind);
@@ -2713,11 +2816,14 @@ export class MockApi implements GlucoApi {
     this.persist(this.db);
   }
 
-  /** the owner's push channel stands for the account's devices (db.push): created with the first one, gone with the last (the server's ensurePushChannel / prunePushChannel) */
+  /**
+   * the owner's push channel stands for the account's devices (db.push): created with the first one; after the last one it stays with its settings, marked
+   * `noDevices` (AUD-026) – like the server's ensurePushChannel / prunePushChannel
+   */
   private syncOwnerPush(): void {
     const owner = this.alertsDb().recipients.find((r) => r.isOwner);
     if (!(this.db.push ?? []).length) {
-      if (owner) owner.channels = normRecipient(owner).channels.filter((c) => c.kind !== 'push');
+      if (owner) owner.channels = normRecipient(owner).channels.map((c) => (c.kind === 'push' ? { ...c, noDevices: true } : c));
       return;
     }
     const o = this.ownerRecipient();
@@ -2726,8 +2832,9 @@ export class MockApi implements GlucoApi {
     if (have) {
       have.enabled = true;
       have.failed = false;
+      have.noDevices = false;
     } else {
-      o.channels.push({ id: crypto.randomUUID(), kind: 'push', address: null, label: null, priority: 5, enabled: true, verified: true, failed: false, createdAt: new Date().toISOString(), verifyStatus: 'verified', verifySentAt: null, verifyDeadline: null });
+      o.channels.push({ id: crypto.randomUUID(), kind: 'push', address: null, label: null, priority: 5, enabled: true, verified: true, failed: false, noDevices: false, createdAt: new Date().toISOString(), verifyStatus: 'verified', verifySentAt: null, verifyDeadline: null });
     }
     if (!o.enabled && !o.channels.some((c) => c.kind !== 'push' && c.enabled && !c.failed)) o.enabled = true;
   }
@@ -2752,12 +2859,14 @@ export class MockApi implements GlucoApi {
   async listGear(o?: CallOptions): Promise<GearListDto> {
     await this.gate(o);
     this.requireSession();
+    this.accountScreen('gear');
     return { items: this.slots().filter((s) => s.instance).map((s) => this.gearOf(s.subscription.id)) };
   }
 
   async setSupplyItem(body: SupplyItemUpdate, subscriptionId?: string): Promise<GearDto> {
     await this.gate();
     this.csrfCheck();
+    screenOf(this.slotOf(subscriptionId).subscription, 'gear');
     if (!SUPPLY_ITEMS.includes(body.item)) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'item', code: 'invalid_enum_value', message: 'Unknown item' }] });
     const errors: FieldProblem[] = [];
     if (body.count !== null && (!Number.isInteger(body.count) || body.count < 0 || body.count > 999)) errors.push({ field: 'count', code: 'too_small', message: '0–999' });
@@ -2773,6 +2882,7 @@ export class MockApi implements GlucoApi {
 
   async addSupplyDelivery(body: SupplyDelivery, key?: string, subscriptionId?: string): Promise<GearDto> {
     return this.idem(key, 'gear-delivery', { ...body, subscriptionId: subscriptionId ?? null }, () => {
+      screenOf(this.slotOf(subscriptionId).subscription, 'gear');
       const items = SUPPLY_ITEMS.filter((k) => body[k] !== undefined);
       if (!items.length || items.some((k) => !Number.isInteger(body[k]) || body[k]! < 1 || body[k]! > 999)) {
         fail('validation_error', 422, 'Request validation failed', { errors: [{ field: items[0] ?? '(body)', code: 'too_small', message: '1–999' }] });
@@ -2792,6 +2902,8 @@ export class MockApi implements GlucoApi {
   async setSupplyReminder(body: SupplyReminderUpdate, subscriptionId?: string): Promise<GearDto> {
     await this.gate();
     this.csrfCheck();
+    // switching the reminder off never depends on the plan
+    if (body.enabled !== false) screenOf(this.slotOf(subscriptionId).subscription, 'gear');
     if (!Number.isInteger(body.daysBefore) || body.daysBefore < 1 || body.daysBefore > 60) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'daysBefore', code: 'too_small', message: '1–60' }] });
     const { id, s } = this.suppliesOf(subscriptionId);
     s.reminder = { enabled: body.enabled, daysBefore: body.daysBefore };
@@ -2835,6 +2947,7 @@ export class MockApi implements GlucoApi {
   async getTherapy(q: { subscriptionId?: string; days?: number }, o?: CallOptions): Promise<TherapyDto> {
     await this.gate(o);
     const slot = this.slotOf(q.subscriptionId);
+    screenOf(slot.subscription, 'therapy');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const id = slot.subscription.id;
     const loop = this.hasLoop(id);
@@ -2847,6 +2960,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'therapy');
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const id = slot.subscription.id;
     if (this.hasLoop(id) && body.confirmLoop !== true) fail('loop_detected', 409, 'This person uses a closed loop – confirm that the profile goes to Nightscout and is activated in the loop app');
@@ -3194,9 +3308,12 @@ export class MockApi implements GlucoApi {
   }
 
   private findQuestion(id: string): { list: VisitQuestionDto[]; index: number } {
-    for (const list of Object.values(this.db.questions ?? {})) {
+    for (const [sub, list] of Object.entries(this.db.questions ?? {})) {
       const index = list.findIndex((x) => x.id === id);
-      if (index >= 0) return { list, index };
+      if (index < 0) continue;
+      const owner = this.subById(sub);
+      if (owner) screenOf(owner, 'reports');
+      return { list, index };
     }
     return fail('question_not_found', 404, 'No such question');
   }
@@ -3205,6 +3322,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(subscriptionId);
+    screenOf(slot.subscription, 'reports');
     const t = text.trim();
     if (!t || t.length > 200) invalid([{ field: 'text', code: t ? 'too_big' : 'too_small' }]);
     this.db.questions ??= {};
@@ -3329,29 +3447,21 @@ export class MockApi implements GlucoApi {
     };
   }
 
+  /** the people the console shows as "Access granted" (a grant on their subscription) */
+  private grantedSubs(): ReadonlySet<string> {
+    return new Set(this.console().grants.map((g) => g.subscriptionId));
+  }
+
+  async listAdminCustomerPage(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomersPageDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    return customerPage(this.db.adminCustomers, q, this.grantedSubs());
+  }
+
   async listAdminCustomers(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomerDto[]> {
     await this.gate(o);
     this.requireAdmin();
-    const needle = (q.q ?? '').trim().toLowerCase();
-    return structuredClone(
-      this.db.adminCustomers.filter((r) => {
-        if (needle && !r.email.toLowerCase().includes(needle) && !r.subdomain.includes(needle)) return false;
-        switch (q.status ?? 'all') {
-          case 'active':
-            return r.accountStatus === 'active' && r.plan !== 'trial';
-          case 'past_due':
-            return r.accountStatus === 'past_due';
-          case 'suspended':
-            return r.accountStatus === 'suspended';
-          case 'trial':
-            return r.plan === 'trial';
-          case 'refund':
-            return r.paidWhileAdminSuspended;
-          default:
-            return true;
-        }
-      }),
-    );
+    return customerPage(this.db.adminCustomers, { ...q, offset: 0, limit: Number.MAX_SAFE_INTEGER }, this.grantedSubs()).items;
   }
 
   /**
@@ -3407,16 +3517,45 @@ export class MockApi implements GlucoApi {
     this.persist(this.db);
   }
 
-  async suspendCustomer(subscriptionId: string): Promise<void> {
-    await this.gate();
-    this.csrfCheck();
-    this.setCustomer(subscriptionId, 'suspended', true);
+  /** the reason of a suspension or a resumption, as the backend validates it: 3–500 characters after trimming (422 validation_error, field `reason`, otherwise) */
+  private adminReason(reason: unknown): void {
+    const t = typeof reason === 'string' ? reason.trim() : '';
+    if (t.length < 3 || t.length > 500) invalid([{ field: 'reason', code: t.length < 3 ? 'too_small' : 'too_big', message: 'The reason must have 3 to 500 characters' }]);
   }
 
-  async resumeCustomer(subscriptionId: string, byAdmin: boolean): Promise<void> {
+  async suspendCustomer(subscriptionId: string, reason: string): Promise<AdminSuspendResultDto> {
     await this.gate();
     this.csrfCheck();
+    this.adminReason(reason);
+    this.setCustomer(subscriptionId, 'suspended', true);
+    return { id: subscriptionId, status: 'suspended', deleteAfter: addDaysIso(SUSPENSION_RETENTION_DAYS) };
+  }
+
+  async resumeCustomer(subscriptionId: string, byAdmin: boolean, reason: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.adminReason(reason);
     this.setCustomer(subscriptionId, 'active', byAdmin);
+  }
+
+  /** GET /v1/admin/clients/{id}/impact: the people of the whole account and the dates the actions of the drawer will set */
+  async getAdminClientImpact(subscriptionId: string, o?: CallOptions): Promise<AdminClientImpactDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    return impactOf(this.db.adminCustomers, this.adminRow(subscriptionId), this.grantedSubs(), Date.now());
+  }
+
+  /** POST /v1/admin/clients/{id}/delete-person: ONE person of the account goes, the rest stays (the customer's own removal path: 72 h window) */
+  async deleteCustomerPerson(subscriptionId: string, confirmEmail: string): Promise<AdminPersonDeletionDto> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    const c = this.adminRow(subscriptionId);
+    if (confirmEmail.trim().toLowerCase() !== c.email.toLowerCase()) fail('confirm_mismatch', 422, 'The e-mail does not match the account');
+    this.db.adminCustomers = this.db.adminCustomers.filter((r) => r.id !== c.id);
+    this.persist(this.db);
+    const peopleLeft = this.db.adminCustomers.filter((r) => r.email.toLowerCase() === c.email.toLowerCase()).length;
+    return { subscriptionId: c.id, accountId: `acc-${c.id}`, deleteAfter: new Date(Date.now() + MOCK_REMOVAL_WINDOW_HOURS * 3_600_000).toISOString(), peopleLeft };
   }
 
   /** POST /v1/admin/clients/{id}/delete-account: every row of the account (the same e-mail) leaves the console */
@@ -3434,8 +3573,12 @@ export class MockApi implements GlucoApi {
 
   /* ---------------------------------------------------- admin console */
 
-  private console(): MockConsole {
-    return (this.db.adminConsole ??= seedConsole(this.db.adminCustomers, Date.now()));
+  private console(): SeededConsole {
+    const c: MockConsole = (this.db.adminConsole ??= seedConsole(this.db.adminCustomers, Date.now()));
+    // a console saved before the billing events were kept in it gets them now
+    const webhooks = (c.webhooks ??= webhooksOf(this.db.adminCustomers, Date.now()));
+    const reviews = (c.reviews ??= webhookReviewsOf(this.db.adminCustomers, webhooks));
+    return Object.assign(c, { webhooks, reviews });
   }
 
   private adminRow(subscriptionId: string): AdminCustomerDto {
@@ -3458,21 +3601,110 @@ export class MockApi implements GlucoApi {
     return structuredClone(instancesOf(this.db.adminCustomers, this.adminCapacity()));
   }
 
+  /** the billing events of the mock, newest first, with what the admin did to them in this session (approve / reject / retry take them out of manual_review and failed) */
+  private webhookRows(): AdminWebhookDto[] {
+    const done = new Map<string, string>();
+    for (const l of [...this.console().logs].reverse()) if (l.text.startsWith('webhook:')) done.set(l.target, l.text.slice('webhook:'.length));
+    const base = this.console().webhooks ?? webhooksOf(this.db.adminCustomers, Date.now());
+    return [...base]
+      .sort((a, b) => b.id - a.id)
+      .map((w) => {
+        const d = done.get(String(w.id));
+        if (!d) return w;
+        return d === 'reject' ? { ...w, status: 'rejected', resolution: 'rejected' } : { ...w, status: 'processed', lastError: null, resolution: d === 'approve' ? 'approved' : w.resolution };
+      });
+  }
+
+  /** the preview: the 50 latest events of any status (what waits for a human is read by status) */
   async listAdminWebhooks(o?: CallOptions): Promise<AdminWebhookDto[]> {
     await this.gate(o);
     this.requireAdmin();
-    const resolved = this.console().logs.filter((l) => l.text.startsWith('webhook:')).map((l) => l.target);
-    return webhooksOf(this.db.adminCustomers, Date.now()).map((w) => (resolved.includes(String(w.id)) ? { ...w, status: 'processed', resolution: 'approve' } : w));
+    return structuredClone(this.webhookRows().slice(0, 50));
   }
 
-  async resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<void> {
+  async listAdminWebhooksByStatus(q: { status: AdminWebhookQueueStatus; limit?: number; offset?: number }, o?: CallOptions): Promise<AdminWebhookPageDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    const all = this.webhookRows().filter((w) => w.status === q.status);
+    const offset = q.offset ?? 0;
+    return structuredClone({ items: all.slice(offset, offset + (q.limit ?? 50)), total: all.length });
+  }
+
+  /** GET /v1/admin/webhooks/{id}/review: the customer, the amount received and the amounts expected, and why the event waits */
+  async getAdminWebhookReview(id: number, o?: CallOptions): Promise<AdminWebhookReviewDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    const w = this.console().webhooks.find((x) => x.id === id);
+    if (!w) fail('webhook_event_not_found', 404, 'No such event');
+    const r = this.console().reviews[id];
+    return structuredClone({ id, type: w.type, receivedAt: w.receivedAt, customer: null, received: null, expected: [], ...r, status: w.status, reason: w.lastError });
+  }
+
+  /**
+   * POST /v1/admin/webhooks/{id}/resolve: reject closes the event; approve applies it, except the events no approval can settle (a dispute, a refund that failed):
+   * those answer 200 with status `manual_review` and `resolution: null` and stay on the list, like the backend. 409 not_in_review when it is no longer waiting.
+   */
+  async resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<AdminWebhookResolutionDto> {
     await this.gate();
     this.requireAdmin();
     this.csrfCheck();
-    void resolution;
-    void reason;
+    this.adminReason(reason);
+    const w = this.console().webhooks.find((x) => x.id === id);
+    if (!w) fail('webhook_event_not_found', 404, 'No such event');
+    if (w.status !== 'manual_review') fail('not_in_review', 409, 'Event is not awaiting manual review');
+    if (resolution === 'approve' && approvalLeavesWaiting(w.type)) return { id, status: w.status, resolution: null, lastError: w.lastError };
+    const settled: 'approved' | 'rejected' = resolution === 'approve' ? 'approved' : 'rejected';
+    w.status = resolution === 'approve' ? 'processed' : 'rejected';
+    w.resolution = settled;
+    w.processedAt = new Date().toISOString();
+    if (resolution === 'approve') w.lastError = null;
     this.console().logs.unshift({ id: `l_wh_${id}`, at: new Date().toISOString(), who: 'admin', text: `webhook:${resolution}`, target: String(id) });
     this.persist(this.db);
+    return { id, status: w.status, resolution: settled, lastError: w.lastError };
+  }
+
+  /** POST /admin/webhooks/{id}/retry: owner of the panel only; 404 webhook_event_not_found; 409 not_failed (also for a repeat); the event ends processed */
+  async retryAdminWebhook(id: number): Promise<AdminWebhookRetryDto> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    if ((this.db.adminStaffRole ?? 'owner') !== 'owner') fail('forbidden', 403, 'Only the owner of the panel can process a failed event again');
+    const ev = this.webhookRows().find((w) => w.id === id);
+    if (!ev) fail('webhook_event_not_found', 404, 'No such event');
+    if (ev.status !== 'failed') fail('not_failed', 409, 'Only an event that failed can be processed again');
+    this.console().logs.unshift({ id: `l_wh_${id}`, at: new Date().toISOString(), who: 'admin', text: 'webhook:retry', target: String(id) });
+    this.persist(this.db);
+    return { id, status: 'processed' };
+  }
+
+  /** POST /admin/subscriptions/{id}/retry-provisioning: only a failed set-up (409 transition_not_allowed otherwise); the customer goes back to "being created" */
+  async retryAdminProvisioning(subscriptionId: string): Promise<void> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    const row = this.adminRow(subscriptionId);
+    if (!row.provisioningFailed) fail('transition_not_allowed', 409, 'Only failed provisioning can be retried');
+    row.provisioningFailed = false;
+    row.accountStatus = 'pending';
+    row.instanceState = 'provisioning';
+    this.db.events.unshift({ id: nextId(this.db, 'evt'), type: 'admin.subscription.provisioning_retried', subject: row.subdomain, occurredAt: new Date().toISOString() });
+    this.persist(this.db);
+  }
+
+  /** GET /admin/attention: the same sources as the server (events to review, failed events, failed set-ups, failed provider orders, containers that could not be restored) */
+  async getAdminAttention(o?: CallOptions): Promise<AdminAttentionDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    const events = this.webhookRows();
+    const sources = [
+      { key: 'manualReview', count: events.filter((w) => w.status === 'manual_review').length },
+      { key: 'failedWebhooks', count: events.filter((w) => w.status === 'failed').length },
+      { key: 'failedProvisioning', count: this.db.adminCustomers.filter((c) => c.provisioningFailed).length },
+      { key: 'failedCancellations', count: this.console().failedCancellations ?? 0 },
+      // the demo has no person whose container failed to come back (PR-17)
+      { key: 'reconcileFailed', count: 0 },
+    ];
+    return { total: sources.reduce((a, s) => a + s.count, 0), sources };
   }
 
   async getAdminServers(o?: CallOptions): Promise<AdminServersDto> {
@@ -3496,7 +3728,23 @@ export class MockApi implements GlucoApi {
   async listAdminGrants(o?: CallOptions): Promise<AdminGrantDto[]> {
     await this.gate(o);
     this.requireAdmin();
-    return structuredClone(this.console().grants);
+    // like the backend: a grant that has ended is not listed (it stays stored: grace counts from its end)
+    const now = Date.now();
+    return structuredClone(this.console().grants.filter((g) => g.until === null || Date.parse(g.until) > now));
+  }
+
+  /** backend `lockForGrant`: no grant for an unpaid order or for a card subscription at the payment provider (409, nothing saved) */
+  private assertGrantable(c: AdminCustomerDto): void {
+    if (c.accountStatus === 'pending') fail('grant_not_allowed', 409, 'Access cannot be granted from pending_payment');
+    if (c.billingMode === 'recurring') fail('grant_recurring_not_supported', 409, 'A grant does not pause automatic payments at the payment provider');
+  }
+
+  /** backend `restoreForGrant`: an unpaid or suspended client is active again (PAYMENT_SUCCEEDED, or ADMIN_RESUME when an admin suspended it) */
+  private restoreForGrant(c: AdminCustomerDto): void {
+    if (c.accountStatus !== 'past_due' && c.accountStatus !== 'suspended') return;
+    c.accountStatus = 'active';
+    c.suspendedByAdmin = false;
+    c.instanceState = 'online';
   }
 
   async createAdminGrant(body: AdminGrantRequest): Promise<AdminGrantDto> {
@@ -3508,6 +3756,8 @@ export class MockApi implements GlucoApi {
     if (body.plan !== 'hosting' && body.plan !== 'plus') errors.push({ field: 'plan', code: 'invalid', message: 'hosting | plus' });
     if (body.instanceIds !== null && !body.instanceIds.length) errors.push({ field: 'instanceIds', code: 'required', message: 'Pick at least one person' });
     if (errors.length) invalid(errors);
+    this.assertGrantable(c);
+    this.restoreForGrant(c);
     const c2 = this.console();
     c2.grants = c2.grants.filter((g) => g.subscriptionId !== c.id);
     const g = grantFrom(body, c, Date.now(), 'Krzysztof M.');
@@ -3523,7 +3773,11 @@ export class MockApi implements GlucoApi {
     this.csrfCheck();
     const g = this.console().grants.find((x) => x.id === id);
     if (!g) fail('grant_not_found', 404, 'No such grant');
-    if (g.until) g.until = new Date(Date.parse(g.until) + months * 30 * 86_400_000).toISOString();
+    // like granting: the same 409s and the same restore; a grant that has ended counts from now
+    const c = this.adminRow(g.subscriptionId);
+    this.assertGrantable(c);
+    this.restoreForGrant(c);
+    if (g.until) g.until = new Date(Math.max(Date.parse(g.until), Date.now()) + months * 30 * 86_400_000).toISOString();
     this.adminLog(`Przedłużono dostęp o ${months} mies.`, g.email);
     this.persist(this.db);
     return structuredClone(g);

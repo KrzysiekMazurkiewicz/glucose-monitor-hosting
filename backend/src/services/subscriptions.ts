@@ -1,11 +1,12 @@
 import type { Ctx } from '../ctx.js';
-import type { AfterCommit, Tx } from '../db.js';
+import type { AfterCommit, Queryable, Tx } from '../db.js';
 import { addDays } from '../domain/time.js';
 import { transition, type SubEvent, type SubStatus, type Effect } from '../domain/state-machine.js';
 import { audit } from './audit.js';
 import { effectiveAdminLimits } from './admin-limits.js';
 import { dropRetained } from './plans.js';
 import { enqueueEmail } from './outbox.js';
+import { enqueueProviderAction, providerSubsOf } from './provider-cancellations.js';
 
 export interface SubRow {
   id: string;
@@ -56,6 +57,19 @@ export interface ApplyOpts {
   reason?: string;
   /** Dodatkowe pola do UPDATE (np. current_period_end) zapisywane atomowo z przejściem. */
   set?: Record<string, unknown>;
+  /** Dodatkowe pola audytu przejścia (np. powód wpisany przez admina); `reason` zostaje kodem maszynowym. */
+  meta?: Record<string, unknown>;
+}
+
+/**
+ * Terminy retencji po zawieszeniu liczone od `from`: ostrzeżenie po `dataAfterSuspendDays` (efektywny limit 30–90 z konsoli), a usunięcie danych
+ * najwcześniej `DELETION_WARNING_DAYS` później. Jedno miejsce dla skutku `set_retention` i dla podglądu w oknie zawieszenia w panelu admina.
+ */
+export async function retentionFrom(ctx: Ctx, from: Date) {
+  const dataAfterSuspendDays = (await effectiveAdminLimits(ctx)).dataAfterSuspendDays;
+  const warningDays = ctx.config.deletionWarningDays;
+  const warnAt = addDays(from, dataAfterSuspendDays);
+  return { dataAfterSuspendDays, warningDays, warnAt, deleteAfter: addDays(warnAt, warningDays) };
 }
 
 /**
@@ -91,10 +105,10 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
     // Termin kasowania liczy się TERAZ (wejście w suspended), nie w chwili purge.
     // warn_deletion_at = now + efektywne dataAfterSuspendDays; delete_after = to + DELETION_WARNING_DAYS.
     // Job później tylko porównuje zapisane znaczniki. Zmiana limitu nie rusza istniejących wierszy.
-    const warnAt = addDays(now, (await effectiveAdminLimits(ctx)).dataAfterSuspendDays);
+    const retention = await retentionFrom(ctx, now);
     u.suspended_at = now;
-    u.warn_deletion_at = warnAt;
-    u.delete_after = addDays(warnAt, cfg.deletionWarningDays); // najwcześniejszy możliwy moment usunięcia; widoczny jako dataRetainedUntil
+    u.warn_deletion_at = retention.warnAt;
+    u.delete_after = retention.deleteAfter; // najwcześniejszy możliwy moment usunięcia; widoczny jako dataRetainedUntil
     u.deletion_reason = 'retention';
     u.grace_until = null;
     mail = { template: 'suspended', payload: { dataRetainedUntil: u.delete_after }, key: `suspended:${sub.id}:${sub.version}` };
@@ -144,7 +158,7 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
     action: `subscription.${event}`,
     entityType: 'subscription',
     entityId: sub.id,
-    meta: { from: sub.status, to: res.to, version: next.version, ...(o.reason ? { reason: o.reason } : {}) },
+    meta: { ...(o.meta ?? {}), from: sub.status, to: res.to, version: next.version, ...(o.reason ? { reason: o.reason } : {}) }, // pola przejścia wygrywają z dodatkowymi
   });
 
   if (mail && !res.noop) {
@@ -169,15 +183,36 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
     const inst = (await tx.query(`SELECT id FROM instances WHERE subscription_id=$1 AND status IN ('requested','waitlisted','failed','provisioning')`, [sub.id])).rows;
     for (const i of inst) after(() => ctx.queue.enqueue('instance.provision', { instanceId: i.id }, { jobId: `prov-${i.id}-v${next.version}` }));
   }
-  if (has('cancel_provider_subscription') && sub.provider_sub_id) {
-    after(async () => {
-      try {
-        await ctx.payments.cancelSubscription({ providerSubId: sub.provider_sub_id!, atPeriodEnd: false });
-      } catch (e) {
-        ctx.log.error({ err: (e as Error).message, subscriptionId: sub.id }, 'provider cancel failed – requires manual follow-up');
-      }
-    });
+  // zlecenia do dostawcy płatności w tej transakcji: trwała kolejka ponawiana do skutku, nie jedna próba po commicie (PR-14, AUD-009, AUD-056)
+  if (has('cancel_provider_subscription')) {
+    const reason = event === 'DELETION_DUE' ? `purge_${next.deletion_reason ?? 'retention'}` : o.reason ?? 'gdpr';
+    for (const providerSubId of providerSubsOf(next)) await enqueueProviderAction(ctx, tx, after, { subscriptionId: sub.id, providerSubId, action: 'cancel', reason });
+  }
+  if (has('pause_provider_billing') && next.provider_sub_id) {
+    await enqueueProviderAction(ctx, tx, after, { subscriptionId: sub.id, providerSubId: next.provider_sub_id, action: 'pause', reason: 'provision_failed' });
+  }
+  if (has('resume_provider_billing') && next.provider_sub_id) {
+    await enqueueProviderAction(ctx, tx, after, { subscriptionId: sub.id, providerSubId: next.provider_sub_id, action: 'resume', reason: 'provision_ok' });
   }
   return { applied: true, sub: next, from: sub.status, to: res.to };
+}
+
+/**
+ * Subskrypcja cykliczna, której przypięta subskrypcja u dostawcy już się skończyła (AUD-013): `suspended` albo `scheduled_deletion` po retencji,
+ * a od zawieszenia (`suspended_at`) w audycie jest SUBSCRIPTION_ENDED. Oba źródła tego zdarzenia znaczą koniec u dostawcy: `customer.subscription.deleted`
+ * przypiętej subskrypcji (np. Stripe po nieudanych próbach) i koniec okresu po anulowaniu odnowienia (scheduler; Stripe kończy ją w tej samej chwili).
+ * Portal dostawcy jej nie wznowi, więc płatność to nowa sesja Checkout (`renew`), a jej faktura przepina `provider_sub_id` (`renewal_after_end`).
+ * Zawieszenie po karencji bez tego zdarzenia zostaje przy portalu: subskrypcja u dostawcy może dalej ponawiać płatność.
+ */
+export async function providerSubEnded(
+  q: Queryable, sub: Pick<SubRow, 'id' | 'status' | 'billing_mode' | 'provider_sub_id' | 'deletion_reason' | 'suspended_at'>,
+): Promise<boolean> {
+  if (sub.billing_mode !== 'recurring' || !sub.provider_sub_id || !sub.suspended_at) return false;
+  if (sub.status !== 'suspended' && !(sub.status === 'scheduled_deletion' && sub.deletion_reason === 'retention')) return false;
+  const r = await q.query(
+    `SELECT 1 FROM audit_log WHERE entity_type='subscription' AND entity_id=$1 AND action='subscription.SUBSCRIPTION_ENDED' AND at >= $2 LIMIT 1`,
+    [sub.id, sub.suspended_at],
+  );
+  return (r.rowCount ?? 0) > 0;
 }
 

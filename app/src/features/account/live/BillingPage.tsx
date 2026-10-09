@@ -257,7 +257,7 @@ export function BillingPage() {
         onOpenChange={(o) => { if (!o) setCancelTarget(null); }}
         title={t('cancel_h')}
         danger
-        body={<><p className="m-0 mb-2">{t('cancel_p', { d: cancelTarget?.currentPeriodEnd ? formatDate(cancelTarget.currentPeriodEnd, lang) : L.dash })}</p><p className="m-0">{t('cancel_p2')}</p></>}
+        body={<><p className="m-0 mb-2">{t('cancel_p', { d: cancelTarget?.currentPeriodEnd ? formatDate(cancelTarget.currentPeriodEnd, lang) : L.dash })}</p><p className="m-0">{t('cancel_p2', { email: config.contactEmails.privacy })}</p></>}
         confirmLabel={t('cancel_confirm')}
         busy={busy}
         testId="billing-cancel-dialog"

@@ -20,6 +20,9 @@ export class FakePaymentProvider implements PaymentProvider {
   checkouts: Array<CheckoutRequest & CheckoutSession> = [];
   cancelled: Array<{ providerSubId: string; atPeriodEnd: boolean }> = [];
   resumed: string[] = [];
+  /** wstrzymane i wznowione pobieranie (pauseCollection / resumeCollection: nieudane i udane zakładanie po wpłacie) */
+  pausedCollection: string[] = [];
+  resumedCollection: string[] = [];
   /** sesje Checkout zamknięte przez expireCheckout (wygaśnięcie zamówienia) */
   expiredSessions: string[] = [];
   private seq = 0;
@@ -44,6 +47,12 @@ export class FakePaymentProvider implements PaymentProvider {
   }
   async resumeSubscription(i: { providerSubId: string }) {
     this.resumed.push(i.providerSubId);
+  }
+  async pauseCollection(i: { providerSubId: string }) {
+    this.pausedCollection.push(i.providerSubId);
+  }
+  async resumeCollection(i: { providerSubId: string }) {
+    this.resumedCollection.push(i.providerSubId);
   }
   async expireCheckout(i: { sessionId: string }) {
     this.expiredSessions.push(i.sessionId);

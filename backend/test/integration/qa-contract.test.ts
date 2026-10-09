@@ -58,7 +58,8 @@ describe('QA R1: GET /v1/admin/webhooks status enum', () => {
     const a = await makeAdmin();
     const p = spec.paths['/v1/admin/accounts'].get.parameters.find((x: any) => x.name === 'status');
     expect(p.schema.enum).toBeUndefined();
-    expect((await h.api('GET', '/v1/admin/accounts?status=bogus', { token: a.token })).json).toEqual({ items: [] });
+    // PR-20: odpowiedź ma też `total`, `counts` i `regions` (sumy po stronie serwera); nieznany status nadal daje pustą listę, a nie 422
+    expect((await h.api('GET', '/v1/admin/accounts?status=bogus', { token: a.token })).json).toMatchObject({ items: [], total: 0 });
     const enumsInQuery = ops(() => true).flatMap(([m, p]) => (spec.paths[p][m].parameters ?? []).filter((x: any) => x.in === 'query' && x.schema?.enum).map((x: any) => [m, p, x.name as string] as const));
     expect(enumsInQuery.map(([, p, n]) => `${p}:${n}`)).toContain('/v1/admin/webhooks:status');
     const u = await h.signup();
@@ -119,7 +120,7 @@ describe('QA R2: statuses 403/422 declared in openapi match real behaviour', () 
     expect(rw.json.code).toBe('validation_error');
     for (const [m, p] of ops((p) => p.startsWith('/v1/admin/') && (p.includes('{id}') || m_get(p)))) expect(Object.keys(spec.paths[p][m].responses), `${m} ${p}`).toContain('422');
     // poprawny uuid, którego nie ma => nadal 404 (nie 422)
-    expect((await h.api('POST', `/v1/admin/subscriptions/${randomUUID()}/suspend`, { token: a.token })).status).toBe(404);
+    expect((await h.api('POST', `/v1/admin/subscriptions/${randomUUID()}/suspend`, { token: a.token, body: { reason: 'Powód testowy' } })).status).toBe(404);
     expect((await h.api('POST', `/v1/admin/payments/${randomUUID()}/mark-refunded`, { token: a.token })).status).toBe(404);
   });
   it('every declared non-2xx response is problem+json ($ref Problem) – new codes included', () => {

@@ -5,10 +5,12 @@ import { audit } from '../services/audit.js';
 import { containerNameFor } from '../services/instance-spec.js';
 import { applyEvent, lockSub } from '../services/subscriptions.js';
 import { purgeAapsForSubscription } from '../services/aaps/cleanup.js';
+import { gdprPurgeWaitsForProvider } from '../services/provider-cancellations.js';
 import { eraseAccount as eraseAccountData, eraseShiftAndShare } from '../services/retention.js';
+import { previousContainerName } from './reconcile.js';
 import { unpublishRoute } from './routing.js';
 
-export type PurgeResult = 'deleted' | 'not_due' | 'not_applicable';
+export type PurgeResult = 'deleted' | 'not_due' | 'not_applicable' | 'waiting_for_provider';
 
 /**
  * JEDYNA ścieżka, która kasuje dane klienta (kontener, baza Mongo, użytkownik, backupy, sekrety).
@@ -16,6 +18,7 @@ export type PurgeResult = 'deleted' | 'not_due' | 'not_applicable';
  *   - status == scheduled_deletion
  *   - now >= delete_after
  *   - (retention) mail ostrzegawczy został wysłany (deletion_warned_at) – wymusza to guard maszyny stanów
+ *   - (RODO) anulowanie każdej subskrypcji u dostawcy jest `done` (provider_cancellations); inaczej `waiting_for_provider` (AUD-056)
  * `suspended` NIGDY nie trafia tutaj. Zasoby kasowane idempotentnie PRZED zatwierdzeniem zmiany stanu:
  * awaria w połowie => transakcja się wycofuje, kolejny tick scheduler-a dokończy.
  */
@@ -28,11 +31,13 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
       now, deleteAfter: sub.delete_after, deletionWarnedAt: sub.deletion_warned_at, deletionReason: sub.deletion_reason,
     });
     if (!t.ok || !sub.delete_after || now.getTime() < sub.delete_after.getTime()) return 'not_due';
+    if (sub.deletion_reason === 'gdpr' && (await gdprPurgeWaitsForProvider(ctx, tx, after, sub))) return 'waiting_for_provider';
 
     const insts = (await tx.query('SELECT * FROM instances WHERE subscription_id=$1 AND status <> $2 FOR UPDATE', [sub.id, 'deleted'])).rows;
     for (const i of insts) {
       await unpublishRoute(ctx, i.subdomain);
       await ctx.runtime.remove(containerNameFor(i.subdomain));
+      await ctx.runtime.remove(previousContainerName(containerNameFor(i.subdomain))); // stary kontener z przerwanego recreate (ma te same sekrety w ENV)
       if (i.mongo_db && i.mongo_user) await ctx.mongo.dropTenant({ db: i.mongo_db, user: i.mongo_user });
       const bk = (await tx.query('SELECT id, object_key FROM backups WHERE instance_id=$1', [i.id])).rows;
       for (const b of bk) await ctx.storage.delete(b.object_key);

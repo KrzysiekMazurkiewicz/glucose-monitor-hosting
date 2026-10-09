@@ -2155,3 +2155,71 @@ ALTER TABLE email_verifications ADD COLUMN IF NOT EXISTS code_failures integer N
 -- ALTER TABLE email_verifications DROP COLUMN IF EXISTS code_failures;
 -- ALTER TABLE email_verifications DROP COLUMN IF EXISTS code_hash;
 
+
+-- ===== 058_provider_cancellations.sql =====
+-- 058_provider_cancellations.sql
+-- PR-14 (AUD-009, AUD-056): trwała kolejka zleceń do dostawcy płatności. Zakończenie usługi bez płatności zapisuje zlecenie w tej samej transakcji
+-- co przejście subskrypcji (dawniej jedna próba po commicie, błąd tylko w logu): anulowanie (cancel) przy RODO, purge, wygaśnięciu zamówienia
+-- i zastąpieniu subskrypcji u dostawcy; wstrzymanie pobierania (pause) po nieudanym zakładaniu po wpłacie i wznowienie (resume) po udanym.
+-- Wykonuje je pętla maintenance orchestratora (services/provider-cancellations.ts): attempts rośnie przy zajęciu wiersza, next_attempt_at to
+-- termin kolejnej próby (backoff) albo koniec dzierżawy przebiegu, który właśnie wywołuje dostawcę. status: pending (czeka albo ponawiane),
+-- failed (po kilku próbach – audyt i panel admina, ponawiane dalej), done. reason: krótki kod przyczyny (np. gdpr_request, purge_retention),
+-- last_error: komunikat dostawcy bez danych osobowych. Jedno anulowanie danej subskrypcji u dostawcy (Stripe nie wznawia anulowanej).
+-- Tabela jest nowa i pusta; istniejące dane bez zmian.
+CREATE TABLE IF NOT EXISTS provider_cancellations (
+  id               bigserial PRIMARY KEY,
+  subscription_id  uuid NOT NULL REFERENCES subscriptions(id),
+  provider_sub_id  text NOT NULL,
+  action           text NOT NULL CHECK (action IN ('cancel', 'pause', 'resume')),
+  reason           text NOT NULL,
+  status           text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'failed')),
+  attempts         integer NOT NULL DEFAULT 0,
+  next_attempt_at  timestamptz NOT NULL,
+  last_error       text,
+  created_at       timestamptz NOT NULL,
+  done_at          timestamptz
+);
+CREATE INDEX IF NOT EXISTS provider_cancellations_due_idx ON provider_cancellations (next_attempt_at, id) WHERE status <> 'done';
+CREATE INDEX IF NOT EXISTS provider_cancellations_subscription_idx ON provider_cancellations (subscription_id);
+CREATE INDEX IF NOT EXISTS provider_cancellations_provider_sub_idx ON provider_cancellations (provider_sub_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS provider_cancellations_one_cancel_idx ON provider_cancellations (provider_sub_id) WHERE action = 'cancel';
+
+-- down:
+-- DROP TABLE IF EXISTS provider_cancellations;
+
+
+-- ===== 061_instance_reconcile_failures.sql =====
+-- 061_instance_reconcile_failures.sql
+-- AUD-010 (PR-17): licznik nieudanych uzgodnień kontenera z subskrypcją. Bez danych osobowych.
+-- reconcile_failures: kolejne zadania instance.reconcile, które wyczerpały wszystkie próby kolejki; udany reconcile zeruje licznik.
+--   Przy 3. porażce z rzędu powstaje wpis audytu instance.reconcile_failed („Wymaga uwagi” w panelu admina).
+-- reconcile_failed_at: czas ostatniej takiej porażki; po 3 porażkach sweepLostJobs ponawia z odstępem, a nie co minutę.
+ALTER TABLE instances ADD COLUMN IF NOT EXISTS reconcile_failures integer NOT NULL DEFAULT 0;
+ALTER TABLE instances ADD COLUMN IF NOT EXISTS reconcile_failed_at timestamptz;
+
+-- down:
+-- ALTER TABLE instances DROP COLUMN IF EXISTS reconcile_failed_at;
+-- ALTER TABLE instances DROP COLUMN IF EXISTS reconcile_failures;
+
+
+-- ===== 068_share_pin_escalation.sql =====
+-- 068_share_pin_escalation.sql
+-- AUD-078 (PR-24): PIN linku z Udostępniania odporny na zgadywanie.
+-- Błędne PIN-y liczą się przez dobę (pin_fail_since = początek doby) i nie są zerowane ani blokadą, ani poprawnym PIN-em. Co piąty błąd w dobie to blokada
+-- na 15 min (locked_until), a po trzeciej blokadzie od ostatniej decyzji właściciela link jest nieaktywny (pin_blocked_at) do odblokowania w panelu.
+-- pin_len: długość PIN-u. NULL przy istniejącym pin_hash = 4 cyfry (linki sprzed tej migracji, działają dalej); nowe linki mają 6 cyfr.
+-- Bez danych osobowych i bez backfillu: istniejące wiersze zostają bez zmian (0 blokad, doba bez błędów).
+ALTER TABLE share_links ADD COLUMN IF NOT EXISTS pin_len smallint;
+ALTER TABLE share_links ADD COLUMN IF NOT EXISTS pin_fail_since timestamptz;
+ALTER TABLE share_links ADD COLUMN IF NOT EXISTS pin_locks smallint NOT NULL DEFAULT 0;
+ALTER TABLE share_links ADD COLUMN IF NOT EXISTS pin_blocked_at timestamptz;
+ALTER TABLE share_links DROP CONSTRAINT IF EXISTS share_links_pin_len_chk;
+ALTER TABLE share_links ADD CONSTRAINT share_links_pin_len_chk CHECK (pin_len IS NULL OR pin_len IN (4, 6));
+
+-- down:
+-- ALTER TABLE share_links DROP CONSTRAINT IF EXISTS share_links_pin_len_chk;
+-- ALTER TABLE share_links DROP COLUMN IF EXISTS pin_blocked_at;
+-- ALTER TABLE share_links DROP COLUMN IF EXISTS pin_locks;
+-- ALTER TABLE share_links DROP COLUMN IF EXISTS pin_fail_since;
+-- ALTER TABLE share_links DROP COLUMN IF EXISTS pin_len;
+

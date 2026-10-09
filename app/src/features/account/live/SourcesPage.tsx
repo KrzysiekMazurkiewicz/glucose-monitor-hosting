@@ -14,6 +14,7 @@ import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
 import { Input, Select } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
+import { useScreenPeople } from '@/features/entitlements/screenPeople';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { useAccountMe, useNow } from './hooks';
@@ -50,7 +51,9 @@ export function SourcesPage() {
   const now = useNow(30_000);
   const list = useAsync<DataSourcesDto>((signal) => api.listDataSources({ signal }), [api]);
   const [edit, setEdit] = useState<DataSourceDto | null>(null);
-  const items = list.data?.items ?? [];
+  // only the people whose plan has the Data sources screen (AUD-025)
+  const screenPeople = useScreenPeople();
+  const items = (list.data?.items ?? []).filter((s) => !screenPeople || screenPeople(s.subscriptionId));
   const problems = items.filter((s) => !s.verifying && (s.health === 'error' || s.health === 'stale'));
   const verifying = items.some((s) => s.verifying);
   // the orchestrator checks the vendor login in the background: refresh until it answered (usually well under a minute)

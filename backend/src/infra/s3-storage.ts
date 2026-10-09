@@ -8,10 +8,13 @@ import type { ObjectStorage } from '../ports.js';
 /** S3-kompatybilny magazyn (AWS S3, Backblaze B2, MinIO, Hetzner Object Storage). Nieuruchamiany na boxie (brak MinIO). */
 export class S3Storage implements ObjectStorage {
   private s3: S3Client;
-  constructor(private o: { endpoint?: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string }) {
+  constructor(private o: { endpoint?: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string; socketTimeoutMs?: number }) {
     this.s3 = new S3Client({
       region: o.region, endpoint: o.endpoint || undefined, forcePathStyle: !!o.endpoint,
       credentials: { accessKeyId: o.accessKeyId, secretAccessKey: o.secretAccessKey },
+      // AUD-112: limit bezczynności połączenia, nie całego żądania – putFile wysyła kopię strumieniem i może trwać długo. `requestTimeout` w tej wersji
+      // SDK bez `throwOnRequestTimeout` tylko ostrzega, a z nim ucinałby długą, prawidłową wysyłkę.
+      requestHandler: { connectionTimeout: 10_000, socketTimeout: o.socketTimeoutMs ?? 60_000 },
     });
   }
   async put(key: string, body: Buffer) {

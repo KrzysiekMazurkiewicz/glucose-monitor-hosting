@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DockerContainerRuntime } from '../../src/infra/docker-runtime.js';
-import type { ContainerSpec } from '../../src/ports.js';
+import { ContainerRenameRefused, type ContainerSpec } from '../../src/ports.js';
 import { defaultPolicy, validateCreateBody } from '../../src/infra/docker-guard.js';
 import { loadConfig } from '../../src/config.js';
 import { generateKeyB64 } from '../../src/crypto/secretbox.js';
@@ -19,6 +19,7 @@ function stubDocker(existing: Record<string, { labels: Record<string, string>; r
     stop: async () => { calls.push(`stop ${name}`); },
     restart: async () => { calls.push(`restart ${name}`); },
     remove: async () => { calls.push(`remove ${name}`); },
+    rename: async (o: { name: string }) => { calls.push(`rename ${name} -> ${o.name}`); },
   });
   const docker = {
     getContainer: (n: string) => mk(n),
@@ -72,6 +73,35 @@ describe('DockerContainerRuntime: nie dotyka kontenerów bez etykiety saas=true 
     const guarded = (message: string) => ({ getContainer: () => ({ inspect: async () => { throw Object.assign(new Error(`(HTTP code 403) unexpected - ${message}`), { statusCode: 403, json: { message } }); }, remove: async () => { throw new Error('must not remove'); } }) }) as any;
     await expect(new DockerContainerRuntime('http://x:2375', 1000, 'http', guarded('docker-guard: container is not managed (label saas=true missing)')).remove('ns-zosia')).resolves.toBeUndefined();
     await expect(new DockerContainerRuntime('http://x:2375', 1000, 'http', guarded('docker-guard: GET /containers/x/json is not allowed')).remove('ns-zosia')).rejects.toThrow(/403/);
+  });
+  it('rename tylko własnego kontenera (recreate: stary jako ns-<sub>.old); cudzy => błąd bez wywołania Dockera', async () => {
+    const { docker, calls } = stubDocker({ 'ns-zosia': { labels: {} }, 'ns-anna': { labels: { saas: 'true', 'saas.instance': 'inst-1' } } });
+    const rt = new DockerContainerRuntime('http://x:2375', 1000, 'http', docker);
+    await expect(rt.rename('ns-zosia', 'ns-zosia.old')).rejects.toThrow(/not managed/);
+    await expect(rt.rename('ns-nie-ma', 'ns-nie-ma.old')).rejects.toThrow(/no such container/);
+    await rt.rename('ns-anna', 'ns-anna.old');
+    expect(calls).toEqual(['rename ns-anna -> ns-anna.old']);
+  });
+  it('rename przez docker-guard bez reguły rename (403 „rename is not allowed”) => ContainerRenameRefused; inny błąd bez zmian', async () => {
+    const refusing = (message: string) => ({
+      getContainer: () => ({
+        inspect: async () => ({ Id: 'x', Name: '/ns-anna', State: { Running: true }, Config: { Labels: { saas: 'true' } } }),
+        rename: async () => { throw Object.assign(new Error(`(HTTP code 403) unexpected - ${message}`), { statusCode: 403, json: { message } }); },
+      }),
+    }) as unknown as ConstructorParameters<typeof DockerContainerRuntime>[3]; // atrapa: tylko inspect i rename, których używa rename()
+    await expect(new DockerContainerRuntime('http://x:2375', 1000, 'http', refusing('docker-guard: POST /containers/ns-anna/rename is not allowed')).rename('ns-anna', 'ns-anna.old'))
+      .rejects.toBeInstanceOf(ContainerRenameRefused);
+    await expect(new DockerContainerRuntime('http://x:2375', 1000, 'http', refusing('docker-guard: container is not managed (label saas=true missing)')).rename('ns-anna', 'ns-anna.old'))
+      .rejects.toThrow(/403/);
+  });
+  it('checkCreatable (próbne create pod zajętą nazwą): 409 = obraz jest i guard przepuszcza ciało; brak obrazu i odmowa guarda = błąd', async () => {
+    const answering = (statusCode: number, message: string) => ({
+      createContainer: async () => { throw Object.assign(new Error(`(HTTP code ${statusCode}) unexpected - ${message}`), { statusCode, json: { message } }); },
+    }) as unknown as ConstructorParameters<typeof DockerContainerRuntime>[3]; // atrapa: tylko createContainer, którego używa checkCreatable()
+    const rt = (statusCode: number, message: string) => new DockerContainerRuntime('http://x:2375', 1000, 'http', answering(statusCode, message));
+    await expect(rt(409, 'Conflict. The container name "/ns-anna" is already in use').checkCreatable(spec('ns-anna'))).resolves.toBeUndefined();
+    await expect(rt(404, 'No such image: nightscout/cgm-remote-monitor:latest').checkCreatable(spec('ns-anna'))).rejects.toThrow(/No such image/);
+    await expect(rt(403, 'docker-guard: image not allowed').checkCreatable(spec('ns-anna'))).rejects.toThrow(/403/);
   });
   it('nowy kontener jest tworzony tylko gdy nazwa wolna', async () => {
     const { docker, calls } = stubDocker({});

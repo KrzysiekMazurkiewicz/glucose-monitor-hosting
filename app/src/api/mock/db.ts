@@ -185,6 +185,8 @@ export interface Db {
   share?: MockShareLink[];
   /** codes paid with, per account (once per account) */
   promoUsed?: string[];
+  /** the account has had a free trial (backend: the internal free activation payment): another trial order is 409 trial_already_used (AUD-058) */
+  trialUsed?: boolean;
   prefs?: Record<string, { journalToNs: boolean; nsValues: boolean; nsValuesConfirmedAt: string | null; readTherapy: boolean }>;
   backups: BackupsDto['items'];
   exports: Record<string, ExportDto & { readyAt: number }>;

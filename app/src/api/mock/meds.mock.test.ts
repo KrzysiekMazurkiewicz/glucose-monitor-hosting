@@ -212,11 +212,13 @@ describe('mock API: the screen entitlement and the export', () => {
     // take the screen away from this person (what a plan edit with "end of the period" does after the period)
     (api as unknown as { db: Db }).db.subscription!.entitlements = (sub.entitlements ?? []).filter((e) => e.key !== 'screen_meds');
     const denied = [
-      api.getMeds({}), api.exportMedsCsv({ days: 30 }), api.createMedication({ name: 'x', kind: 'oral', unit: 'mg' }), api.updateMedication(m.id, { name: 'y' }), api.deleteMedication(m.id),
+      api.getMeds({}), api.createMedication({ name: 'x', kind: 'oral', unit: 'mg' }), api.updateMedication(m.id, { name: 'y' }), api.deleteMedication(m.id),
       api.createIntake({ medicationId: m.id }), api.updateIntake(intake.id, { dose: 5 }), api.deleteIntake(intake.id),
       api.createReading({ type: 'weight', value: 71 }), api.updateReading(reading.id, { value: 72 }), api.deleteReading(reading.id),
     ];
     for (const p of denied) expect(await caught(p)).toMatchObject(code('screen_not_entitled', 403));
+    // the CSV of one's own data works without the screen, like the backend (AUD-027)
+    await expect(api.exportMedsCsv({ days: 30 })).resolves.toContain('time_utc');
   });
 
   it('the CSV has a BOM, the header, the rows of intakes, readings and HbA1c, and blocks spreadsheet formulas', async () => {

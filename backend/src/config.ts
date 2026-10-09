@@ -148,6 +148,19 @@ function optionalAlertEmail(name: string) {
   });
 }
 
+/**
+ * Limit czasu w ms z env (AUD-112). Brak = wartość domyślna. Wartość niecałkowita albo spoza zakresu = domyślna i ostrzeżenie z nazwą
+ * zmiennej, bez odmowy startu: zły limit czasu nie może zatrzymać orchestratora (lekcja z 8.10.2026).
+ */
+function readTimeoutMs(raw: string | undefined, name: string, def: number, range: [number, number], warn: (obj: unknown, msg?: string) => void): number {
+  const s = raw?.trim();
+  if (!s) return def;
+  const n = Number(s);
+  if (Number.isSafeInteger(n) && n >= range[0] && n <= range[1]) return n;
+  warn({ field: name, rejected: s.slice(0, 32), fallback: def, min: range[0], max: range[1] }, `${name} ignored: expected whole milliseconds in range; using default ${def}`);
+  return def;
+}
+
 /** Puste / białe znaki = brak (panel backupów hosta wyłączony). NUL i bardzo długie ścieżki odrzucamy przy starcie. */
 function optionalPath(name: string) {
   return z.string().optional().transform((v, ctx) => {
@@ -379,6 +392,8 @@ const schema = z.object({
   ALLOW_UNPINNED_NS_IMAGE: bool.default(false),
   DOCKER_NETWORK: z.string().default('ns-saas'),
   DOCKER_HOST_URL: z.string().default('http://docker-socket-proxy:2375'),
+  // Limity czasu (AUD-112) DOCKER_TIMEOUT_MS, DOCKER_STOP_TIMEOUT_MS, MONGO_ADMIN_SOCKET_TIMEOUT_MS i S3_SOCKET_TIMEOUT_MS czyta readTimeoutMs w loadConfig:
+  // zła wartość = domyślna i ostrzeżenie, nigdy błąd startu.
   MONGO_ADMIN_URI: z.string().default('mongodb://mongo-saas:27017'),
   MONGO_INTERNAL_HOST: z.string().default('mongo-saas:27017'),
   // Skąd orchestrator wie o nowych odczytach: poll (domyślnie) = odpytywanie Nightscoutów przez HTTP w pętli care; changestream = change streams Mongo
@@ -421,7 +436,8 @@ const schema = z.object({
   BACKUP_ALERT_EMAIL: optionalAlertEmail('BACKUP_ALERT_EMAIL'),
   // Alarm operatora o masowej awarii pobierania z Nightscoutów (AUD-030): jeden adres; puste = BACKUP_ALERT_EMAIL, oba puste = bez maila
   // (log error i zadanie z błędem w heartbeat zostają). Awaria = w jednym ticku co najmniej GLUCOSE_OUTAGE_MIN_FAILED instancji z błędem
-  // pobrania i co najmniej połowa odpytanych (jedna zepsuta instancja jej nie wyzwala).
+  // pobrania i co najmniej połowa odpytanych (jedna zepsuta instancja jej nie wyzwala). Ten sam adres dostaje dzienny mail o sprawach płatniczych
+  // czekających na człowieka (PR-19: manual_review, nieudane webhooki, tworzenie usługi i zlecenia do dostawcy), z samymi liczbami.
   OPS_ALERT_EMAIL: optionalAlertEmail('OPS_ALERT_EMAIL'),
   GLUCOSE_OUTAGE_MIN_FAILED: z.coerce.number().int().min(2).max(1000).default(3),
   // Retencja danych technicznych w dniach (scheduler `retention`, services/retention.ts); 0 = nie kasuj.
@@ -619,6 +635,11 @@ export type AppConfig = {
   dockerHostUrl: string;
   mongoAdminUri: string;
   mongoInternalHost: string;
+  /**
+   * Limity czasu wywołań orchestratora (ms, AUD-112): Docker przez docker-guard (ogólny; stop, restart i remove czekają na zatrzymanie procesu),
+   * bezczynność gniazda administracji Mongo i połączenia z S3 (nocny backup idzie strumieniem, więc limit dotyczy ciszy, nie całej wysyłki).
+   */
+  ioTimeouts: { dockerMs: number; dockerStopMs: number; mongoAdminSocketMs: number; s3SocketMs: number };
   /** GLUCOSE_SOURCE po walidacji (błędna wartość = poll) */
   glucoseSource: GlucoseSource;
   traefikCertResolver: string;
@@ -629,6 +650,8 @@ export type AppConfig = {
   hostBackup: { manifestPath: string | null; requestsDir: string | null; alertEmail: string | null };
   /** Masowa awaria pobierania z Nightscoutów (AUD-030): adres operatora (OPS_ALERT_EMAIL, inaczej BACKUP_ALERT_EMAIL; null = bez maila) i próg instancji z błędem. */
   glucoseOutage: { alertEmail: string | null; minFailed: number };
+  /** Adres operatora (OPS_ALERT_EMAIL, inaczej BACKUP_ALERT_EMAIL; null = bez maila): dzienny mail o sprawach płatniczych czekających na człowieka (PR-19). To ten sam adres co `glucoseOutage.alertEmail`. */
+  opsAlertEmail: string | null;
   /** retencja w dniach (0 = bez kasowania): outbox sent/failed, przetworzone webhooki, historia alarmów, audyt */
   retention: { outboxDays: number; webhookEventsDays: number; alertLogDays: number; auditLogDays: number; unverifiedAccountDays: number };
   schoolLinkTtlDays: number;
@@ -801,6 +824,8 @@ export function loadConfig(
     (error ?? createConsoleLogger().error)({ variables: ['PUBLIC_API_URL'], problem: 'invalid', fallback: 'APP_URL' }, 'PUBLIC_API_URL ignored: it must start with http:// or https:// (APP_URL is used)');
   }
   const contacts = contactAddresses(e.CONTACT_EMAIL_DOMAIN);
+  const timeout = (name: string, def: number, range: [number, number]) => readTimeoutMs(env[name], name, def, range, (o, m) => (warn ?? createConsoleLogger().warn)(o, m));
+  const dockerMs = timeout('DOCKER_TIMEOUT_MS', 30_000, [1000, 600_000]);
   const maxInstancesPerAccount = e.MAX_INSTANCES_PER_ACCOUNT ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : 5);
   const maxInstances = e.MAX_INSTANCES ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : undefined);
   return {
@@ -889,6 +914,12 @@ export function loadConfig(
     dockerHostUrl: e.DOCKER_HOST_URL,
     mongoAdminUri: e.MONGO_ADMIN_URI,
     mongoInternalHost: e.MONGO_INTERNAL_HOST,
+    ioTimeouts: {
+      dockerMs,
+      dockerStopMs: Math.max(dockerMs, timeout('DOCKER_STOP_TIMEOUT_MS', 90_000, [1000, 900_000])),
+      mongoAdminSocketMs: timeout('MONGO_ADMIN_SOCKET_TIMEOUT_MS', 60_000, [1000, 600_000]),
+      s3SocketMs: timeout('S3_SOCKET_TIMEOUT_MS', 60_000, [1000, 600_000]),
+    },
     glucoseSource: glucoseSource.source,
     traefikCertResolver: e.TRAEFIK_CERT_RESOLVER,
     s3: {
@@ -906,6 +937,7 @@ export function loadConfig(
       alertEmail: e.BACKUP_ALERT_EMAIL ?? null,
     },
     glucoseOutage: { alertEmail: e.OPS_ALERT_EMAIL ?? e.BACKUP_ALERT_EMAIL ?? null, minFailed: e.GLUCOSE_OUTAGE_MIN_FAILED },
+    opsAlertEmail: e.OPS_ALERT_EMAIL ?? e.BACKUP_ALERT_EMAIL ?? null,
     retention: {
       outboxDays: e.OUTBOX_RETENTION_DAYS, webhookEventsDays: e.WEBHOOK_EVENTS_RETENTION_DAYS,
       alertLogDays: e.ALERT_LOG_RETENTION_DAYS, auditLogDays: e.AUDIT_LOG_RETENTION_DAYS, unverifiedAccountDays: e.UNVERIFIED_ACCOUNT_TTL_DAYS,

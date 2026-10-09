@@ -76,8 +76,8 @@ await page.waitForURL(/\/admin$/,{timeout:10000}).then(()=>ok('admin login email
 await page.waitForTimeout(1500);
 const tk=await page.evaluate(()=>{const all={...localStorage,...sessionStorage};return Object.values(all).map(String).find(v=>v.startsWith('eyJ'))||Object.values(all).map(String).map(v=>(v.match(/eyJ[\w.-]+/)||[])[0]).find(Boolean)});
 ok('admin token captured', !!tk);
-const call=async(m,p)=>(await fetch(API+p,{method:m,headers:{authorization:'Bearer '+tk,'content-type':'application/json'},body:m==='POST'?'{}':undefined})).json();
-console.log('suspend',JSON.stringify(await call('POST',`/admin/subscriptions/${subId}/suspend`)));
+const call=async(m,p,b)=>(await fetch(API+p,{method:m,headers:{authorization:'Bearer '+tk,'content-type':'application/json'},body:m==='POST'?JSON.stringify(b??{}):undefined})).json();
+console.log('suspend',JSON.stringify(await call('POST',`/admin/subscriptions/${subId}/suspend`,{reason:'smoke: test zwrotu'})));
 console.log('pay suspended',await pay(subId)); await page.waitForTimeout(3000);
 await page.goto(F+'/admin?lang=pl'); await page.waitForTimeout(1500);
 await page.getByTestId('refunds').waitFor({timeout:8000}).then(()=>ok('admin panel shows refunds section',true),()=>ok('refunds section',false));

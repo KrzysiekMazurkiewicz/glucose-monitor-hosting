@@ -14,6 +14,7 @@ import { Input, Select } from '@/components/ui/input';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
+import { useScreenPeople } from '@/features/entitlements/screenPeople';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { useAccountMe } from './hooks';
@@ -23,8 +24,9 @@ import { Qr } from './SourcesPage';
 import { fill } from './text';
 
 /*
- * Opieka › Udostępnianie – GET/POST /v1/me/share, DELETE /v1/me/share/:id. Read-only links for one person (current
- * glucose or the 14-day report for the doctor), with an expiry and an optional PIN (shown once). Below: who else sees
+ * Opieka › Udostępnianie – GET/POST /v1/me/share, DELETE /v1/me/share/:id, POST /v1/me/share/:id/unlock. Read-only links for one person (current
+ * glucose or the 14-day report for the doctor), with an expiry and an optional PIN (6 digits, shown once). A link whose PIN was guessed wrong too often
+ * (the third lock) is off until the owner unlocks it here; a link with an old 4-digit PIN gets a hint to make a new one (AUD-078). Below: who else sees
  * the data (Telegram recipients, the school link) with links to where it is managed.
  */
 
@@ -74,7 +76,10 @@ function NewLink({ d, S, onCreated }: { d: ShareListDto; S: ShareText; onCreated
   const api = useApi();
   const { toast } = useLive();
   const [forWhom, setForWhom] = useState('');
-  const [sub, setSub] = useState(d.people[0]!.subscriptionId);
+  // a new link only for the people whose plan has Sharing (AUD-025); the links of every person stay listed below, to revoke
+  const screenPeople = useScreenPeople();
+  const people = d.people.filter((p) => !screenPeople || screenPeople(p.subscriptionId));
+  const [sub, setSub] = useState((people[0] ?? d.people[0])!.subscriptionId);
   const [scope, setScope] = useState<ShareScope>('now');
   const [days, setDays] = useState<ShareDays>(30);
   const [pin, setPin] = useState(false);
@@ -100,7 +105,7 @@ function NewLink({ d, S, onCreated }: { d: ShareListDto; S: ShareText; onCreated
           <label className={label}>{S.forWhom}<Input value={forWhom} maxLength={40} placeholder={S.forWhomPh} onChange={(e) => setForWhom(e.target.value)} data-testid="share-label" required /></label>
           <label className={label}>{S.person}
             <Select value={sub} onChange={(e) => setSub(e.target.value)} data-testid="share-person">
-              {d.people.map((p) => <option key={p.subscriptionId} value={p.subscriptionId}>{personName(p.subdomain)}</option>)}
+              {people.map((p) => <option key={p.subscriptionId} value={p.subscriptionId}>{personName(p.subdomain)}</option>)}
             </Select>
           </label>
           <label className={label}>{S.valid}
@@ -202,6 +207,19 @@ function LinkRow({ l, S, lang, onChanged }: { l: ShareLinkDto; S: ShareText; lan
       setBusy(false);
     }
   }
+  async function unlock() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await api.unlockShare(l.id);
+      toast(S.unlocked);
+      onChanged();
+    } catch (e) {
+      setProblem(toProblem(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <li className="flex flex-col gap-2 border-b border-border py-3 last:border-0" data-testid="share-link" data-expired={l.expired || undefined}>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -211,6 +229,11 @@ function LinkRow({ l, S, lang, onChanged }: { l: ShareLinkDto; S: ShareText; lan
           {l.expired ? <span className="ml-1 rounded-full bg-[#FBEFD9] px-2 py-0.5 text-[0.7rem] font-bold uppercase text-[#7A4508] dark:bg-[#3A2E14] dark:text-[#F7CB84]" data-testid="share-expired">{S.expired}</span> : null}
           <span className="block text-[0.85rem] text-muted">{fill(S.meta, { person: personName(l.subdomain), scope: l.scope === 'now' ? S.scopeNow : S.scopeReport, valid })}</span>
           <span className="block text-[0.8rem] text-muted">{l.viewedAt ? fill(S.views, { n: l.views, when: when.format(Date.parse(l.viewedAt)) }) : S.notViewed}</span>
+          {l.hasPin && (l.pinFailed > 0 || l.pinLocks > 0) ? (
+            <span className="block text-[0.8rem] text-muted" data-testid="share-pin-failed">
+              {[l.pinFailed > 0 ? fill(S.pinFailed, { n: l.pinFailed }) : '', l.pinLocks > 0 ? fill(S.pinLocks, { n: l.pinLocks }) : ''].filter(Boolean).join(' · ')}
+            </span>
+          ) : null}
           {!l.expired ? <code className="mt-1 block truncate font-mono text-[0.75rem]">{l.url}</code> : null}
         </div>
         <div className="flex flex-wrap gap-2">
@@ -225,6 +248,14 @@ function LinkRow({ l, S, lang, onChanged }: { l: ShareLinkDto; S: ShareText; lan
         </div>
       </div>
       {qr ? <div className="h-36 w-36 overflow-hidden rounded-lg"><Qr text={l.url} label={l.label} testId="share-qr" /></div> : null}
+      {l.pinBlocked && !l.expired ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-[10px] bg-[#FBEFD9] px-3 py-2 text-[0.85rem] text-[#7A4508] dark:bg-[#3A2E14] dark:text-[#F7CB84]" role="alert" data-testid="share-blocked">
+          <span className="min-w-0 flex-1"><b>{S.blockedBadge}.</b> {S.blockedP}</span>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void unlock()} data-testid="share-unlock">{S.unlock}</Button>
+        </div>
+      ) : l.hasPin && l.pinLength === 4 && !l.expired ? (
+        <p className="m-0 text-[0.8rem] text-muted" data-testid="share-pin-short">{S.pinShortP}</p>
+      ) : null}
       {confirm ? (
         <div className="flex flex-wrap items-center gap-2 rounded-[10px] bg-surface2 px-3 py-2 text-[0.85rem]" role="alert">
           <span className="flex-1">{S.revokeConfirm}</span>

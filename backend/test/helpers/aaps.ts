@@ -1,4 +1,4 @@
-import { createHarness, type Harness } from './harness.js';
+import { checkoutPerson, createHarness, type Harness } from './harness.js';
 import { aapsDispatcherTick } from '../../src/services/aaps/dispatcher.js';
 
 export const PW = 'korzystne-haslo-123';
@@ -12,8 +12,9 @@ export interface AapsFixture { h: Harness; token: string; accountId: string; sub
 let seq = 0;
 export async function freeOrder(h: Harness, token: string, sub?: string) {
   const subdomain = sub ?? `aaps${++seq}x${Math.random().toString(36).slice(2, 6)}`;
-  const r = await h.api('POST', '/v1/checkout', { token, headers: { 'idempotency-key': `aaps-order-${subdomain}-0001` }, body: { planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card' } });
-  if (r.status !== 202) throw new Error(`order failed ${r.status} ${JSON.stringify(r.json)}`);
+  // kolejna osoba tego samego konta: okres próbny jest jeden na konto (AUD-058), więc płatny Standard opłacony od razu (checkoutPerson, 201)
+  const r = await checkoutPerson(h, token, { planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card' }, `aaps-order-${subdomain}-0001`);
+  if (r.status !== 202 && r.status !== 201) throw new Error(`order failed ${r.status} ${JSON.stringify(r.json)}`);
   await h.queue.drain();
   const subscriptionId = r.json.subscriptionId as string;
   // Istniejące testy AAPS zamawiają trial. Uprawnienie dokładane w helperze, nie w produkcyjnym trialu.

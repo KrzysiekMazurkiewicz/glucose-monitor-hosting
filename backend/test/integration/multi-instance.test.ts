@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { purgeSubscription } from '../../src/orchestrator/purge.js';
-import { createHarness, type Harness } from '../helpers/harness.js';
+import { StripeFixtures, createHarness, stripeEvent, type Harness } from '../helpers/harness.js';
 
 let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
@@ -13,15 +13,28 @@ async function order(hh: Harness, token: string, subdomain: string) {
   return r;
 }
 
+/** kolejna osoba tego samego konta: okres próbny jest jeden na konto (AUD-058), więc płatny Standard opłacony od razu (invoice.paid) */
+async function orderPaid(hh: Harness, token: string, subdomain: string) {
+  const r = await hh.api('POST', '/v1/checkout', { token, headers: { 'idempotency-key': `multi-${subdomain}-0001` }, body: { ...free(subdomain), planId: 'standard-month-eur' } });
+  if (r.status === 201) {
+    const at = hh.clock.now();
+    await hh.postWebhook(stripeEvent('invoice.paid', StripeFixtures.invoicePaid({
+      invoiceId: `in_${subdomain}`, subscriptionId: r.json.subscriptionId, providerSubId: `sub_${subdomain}`, amount: 349, currency: 'eur', periodStart: at, periodEnd: new Date(at.getTime() + 31 * 86_400_000),
+    }), { created: at }));
+  }
+  await hh.queue.drain();
+  return r;
+}
+
 describe('wiele instancji Nightscout na jednym koncie (każda = osobna subskrypcja)', () => {
   it('kolejny checkout zakłada drugą instancję; /v1/me/instances i /v1/me.instances pokazują obie; subscriptionId wybiera instancję', async () => {
     h = await createHarness();
     const u = await h.signup();
     const a = await order(h, u.token, 'multi-one');
     h.clock.advance(1000); // stały zegar testowy = ten sam created_at; kolejność „od najstarszej” rozstrzygałby losowy UUID
-    const b = await order(h, u.token, 'multi-two');
+    const b = await orderPaid(h, u.token, 'multi-two');
     expect(a.status).toBe(202);
-    expect(b.status).toBe(202);
+    expect(b.status).toBe(201);
     expect(b.json.subscriptionId).not.toBe(a.json.subscriptionId);
     expect(h.runtime.containers.has('ns-multi-one')).toBe(true);
     expect(h.runtime.containers.has('ns-multi-two')).toBe(true);
@@ -48,7 +61,7 @@ describe('wiele instancji Nightscout na jednym koncie (każda = osobna subskrypc
     h = await createHarness({ env: { MAX_INSTANCES_PER_ACCOUNT: '2' } });
     const u = await h.signup();
     await order(h, u.token, 'limit-a1');
-    await order(h, u.token, 'limit-a2');
+    await orderPaid(h, u.token, 'limit-a2');
     const r = await order(h, u.token, 'limit-a3');
     expect(r.status).toBe(409);
     expect(r.json).toMatchObject({ code: 'instance_limit_reached', limit: 2, current: 2 });
@@ -65,8 +78,8 @@ describe('wiele instancji Nightscout na jednym koncie (każda = osobna subskrypc
     expect((await h.api('GET', '/v1/me', { token: a.token })).json).toMatchObject({ instancesUsed: 0, instancesLimit: 5 });
     await order(h, a.token, 'cnt-a1');
     await order(h, b.token, 'cnt-b1');
-    await order(h, b.token, 'cnt-b2');
-    await order(h, b.token, 'cnt-b3');
+    await orderPaid(h, b.token, 'cnt-b2');
+    await orderPaid(h, b.token, 'cnt-b3');
     // węzeł ma 5 slotów, 4 zajęte => konto A może mieć 1 + 1 = 2, konto B 3 + 1 = 4
     expect((await h.api('GET', '/v1/me', { token: a.token })).json).toMatchObject({ instancesUsed: 1, instancesLimit: 2 });
     expect((await h.api('GET', '/v1/me', { token: b.token })).json).toMatchObject({ instancesUsed: 3, instancesLimit: 4 });
@@ -98,7 +111,7 @@ describe('wiele instancji Nightscout na jednym koncie (każda = osobna subskrypc
     h = await createHarness();
     const u = await h.signup();
     const a = await order(h, u.token, 'gdpr-one');
-    const b = await order(h, u.token, 'gdpr-two');
+    const b = await orderPaid(h, u.token, 'gdpr-two');
     const del = await h.api('DELETE', '/v1/me', { token: u.token, body: { confirm: 'DELETE' } });
     expect(del.status).toBe(202);
     const states = (await h.ctx.db.query('SELECT status FROM subscriptions WHERE account_id=$1 ORDER BY created_at', [u.accountId])).rows.map((x) => x.status);

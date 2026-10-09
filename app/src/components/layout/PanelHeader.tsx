@@ -35,6 +35,7 @@ export function PanelHeader() {
   // POST /auth/logout revokes the tokens of the account on ALL devices (token_version) – the toast says so honestly
   async function doSignOut() {
     const revoked = await signOut();
+    if (revoked === null) return; // the push question was closed: still signed in (AUD-026)
     toast(revoked ? t('signout_done') : t('signout_failed'));
     nav('/login', { replace: true });
   }

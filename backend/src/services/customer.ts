@@ -17,7 +17,7 @@ import { capacitySnapshot } from '../orchestrator/capacity.js';
 import { countryForCheckout, regionForNewPerson, regionNotOpen } from './account-country.js';
 import { audit } from './audit.js';
 import { ProblemError, problemType } from './errors.js';
-import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
+import { applyEvent, lockSub, providerSubEnded, type SubRow } from './subscriptions.js';
 import { legacyView, publicInstanceUrl } from './instance-address.js';
 import { instanceHost, instanceUrl } from './instance-spec.js';
 import { checkoutReturnUrl } from './urls.js';
@@ -198,7 +198,7 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
 
   // 1) wiersze pending (subskrypcja + instancja) – pod FOR UPDATE na koncie (serializacja równoległych checkoutów tego samego konta);
   //    w tej samej transakcji rezerwacja kodu promocyjnego (limit użyć pod blokadą kodu, przed sesją u dostawcy)
-  const { sub, instanceId, freshPromo } = await withTx(ctx.db, async (tx) => {
+  const { sub, instanceId, freshPromo } = await withTx(ctx.db, async (tx, after) => {
     await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
     const all = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at FOR UPDATE`, [accountId])).rows as SubRow[];
     if (all.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem(ctx.config.errorTypeBaseUrl);
@@ -213,18 +213,25 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
     if (!live && held >= ctx.config.maxInstancesPerAccount)
       throw new ProblemError(409, 'instance_limit_reached', `This account already has ${held} Nightscout instance(s) – the limit is ${ctx.config.maxInstancesPerAccount}`, { limit: ctx.config.maxInstancesPerAccount, current: held });
     if (!live && cap.free <= 0) throw new ProblemError(409, 'capacity_full', 'No free slots – join the waitlist', { waitlist: '/v1/waitlist' });
+    // jeden okres próbny na konto (AUD-058); tryb testowy bez planów płatnych ma tylko plan darmowy, więc tam bez limitu (zostaje MAX_INSTANCES_PER_ACCOUNT)
+    if (plan.tier === 'trial' && !ctx.config.freePlanOnlyTestMode && await trialUsed(tx, accountId))
+      throw new ProblemError(409, 'trial_already_used', 'This account has already used its free trial – choose a paid plan');
     // region danych nowej osoby: region kraju zamówienia, zapisany jawnie (nie DEFAULT kolumny); host tego procesu musi być serwerem tego regionu,
     // inaczej 409 `region_not_open` przed zapisem. Porzucony checkout (live) ma już swoją instancję i swój region.
     const region = live ? null : await regionForNewPerson(ctx, tx, country);
     try {
       if (live) {
         const inst = (await tx.query('SELECT id FROM instances WHERE subscription_id=$1', [live.id])).rows[0];
+        // kwota, oferta i sesja poprzedniej próby nie przechodzą na nową (AUD-057): plan za 0 kończy się przed zapisem sesji niżej
         await tx.query(
           `UPDATE subscriptions SET plan_id=$2, legacy_plan_id=$3, billing_interval=$4, price_currency=$5, plan_version=$6,
-             locked_price_minor=$7, locked_interval_count=$8, locked_feature_keys=$9, billing_mode=$10, payment_method=$11, updated_at=$12
+             locked_price_minor=$7, locked_interval_count=$8, locked_feature_keys=$9, billing_mode=$10, payment_method=$11, updated_at=$12,
+             expected_amount_minor=NULL, pending_offer=NULL, checkout_session_id=NULL
            WHERE id=$1`,
           [live.id, snap.planId, snap.legacyPlanId, snap.billingInterval, snap.priceCurrency, snap.planVersion, snap.lockedPriceMinor, snap.lockedIntervalCount, snap.lockedFeatureKeys, mode, plan.priceMinor === 0 ? 'none' : input.method, now],
         );
+        const previous = live.checkout_session_id;
+        if (previous) after(() => expireSupersededCheckout(ctx, live.id, previous));
         await replacePlanFeatures(tx, live.id, plan.featureKeys, now);
         await tx.query(`UPDATE instances SET subdomain=$2, canonical_host=$6, api_secret_enc=$3, settings=$4, updated_at=$5 WHERE id=$1`, [
           inst.id, sd.name, ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${inst.id}`), JSON.stringify(settings), now, instanceHost(ctx.config, sd.name),
@@ -308,7 +315,38 @@ function checkoutSessionExpiry(ctx: Ctx, now: Date): Date {
   return new Date(now.getTime() + ms);
 }
 
-/** Ręczne odnowienie (manual_renewal, np. BLIK) – tworzy jednorazową płatność; okres przedłuży webhook payment_intent.succeeded. */
+/**
+ * Czy konto miało już okres próbny (AUD-058): aktywacja planu za 0 zostawia wpłatę wewnętrzną `free:<subskrypcja>`, a dane księgowe zostają po usunięciu
+ * osoby, po purge i po przejściu okresu próbnego w płatny plan. Wiersz okresu próbnego z ustawionym okresem obejmuje dane bez takiej wpłaty.
+ */
+async function trialUsed(db: Pick<Ctx['db'], 'query'>, accountId: string): Promise<boolean> {
+  const r = await db.query(
+    `SELECT EXISTS (SELECT 1 FROM payments WHERE account_id=$1 AND provider='internal' AND provider_payment_id LIKE 'free:%')
+         OR EXISTS (SELECT 1 FROM subscriptions WHERE account_id=$1 AND plan_id='trial' AND current_period_end IS NOT NULL) AS used`,
+    [accountId],
+  );
+  return r.rows[0].used === true;
+}
+
+/**
+ * Nowa sesja Checkout zastępuje poprzednią tej subskrypcji (ponowione zamówienie, kolejne „Zapłać i wznów”): poprzednia przestaje przyjmować płatność
+ * (AUD-057, AUD-013). Jak przy wygaśnięciu zamówienia: jedna próba po commicie, błąd = log i audyt `checkout.expire_failed`, bez wyjątku. Wpłatę z sesji,
+ * której nie udało się zamknąć, zatrzymują webhooki (inny tryb rozliczeń albo druga subskrypcja u dostawcy → manual_review).
+ */
+async function expireSupersededCheckout(ctx: Ctx, subscriptionId: string, sessionId: string): Promise<void> {
+  try {
+    await ctx.payments.expireCheckout({ sessionId });
+  } catch (e) {
+    ctx.log.error({ err: (e as Error).message, subscriptionId }, 'superseded checkout session expire failed');
+    await audit(ctx.db, ctx.clock.now(), { actorType: 'system', action: 'checkout.expire_failed', entityType: 'subscription', entityId: subscriptionId, meta: { sessionId, superseded: true } }).catch(() => {});
+  }
+}
+
+/**
+ * Ręczne odnowienie (manual_renewal, np. BLIK) – tworzy jednorazową płatność; okres przedłuży webhook payment_intent.succeeded.
+ * Subskrypcja cykliczna zakończona u dostawcy (AUD-013, `providerSubEnded`): nowa sesja Checkout TEJ SAMEJ subskrypcji w trybie subskrypcji
+ * (`kind=renewal`, ta sama zablokowana cena), metoda musi odnawiać automatycznie; wpłata przepina `provider_sub_id` (webhooks: `renewal_after_end`).
+ */
 export async function renew(ctx: Ctx, accountId: string, method: PaymentMethod, idemKey?: string, subscriptionId?: string, promoCode?: string) {
   assertMethodAvailable(ctx, method);
   const sub = await findLiveSub(ctx.db, accountId, subscriptionId);
@@ -318,11 +356,16 @@ export async function renew(ctx: Ctx, accountId: string, method: PaymentMethod, 
   if (!plan) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   // Plus miesięczny: 422 zanim 409 za tryb rozliczeń — dotyczy zamówienia, zmiany planu i odnowienia.
   if (plan.plusMonthly) throw new ProblemError(422, 'plus_yearly_only', 'Plus is available only as a yearly plan', { interval: 'month' });
-  if (sub.billing_mode !== 'manual_renewal') throw new ProblemError(409, 'not_manual_renewal', 'This subscription renews automatically');
+  const restart = await providerSubEnded(ctx.db, sub);
+  if (sub.billing_mode !== 'manual_renewal' && !restart) throw new ProblemError(409, 'not_manual_renewal', 'This subscription renews automatically');
   if (!['active', 'past_due', 'suspended'].includes(sub.status) && !(sub.status === 'scheduled_deletion' && sub.deletion_reason === 'retention'))
     throw new ProblemError(409, 'renewal_not_allowed', 'Renewal is not possible in the current state');
   if (plan.priceMinor === 0) throw new ProblemError(409, 'free_plan', 'Free plan cannot be renewed with a payment – choose a paid plan');
   assertCurrencySupported(method, plan.currency);
+  // wznowienie subskrypcji cyklicznej zostaje cykliczne: metoda płatna jednorazowo (BLIK bez odnawiania, P24) zmieniłaby tryb rozliczeń
+  if (restart && methodMode(ctx, method, plan.currency) !== 'recurring')
+    throw new ProblemError(422, 'method_not_available', `Payment method ${method} does not renew automatically – choose one that does`, { method });
+  const mode: BillingMode = restart ? 'recurring' : 'manual_renewal';
   const now = ctx.clock.now();
   const quote = promoCode ? await quotePromo(ctx.db, now, accountId, promoCode, promoPlan(plan), promoHoldMs(ctx)) : null;
   const acc = (await ctx.db.query('SELECT email, provider_customer_id FROM accounts WHERE id=$1', [accountId])).rows[0];
@@ -331,16 +374,28 @@ export async function renew(ctx: Ctx, accountId: string, method: PaymentMethod, 
     const { customerId } = await ctx.payments.ensureCustomer({ accountId, email: acc.email, existingCustomerId: acc.provider_customer_id });
     return ctx.payments.createCheckout({
       ...(quote ? { discount: { code: quote.code, amountOffMinor: quote.discountMinor } } : {}),
-      subscriptionId: sub.id, accountId, customerId, billingMode: 'manual_renewal', method, kind: 'renewal',
-      plan: { id: plan.publicId, priceMinor: plan.priceMinor, currency: plan.currency, interval: plan.interval, intervalCount: plan.intervalCount, providerPriceId: null },
+      subscriptionId: sub.id, accountId, customerId, billingMode: mode, method, kind: 'renewal',
+      plan: { id: plan.publicId, priceMinor: plan.priceMinor, currency: plan.currency, interval: plan.interval, intervalCount: plan.intervalCount, providerPriceId: restart ? plan.stripePriceId : null },
       successUrl: checkoutReturnUrl(ctx.config.checkoutSuccessUrlTemplate, 'renewal'), cancelUrl: checkoutReturnUrl(ctx.config.checkoutCancelUrlTemplate, 'renewal'),
       idempotencyKey: `renew:${sub.id}:${idemKey ?? randomUUID()}`,
     });
   });
   const charged = quote ? quote.amountMinor : plan.priceMinor;
-  await ctx.db.query('UPDATE subscriptions SET expected_amount_minor=$2 WHERE id=$1', [sub.id, charged]);
+  if (restart) {
+    // Opłacić da się tylko ostatnią sesję wznowienia (drugie kliknięcie, druga karta przeglądarki): poprzednią z tego zawieszenia (otwartą po
+    // suspended_at) wygaszamy po commicie. Ten sam klucz idempotencji to ta sama sesja u dostawcy, a sesja zamówienia sprzed zawieszenia jest zamknięta.
+    await withTx(ctx.db, async (tx, after) => {
+      const cur = (await lockSub(tx, sub.id))!;
+      const previous = cur.checkout_session_id && cur.checkout_session_id !== session.sessionId && cur.checkout_session_at && cur.suspended_at
+        && cur.checkout_session_at.getTime() >= cur.suspended_at.getTime() ? cur.checkout_session_id : null;
+      await tx.query('UPDATE subscriptions SET expected_amount_minor=$2, checkout_session_id=$3, checkout_session_at=$4 WHERE id=$1', [sub.id, charged, session.sessionId, now]);
+      if (previous) after(() => expireSupersededCheckout(ctx, sub.id, previous));
+    });
+  } else {
+    await ctx.db.query('UPDATE subscriptions SET expected_amount_minor=$2 WHERE id=$1', [sub.id, charged]);
+  }
   const payment: PaymentInfo = {
-    method, provider: ctx.payments.name, billingMode: 'manual_renewal', blikMode: method === 'blik' ? 'manual_renewal' : null,
+    method, provider: ctx.payments.name, billingMode: mode, blikMode: method === 'blik' ? mode : null,
     amountMinor: charged, currency: plan.currency, checkoutUrl: session.url, promo: promoInfo(quote),
   };
   return { status: 201, body: { subscriptionId: sub.id, payment } };
@@ -532,6 +587,8 @@ export async function getSubscriptionView(ctx: Ctx, accountId: string, subscript
     currentPeriodEnd: s.current_period_end, nextBillingAt: s.billing_mode === 'recurring' && !s.cancel_at_period_end ? s.next_billing_at : null,
     cancelAtPeriodEnd: s.cancel_at_period_end,
     renewalRequired: s.billing_mode === 'manual_renewal' && p.priceMinor > 0 && ['active', 'past_due', 'suspended'].includes(s.status) && !s.suspended_by_admin && !grant,
+    // odnawianie automatyczne skończyło się u dostawcy (AUD-013): zapłata to POST /v1/me/renew (nowa sesja Checkout), nie portal
+    providerSubscriptionEnded: await providerSubEnded(ctx.db, s),
     graceUntil: status === 'past_due' ? s.grace_until : null,
     suspendedAt: status === 'suspended' ? s.suspended_at : null,
     suspensionReason: suspensionReasonOf(s), // 'payment' | 'admin' tylko przy status=suspended, inaczej null
@@ -615,7 +672,11 @@ export async function scheduleAccountDeletion(
  * sesja zostaje, e-mail konta zostaje (także gdy to ostatnia osoba), rodzeństwo nietknięte.
  * Okres próbny i plan za 0 nie wymagają subskrypcji u dostawcy.
  */
-export async function requestInstanceRemoval(ctx: Ctx, accountId: string, subscriptionId: string) {
+export async function requestInstanceRemoval(
+  ctx: Ctx, accountId: string, subscriptionId: string,
+  /** kto prosi o usunięcie: klient (domyślnie) albo admin panelu („Usuń tylko tę osobę”, ta sama ścieżka i ten sam skutek) */
+  actor: { type: 'customer' | 'admin'; id: string } = { type: 'customer', id: accountId },
+) {
   return withTx(ctx.db, async (tx, after) => {
     await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
     const s = (await tx.query(`SELECT * FROM subscriptions WHERE id=$1 AND account_id=$2 AND status <> 'deleted' FOR UPDATE`, [subscriptionId, accountId])).rows[0] as SubRow | undefined;
@@ -623,7 +684,7 @@ export async function requestInstanceRemoval(ctx: Ctx, accountId: string, subscr
     if (s.status === 'scheduled_deletion' && s.deletion_reason === 'gdpr') {
       return { status: 202 as const, body: { accepted: true, subscriptionId: s.id, deleteAfter: s.delete_after } };
     }
-    const r = await applyEvent(ctx, tx, after, s, 'GDPR_DELETE_REQUESTED', { actor: { type: 'customer', id: accountId }, reason: 'instance_remove' });
+    const r = await applyEvent(ctx, tx, after, s, 'GDPR_DELETE_REQUESTED', { actor, reason: 'instance_remove' });
     if (!r.applied && !r.noop) throw new Error(`invariant violated: GDPR_DELETE_REQUESTED rejected in state ${s.status}`);
     const cur = r.applied ? r.sub : s;
     return { status: 202 as const, body: { accepted: true, subscriptionId: cur.id, deleteAfter: cur.delete_after } };

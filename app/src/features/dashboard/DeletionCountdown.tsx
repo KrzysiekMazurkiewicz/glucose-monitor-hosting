@@ -2,6 +2,7 @@ import { Hourglass } from 'lucide-react';
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Iso } from '@/api/types';
+import { config } from '@/config';
 import i18n from '@/i18n';
 import { formatDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -59,14 +60,16 @@ export function DeletionCountdown({
   const overdue = days === 0;
   const urgent = scheduled || days <= 7;
   const date = formatDate(deletionAt, lang);
+  // the one address that serves "a full copy on request" (privacy mailbox); the CSV files need no request
+  const email = config.contactEmails.privacy;
   const share = elapsedShare(suspendedAt, deletionAt, now);
   const body = overdue
     ? t('del_cd_p_overdue', { d: date })
     : scheduled
-      ? t('del_cd_p_sched', { d: date })
+      ? t('del_cd_p_sched', { d: date, email })
       : byAdmin
-        ? t('del_cd_p_admin', { d: date })
-        : t('del_cd_p', { d: date });
+        ? t('del_cd_p_admin', { d: date, email })
+        : t('del_cd_p', { d: date, email });
   return (
     <section
       aria-labelledby={headingId}

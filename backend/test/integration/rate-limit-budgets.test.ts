@@ -198,3 +198,52 @@ describe('budżety limitu żądań (P4)', () => {
     h.clock.advanceDays(1);
   });
 });
+
+describe('klucz limitu tylko ze zweryfikowanej sesji (AUD-011) i IPv6 jako /64 (AUD-053)', () => {
+  // tryb produkcyjny: SESSION_BEARER_ENABLED nieustawione = tylko cookie (harness domyślnie włącza Bearer)
+  const cookieMode = (o: Record<string, string> = {}) => ({ ...env(o), SESSION_BEARER_ENABLED: undefined });
+  const CSRF = 'c'.repeat(43);
+
+  it('SESSION_BEARER_ENABLED=false: ważne cookie + CSRF i co żądanie inny Bearer – jeden budżet zapisów tej sesji, czwarty zapis = 429', async () => {
+    h = await createHarness({ env: cookieMode({ RATE_LIMIT_WRITE_MAX: '3', RATE_LIMIT_MAX: '1000' }) });
+    const u = await h.signup();
+    const cookie = `gh_session=${await h.tokenFor(u.accountId)}; gh_csrf=${CSRF}`;
+    const codes: number[] = [];
+    for (let i = 1; i <= 4; i++) {
+      codes.push((await h.api('PUT', '/v1/me/instance/preferences', { headers: { ...IP, cookie, 'x-csrf-token': CSRF, authorization: `Bearer x${i}` }, body: {} })).status);
+    }
+    expect(codes.slice(0, 3).every((c) => c !== 429), `${codes}`).toBe(true);
+    expect(codes[3]).toBe(429);
+  });
+
+  it('wymyślone cookie gh_session (co żądanie inne) na trasie bez własnego limitu liczy się per IP: czwarte GET /v1/auth/csrf = 429', async () => {
+    h = await createHarness({ env: cookieMode({ RATE_LIMIT_MAX: '3', RATE_LIMIT_WINDOW: '1 minute', RATE_LIMIT_READ_MAX: '1000' }) });
+    const codes: number[] = [];
+    for (let i = 0; i < 4; i++) codes.push((await h.api('GET', '/v1/auth/csrf', { headers: { 'x-forwarded-for': '203.0.113.71', cookie: `gh_session=forged-${randomUUID()}` } })).status);
+    expect(codes).toEqual([200, 200, 200, 429]);
+    expect((await h.api('GET', '/v1/auth/csrf', { headers: { 'x-forwarded-for': '203.0.113.72', cookie: `gh_session=forged-${randomUUID()}` } })).status).toBe(200);
+  });
+
+  it('SESSION_BEARER_ENABLED=true: wymyślone Bearery liczą się per IP, prawdziwa sesja z tego IP ma swój budżet', async () => {
+    h = await createHarness({ env: env({ RATE_LIMIT_MAX: '3', RATE_LIMIT_READ_MAX: '1000' }) });
+    const codes: number[] = [];
+    for (let i = 0; i < 4; i++) codes.push((await h.api('GET', '/v1/me', { headers: { 'x-forwarded-for': '203.0.113.73', authorization: `Bearer forged-${i}` } })).status);
+    expect(codes).toEqual([401, 401, 401, 429]);
+    const u = await h.signup();
+    const me = await h.api('GET', '/v1/me', { token: u.token, headers: { 'x-forwarded-for': '203.0.113.73' } });
+    expect(me.status).toBe(200);
+    expect(me.headers['x-ratelimit-limit']).toBe('1000');
+  });
+
+  it('adresy jednej /64 dzielą ostry limit logowania, inna /64 ma własny; ::ffff:a.b.c.d liczy się jak a.b.c.d', async () => {
+    h = await createHarness({ env: env({ RATE_LIMIT_AUTH_MAX: '3', RATE_LIMIT_STRICT_WINDOW: '15 minutes', RATE_LIMIT_LOGIN_ACCOUNT_MAX: '100', RATE_LIMIT_MAX: '1000' }) });
+    const attempt = async (ip: string, i: number) => (await h!.api('POST', '/v1/auth/login', { headers: { 'x-forwarded-for': ip }, body: { email: `nobody${i}@example.test`, password: 'wrong-password-123' } })).status;
+    const v6: number[] = [];
+    for (let i = 0; i < 4; i++) v6.push(await attempt(`2001:db8:5:6::${i + 1}`, i));
+    expect(v6).toEqual([401, 401, 401, 429]);
+    expect(await attempt('2001:db8:5:7::1', 9)).toBe(401);
+    const v4: number[] = [];
+    for (let i = 0; i < 4; i++) v4.push(await attempt(i % 2 ? '::ffff:198.51.100.80' : '198.51.100.80', i));
+    expect(v4).toEqual([401, 401, 401, 429]);
+  });
+});

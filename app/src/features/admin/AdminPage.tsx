@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useApi, useMockControl } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { AdminCustomerDto, HostBackupPanelDto } from '@/api/types';
+import type { HostBackupPanelDto } from '@/api/types';
 import { config } from '@/config';
 import { Banner } from '@/components/Banner';
 import { useLive } from '@/components/Live';
@@ -25,7 +25,8 @@ import { Backups } from './console/Backups';
 import { ClientDrawer } from './console/ClientDrawer';
 import { Clients } from './console/Clients';
 import { GrantDialog, Grants } from './console/Grants';
-import { Overview, useAttention } from './console/Overview';
+import { attentionCount, Overview, useAttention } from './console/Overview';
+import { useAttentionData } from './console/attention';
 import { Payments } from './console/Payments';
 import { Resources } from './console/Resources';
 import { btnPrimary, ConsoleCtx, SCREENS, type ConsoleData, type Screen, useConsole } from './console/shared';
@@ -83,6 +84,8 @@ function AdminConsole() {
   const [debounced, setDebounced] = useState('');
   const [grantFor, setGrantFor] = useState<{ sub?: string } | null>(null);
   const [menu, setMenu] = useState(false);
+  // goes up with reloadAll(): the screens that read their own data (the list of clients, the client drawer) read it again
+  const [epoch, setEpoch] = useState(0);
   const screen = (SCREENS as string[]).includes(param ?? 'overview') ? ((param ?? 'overview') as Screen) : null;
 
   useEffect(() => {
@@ -90,15 +93,22 @@ function AdminConsole() {
     return () => window.clearTimeout(id);
   }, [q]);
 
-  const customers = useAsync((s) => api.listAdminCustomers({ q: debounced, status: 'all' }, { signal: s }), [api, debounced]);
-  // payments received while the account was suspended by an admin and not yet refunded (GET /v1/admin/accounts → unrefundedPayments)
+  // the sums of the clients, counted by the server over all pages (not narrowed by the top search): the Overview tiles and the badge of the sidebar
+  const stats = useAsync((s) => api.listAdminCustomerPage({ status: 'all', limit: 1 }, { signal: s }), [api]);
+  // clients with a payment to chase, and payments received while the account was suspended by an admin and not yet refunded (GET /v1/admin/accounts → unrefundedPayments):
+  // every page of the server's answer, not the first 200 rows
+  const pastDue = useAsync((s) => api.listAdminCustomers({ status: 'past_due' }, { signal: s }), [api]);
   const refunds = useAsync((s) => api.listAdminCustomers({ status: 'refund' }, { signal: s }), [api]);
+  // clients whose set-up failed after a payment (status=failed), every page: their rows in "needs attention" (PR-19 on the lists of PR-20)
+  const failedSetup = useAsync((s) => api.listAdminCustomers({ status: 'failed' }, { signal: s }), [api]);
   const instances = useAsync((s) => api.listAdminInstances({ signal: s }), [api]);
   // grants and activity are "brak w backendzie" for now: null = the screens hide what depends on them
   const grants = useAsync((s) => notInBackendAsNull(api.listAdminGrants({ signal: s })), [api]);
   const activity = useAsync((s) => notInBackendAsNull(api.getAdminActivity({ signal: s })), [api]);
   // the manifest of the backup container: its `alerts[]` join the "needs attention" list (a failed read just leaves the list without them)
   const backups = useAsync((s) => backupsNotConfiguredAsNull(api.getHostBackups({ signal: s })), [api]);
+  // the cases that wait for a human: billing events by status (not the latest 50) and the server's counts; "needs attention", the top bar and Payments share them
+  const attention = useAttentionData();
   const reloadBackups = backups.reload;
   useEffect(() => {
     const id = window.setInterval(reloadBackups, BACKUPS_REFRESH_MS);
@@ -109,22 +119,26 @@ function AdminConsole() {
   const data: ConsoleData = {
     T,
     lang,
-    customers,
+    stats,
+    pastDue,
+    failedSetup,
     refunds,
     instances,
     grants,
     activity,
     backups,
+    attention,
     q: debounced,
+    epoch,
     openClient: (sub) => setParams((p) => { const n = new URLSearchParams(p); n.set('client', sub); return n; }),
     openGrant: (sub) => setGrantFor({ sub }),
     go: (s) => { setMenu(false); nav(s === 'overview' ? '/admin' : `/admin/${s}`); },
-    reloadAll: () => { customers.reload(); refunds.reload(); instances.reload(); grants.reload(); activity.reload(); backups.reload(); },
+    reloadAll: () => { stats.reload(); pastDue.reload(); failedSetup.reload(); refunds.reload(); instances.reload(); grants.reload(); activity.reload(); backups.reload(); attention.reload(); setEpoch((e) => e + 1); },
   };
 
   if (!screen) return <Navigate to="/admin" replace />;
   // the session has no 2FA claim (admin-no-2fa): every /v1/admin/* answers 403 admin_2fa_required → sign in again through /admin/login
-  if ([customers.error, refunds.error, instances.error].some((e) => e?.code === 'admin_2fa_required')) {
+  if ([stats.error, refunds.error, instances.error].some((e) => e?.code === 'admin_2fa_required')) {
     return (
       <Page narrow>
         <PageHeading title={t('a_2fa_h')} />
@@ -156,14 +170,14 @@ function AdminConsole() {
 
 function Sidebar({ screen, open, onClose }: { screen: Screen; open: boolean; onClose: () => void }) {
   const { t } = useTranslation();
-  const { T, customers, refunds, grants } = useConsole();
+  const { T, stats, refunds, grants } = useConsole();
   const { session, signOut } = useAuth();
   const { toast } = useLive();
   const nav = useNavigate();
   const mock = !!useMockControl();
   const [signingOut, setSigningOut] = useState(false);
   const badge: Partial<Record<Screen, number>> = {
-    clients: customers.data?.filter((c: AdminCustomerDto) => c.accountStatus === 'past_due').length,
+    clients: stats.data?.counts.past_due,
     grants: grants.data?.length,
     payments: refunds.data?.reduce((a, c) => a + c.unrefundedPayments.length, 0),
   };
@@ -172,6 +186,10 @@ function Sidebar({ screen, open, onClose }: { screen: Screen; open: boolean; onC
   async function adminSignOut() {
     setSigningOut(true);
     const revoked = await signOut();
+    if (revoked === null) {
+      setSigningOut(false); // the push question was closed: still signed in (AUD-026)
+      return;
+    }
     toast(revoked ? t('a_signout_done') : t('a_signout_failed'));
     nav('/admin/login', { replace: true });
   }
@@ -239,10 +257,11 @@ function Sidebar({ screen, open, onClose }: { screen: Screen; open: boolean; onC
 }
 
 function Topbar({ q, setQ, onMenu }: { q: string; setQ: (v: string) => void; onMenu: () => void }) {
-  const { T, lang, openGrant, go } = useConsole();
-  const api = useApi();
-  const webhooks = useAsync((s) => api.listAdminWebhooks({ signal: s }), [api]);
-  const att = useAttention(null, webhooks.data);
+  const { T, lang, openGrant, go, attention } = useConsole();
+  const att = useAttention(null);
+  const cases = attentionCount(att);
+  // a read of the cases that failed is not "all normal": the overview then says what could not be read, and offers to read it again
+  const unread = [attention.review, attention.failed, attention.counts].some((a) => a.status === 'error');
   const date = new Intl.DateTimeFormat(lang, { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date());
   return (
     <header className="sticky top-0 z-40 flex items-center gap-3 border-b border-border bg-surface/95 px-4 py-3 backdrop-blur-sm sm:px-8">
@@ -260,9 +279,9 @@ function Topbar({ q, setQ, onMenu }: { q: string; setQ: (v: string) => void; onM
           className="h-10 w-full rounded-[11px] border border-border bg-surface2/60 pl-9 pr-3 text-[0.875rem]"
         />
       </div>
-      <button type="button" onClick={() => go('overview')} className={cn('hidden h-8 items-center gap-2 whitespace-nowrap rounded-full px-3 text-[0.75rem] font-bold md:flex', att.length ? 'bg-[#FBF0DE] text-[#9A5B10]' : 'bg-[#E4F4EC] text-[#0B7A52]')} data-testid="admin-health">
-        <span aria-hidden="true" className={cn('h-2 w-2 rounded-full', att.length ? 'bg-[#C77A12]' : 'bg-[#16A36E]')} />
-        {att.length ? fill(T.toCheck, { n: att.length }) : T.allOk}
+      <button type="button" onClick={() => go('overview')} className={cn('hidden h-8 items-center gap-2 whitespace-nowrap rounded-full px-3 text-[0.75rem] font-bold md:flex', cases || unread ? 'bg-[#FBF0DE] text-[#9A5B10]' : 'bg-[#E4F4EC] text-[#0B7A52]')} data-testid="admin-health">
+        <span aria-hidden="true" className={cn('h-2 w-2 rounded-full', cases || unread ? 'bg-[#C77A12]' : 'bg-[#16A36E]')} />
+        {cases ? fill(T.toCheck, { n: cases }) : unread ? T.att.unread : T.allOk}
       </button>
       <span className="ml-auto hidden whitespace-nowrap text-[0.8rem] text-muted first-letter:uppercase xl:inline">{date}</span>
       <button type="button" onClick={() => openGrant()} className={cn(btnPrimary, 'ml-auto shrink-0 xl:ml-0')} data-testid="admin-grant-open">{T.grant}</button>

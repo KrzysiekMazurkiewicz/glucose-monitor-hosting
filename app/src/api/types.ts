@@ -98,6 +98,8 @@ export type ProblemCode =
   | 'subscription_exists'
   | 'instance_limit_reached'
   | 'outstanding_payment'
+  /** 409 POST /v1/checkout: the account has already had a free trial (also removed, purged or moved to a paid plan); nothing is created (AUD-058) */
+  | 'trial_already_used'
   | 'not_manual_renewal'
   | 'not_recurring'
   | 'push_not_configured'
@@ -146,6 +148,10 @@ export type ProblemCode =
   | 'price_not_purchasable'
   | 'invalid_instance_settings'
   | 'grant_not_found'
+  /** 409 POST /v1/admin/grants and …/extend: an unpaid order, failed provisioning or a deletion the customer asked for (GDPR); nothing is saved */
+  | 'grant_not_allowed'
+  /** 409 POST /v1/admin/grants and …/extend: the client pays by card with a subscription at the payment provider, which a grant does not pause; nothing is saved */
+  | 'grant_recurring_not_supported'
   | 'data_source_rejected'
   | 'check_throttled'
   | 'test_throttled'
@@ -211,6 +217,10 @@ export type ProblemCode =
   | 'invalid_signature'
   | 'webhook_event_not_found'
   | 'not_in_review'
+  /** 409 POST /v1/admin/webhooks/{id}/retry: the event is not `failed` (any more) – also for the second of two clicks */
+  | 'not_failed'
+  /** 502 POST /v1/admin/webhooks/{id}/retry: the event threw again; the error is on the event (`attempts`, `lastError`) and it stays `failed` */
+  | 'webhook_retry_failed'
   /* generic Fastify errors (backend/src/api/problem.ts): 400 malformed request, 413, 415 */
   | 'bad_request'
   | 'payload_too_large'
@@ -256,6 +266,10 @@ export interface ProblemDetails {
   feature?: string;
   /** 401 `pin_invalid` (Udostępnianie): PIN attempts left before the link locks */
   triesLeft?: number;
+  /** 401 `pin_required` / `pin_invalid` (Udostępnianie): how many digits the PIN of this link has (6 for new links, 4 for links made before AUD-078) */
+  pinLength?: number;
+  /** 429 `pin_locked` (Udostępnianie): the third lock – the link stays off until its owner unlocks it (no `retryAfterSeconds`) */
+  blocked?: true;
   /** 422 `invalid_code` (SMS confirmation of a recipient, AUD-006): wrong codes left before the code locks */
   attemptsLeft?: number;
   /** `instance_limit_reached`: how many instances the account holds now */
@@ -618,6 +632,12 @@ export interface SubscriptionDto {
   cancelAtPeriodEnd: boolean;
   /** true when the customer has to pay by hand to extend (manual_renewal, price > 0) */
   renewalRequired: boolean;
+  /**
+   * The automatic renewal ended at the payment provider (Stripe ended the subscription after failed charges, or the period ran out after a cancelled
+   * renewal) and the status is suspended: the provider's portal cannot restart it, so paying is POST /v1/me/renew (a new checkout of the same
+   * subscription, a method that renews automatically). Missing (older backends) = false.
+   */
+  providerSubscriptionEnded?: boolean;
   /** only while past_due */
   graceUntil: Iso | null;
   suspendedAt: Iso | null;
@@ -1295,20 +1315,48 @@ export interface AdminCustomerDto {
   unrefundedPayments: UnrefundedPaymentDto[];
   /** true ⇔ unrefundedPayments is not empty (openapi: a boolean, not an array) */
   paidWhileAdminSuspended: boolean;
+  /** the set-up of the service failed (AdminAccount `subscription.status` = `failed`): the customer waits for a Nightscout that does not exist. Missing on a backend that does not send the internal status */
+  provisioningFailed?: boolean;
   /** the country of the account (AdminAccount `country`: ISO 3166-1 alpha-2, null = none yet) */
   country: string | null;
   /** the data region of the person of this subscription (AdminAccount `region`, e.g. `eu-central`; null = no person yet). Not the region of the country: a country never moves a person that exists */
   region: string | null;
+  /** every person (live subscription) of the account, whatever the list is narrowed to (AdminAccount `peopleInAccount`): this many people "Delete account" removes */
+  peopleInAccount: number;
   /** MOCK-ONLY columns (not in AdminAccount) */
   mrrMinorEur: number | null;
   instanceState: InstanceState | 'suspended' | null;
 }
 
-export type AdminStatusFilter = 'all' | 'active' | 'past_due' | 'suspended' | 'trial' | 'refund';
+/**
+ * The `status` of GET /v1/admin/accounts, counted by the server (AdminAccountsPage.counts has one sum per key). Each person has ONE of active / trial / granted / unpaid /
+ * payment_failed / suspended / failed (or is still being set up); `past_due` = unpaid + payment_failed; `refund` overlaps the rest; `all` = every client with a subscription.
+ */
+export type AdminStatusFilter = 'all' | 'active' | 'trial' | 'granted' | 'past_due' | 'payment_failed' | 'unpaid' | 'suspended' | 'refund' | 'failed';
 
 export interface AdminCustomersQuery {
+  /** a piece of the account e-mail or of the subdomain of a person (the server searches; % _ \ mean themselves) */
   q?: string;
   status?: AdminStatusFilter;
+  /** the data region of the person (`eu-central`); null/absent = every region */
+  region?: string | null;
+  /** only the row of this person (the client drawer) */
+  subscriptionId?: string;
+  /** listAdminCustomerPage only: `limit` ACCOUNTS from `offset` (max 200). listAdminCustomers reads every page */
+  offset?: number;
+  limit?: number;
+}
+
+/** GET /v1/admin/accounts (AdminAccountsPage): one page of accounts, the sums are counted by the server over all pages (count DISTINCT account_id) */
+export interface AdminCustomersPageDto {
+  /** every row (person) of the accounts on this page, newest account first */
+  items: AdminCustomerDto[];
+  /** accounts that match q, status and region: "shown X of N" */
+  total: number;
+  /** accounts per status, narrowed by q and region, not by status (the numbers on the status chips and the Overview tiles) */
+  counts: Record<AdminStatusFilter, number>;
+  /** accounts per region of the person, narrowed by q and status, not by region; `total` = in any region */
+  regions: { total: number; items: { key: string; count: number }[] };
 }
 
 export interface AdminEventDto {
@@ -1474,6 +1522,8 @@ export interface AdminInstanceDto {
   /** owning account / subscription (to open the client) */
   accountId: string;
   subscriptionId: string | null;
+  /** the e-mail of the owner of the account (null on a backend without the field) */
+  email: string | null;
   subdomain: string;
   status: string;
   /** the label of the server (HOST_LABEL), else its id */
@@ -1491,6 +1541,8 @@ export interface AdminInstanceDto {
 
 export interface AdminInstancesDto {
   capacity: { total: number; taken: number; waitlist: number };
+  /** every live instance (not deleted), counted by the server: `items` has all of them too, read page after page */
+  total: number;
   items: AdminInstanceDto[];
 }
 
@@ -1652,6 +1704,27 @@ export interface AdminWebhookDto {
   attempts: number;
   lastError: string | null;
   resolution: string | null;
+}
+
+/** the statuses of billing events that wait for a human (GET /v1/admin/webhooks?status=…) */
+export type AdminWebhookQueueStatus = 'manual_review' | 'failed';
+
+/** GET /v1/admin/webhooks?status=&limit=&offset=: one page, newest first, and how many events there are in all in that status (AUD-020) */
+export interface AdminWebhookPageDto {
+  items: AdminWebhookDto[];
+  total: number;
+}
+
+/** POST /v1/admin/webhooks/{id}/retry → 200: the status after the event was processed again (`manual_review` = the amount still does not match) */
+export interface AdminWebhookRetryDto {
+  id: number;
+  status: string;
+}
+
+/** GET /v1/admin/attention: the open cases the server counts from its own list of sources (PR-19); a client must cope with an unknown `key` */
+export interface AdminAttentionDto {
+  total: number;
+  sources: { key: string; count: number }[];
 }
 
 /** GET /v1/admin/aaps/builds */
@@ -1826,6 +1899,62 @@ export interface AdminSettingsDto {
 /** GET /v1/admin/clients/{subscriptionId} – the client drawer */
 /** POST /v1/admin/clients/{subscriptionId}/delete-account – 202. `erased` = an account without people, anonymised at once */
 export interface AdminAccountDeletionDto { accountId: string; result: 'scheduled' | 'erased'; deleteAfter: string | null; people: number }
+
+/** POST /v1/admin/clients/{subscriptionId}/delete-person – 202: one person of the account goes (the customer's own removal path), the rest of the account stays */
+export interface AdminPersonDeletionDto { subscriptionId: string; accountId: string; deleteAfter: Iso | null; peopleLeft: number }
+
+/** POST /v1/admin/subscriptions/{id}/suspend – `deleteAfter` is the earliest day the data can be deleted, as the server stored it (the date in the customer's e-mail) */
+export interface AdminSuspendResultDto { id: string; status: string; deleteAfter: Iso | null }
+
+/** the one status of a person in the words of the panel (the backend's `display` of the list of accounts) */
+export type AdminPersonStatus = 'active' | 'trial' | 'granted' | 'unpaid' | 'payment_failed' | 'suspended' | 'failed' | 'pending';
+
+/**
+ * GET /v1/admin/clients/{subscriptionId}/impact – what the actions of the client drawer will do, counted by the server when the dialog opens (AUD-023, AUD-174):
+ * every person of the account (not the rows a search left on the list), the date the data can be deleted after a suspension, the removal window of one person.
+ */
+export interface AdminClientImpactDto {
+  subscriptionId: string;
+  /** every live person (subscription) of the account, oldest first; `current` = the person of this drawer */
+  people: { subscriptionId: string; subdomain: string | null; planId: string; tier: PlanTier; status: AdminPersonStatus; current: boolean }[];
+  suspend: {
+    dataAfterSuspendDays: number;
+    warningDays: number;
+    /** earliest day the data can be deleted if the person is suspended now */
+    deleteAfter: Iso;
+    /** a subscription at the payment provider keeps charging while the person is suspended (the suspension does not pause it) */
+    billingContinues: boolean;
+  };
+  resume: {
+    /** a hand-renewed (or cancelled) period that has ended and has no grant: resuming does not extend it and the scheduler suspends the person again */
+    periodEnded: boolean;
+    currentPeriodEnd: Iso | null;
+  };
+  removePerson: { windowHours: number; deleteAfter: Iso };
+}
+
+/** POST /v1/admin/webhooks/{id}/resolve – the stored event after the decision. `status: 'manual_review'` with `resolution: null` = an approval that changed nothing: the event still waits */
+export interface AdminWebhookResolutionDto {
+  id: number;
+  status: string;
+  resolution: 'approved' | 'rejected' | null;
+  lastError: string | null;
+}
+
+/** GET /v1/admin/webhooks/{id}/review – what the "Approve" dialog shows, read from the stored event the way the handler reads it */
+export interface AdminWebhookReviewDto {
+  id: number;
+  type: string;
+  status: string;
+  receivedAt: Iso;
+  /** the code of the reason the event waits (`last_error`), e.g. amount_or_currency_mismatch */
+  reason: string | null;
+  customer: { subscriptionId: string; email: string; subdomain: string | null } | null;
+  /** the amount the payment event carries; null for events that are not a payment (a dispute, a failed refund) */
+  received: { amountMinor: number; currency: string } | null;
+  /** the amounts the server would accept (the price of the order and, when different, the open amount of a promo code) */
+  expected: { amountMinor: number; currency: string }[];
+}
 
 export interface AdminClientDto {
   subscriptionId: string;
@@ -2042,6 +2171,11 @@ export interface AlertChannelDto {
   verified: boolean;
   /** a permanent failure (bot blocked, the last push device expired, bad number): skipped until enabled again */
   failed: boolean;
+  /**
+   * AUD-026: the push channel, and the account has no device with a push subscription (the last one signed out with "Turn off"): the channel keeps its
+   * settings, but a push alarm reaches nobody – the history shows `skipped` with `no_devices`. Other kinds: false. Older backends: missing (= false)
+   */
+  noDevices?: boolean;
   createdAt: string;
   /** AUD-006: whether the address may get alarms – see AlertChannelVerifyStatus (Telegram and push: always `verified`) */
   verifyStatus: AlertChannelVerifyStatus;
@@ -2515,6 +2649,14 @@ export interface ShareLinkDto {
   scope: ShareScope;
   url: string;
   hasPin: boolean;
+  /** digits in the PIN: 6 for new links, 4 for links made before AUD-078 (the panel suggests a new one); null without a PIN */
+  pinLength: 4 | 6 | null;
+  /** wrong PINs in the last 24 hours (a good PIN does not clear them) */
+  pinFailed: number;
+  /** locks since the owner last unlocked the link (0–3) */
+  pinLocks: number;
+  /** the third lock: the link is off until `unlockShare` */
+  pinBlocked: boolean;
   createdAt: string;
   /** null = no expiry */
   expiresAt: string | null;

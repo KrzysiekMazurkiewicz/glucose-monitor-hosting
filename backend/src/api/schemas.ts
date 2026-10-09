@@ -97,12 +97,25 @@ export const paymentMethodsQuery = z.object({ currency: z.string().regex(/^[A-Z]
 export const plansQuery = z.object({ currency: z.enum(['EUR', 'PLN', 'USD']).optional() });
 export const subdomainParam = z.object({ name: z.string().min(1).max(100) });
 const pageBase = { limit: z.coerce.number().int().min(1).max(200).default(50), offset: z.coerce.number().int().min(0).default(0) };
-/** Lista kont: `status` to dowolny wewnętrzny status subskrypcji (openapi: string) – bez enuma, nieznany daje pustą listę. */
+/** Lista instancji: `status` jest przyjmowany i pomijany (jak dotąd). */
 export const pageQuery = z.object({ ...pageBase, status: z.string().max(40).optional() });
+/**
+ * GET /v1/admin/accounts: `limit` i `offset` liczą KONTA (nie wiersze: osoba to subskrypcja, więc wierszy bywa więcej niż kont), `q` to fragment e-maila albo subdomeny
+ * (znaki % _ \ są szukane dosłownie), `status` to klucz filtra (ACCOUNT_STATUS_KEYS w services/admin.ts) albo wewnętrzny status subskrypcji (openapi: string, bez enuma,
+ * nieznany daje pustą listę), `region` to region danych osoby, `subscriptionId` zawęża do wiersza jednej osoby. Puste `q` i `region` to brak filtra.
+ */
+export const adminAccountsQuery = z.object({
+  ...pageBase,
+  status: z.string().max(40).optional(),
+  q: z.string().trim().max(200).optional(),
+  region: z.string().trim().max(64).optional(),
+  subscriptionId: z.string().uuid().optional(),
+});
 /** Statusy `webhook_events.status` (CHECK w migracji 001) = enum `status` w openapi dla GET /v1/admin/webhooks; nieznany => 422 validation_error. */
 export const WEBHOOK_STATUSES = ['received', 'processed', 'ignored', 'skipped_stale', 'manual_review', 'failed', 'rejected'] as const;
 export const webhookListQuery = z.object({ ...pageBase, status: z.enum(WEBHOOK_STATUSES).optional() });
-export const resolveBody = z.object({ resolution: z.enum(['approve', 'reject']), reason: z.string().min(3).max(500) }).strict();
+/** Powód rozstrzygnięcia zdarzenia (audyt): po przycięciu 3–500 znaków, same spacje to 422 */
+export const resolveBody = z.object({ resolution: z.enum(['approve', 'reject']), reason: z.string().trim().min(3).max(500) }).strict();
 export const adminGrantBody = z.object({
   subscriptionId: z.string().uuid(),
   plan: z.enum(['hosting', 'plus']),
@@ -117,6 +130,8 @@ export const adminGrantExtendBody = z.object({ months: z.number().int().min(1).m
 export const adminSeatsBody = z.object({ total: z.number().int().min(0).max(10000), version: z.number().int().min(0).optional() }).strict();
 export const adminNoteBody = z.object({ note: z.string().max(2000) }).strict();
 export const adminDeleteAccountBody = z.object({ confirmEmail: z.string().trim().min(3).max(320) }).strict();
+/** Powód ręcznego zawieszenia i wznowienia (do audytu): po przycięciu 3–500 znaków. Brak ciała, pusty powód albo obce pole = 422 validation_error. */
+export const adminSubActionBody = z.object({ reason: z.string().trim().min(3).max(500) }).strict();
 export const adminLogsQuery = z.object({ who: z.enum(['all', 'admin', 'customer', 'system', 'billing']).default('all') });
 
 /** ?subscriptionId= – wybór jednej z instancji konta (wiele instancji na konto); brak = najnowsza. Zawsze zawężane do konta z sesji. */

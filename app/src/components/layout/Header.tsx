@@ -66,6 +66,7 @@ export function Header() {
   async function doSignOut() {
     setOpenAt(null);
     const revoked = await signOut();
+    if (revoked === null) return; // the push question was closed: still signed in (AUD-026)
     toast(revoked ? t(isAdmin ? 'a_signout_done' : 'signout_done') : t(isAdmin ? 'a_signout_failed' : 'signout_failed'));
   }
   const cta = full ? t('cta_waitlist') : t('nav_try');

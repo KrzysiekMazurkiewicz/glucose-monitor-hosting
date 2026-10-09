@@ -22,19 +22,20 @@ export const telegramChannel = (r: Pick<MockRecipient, 'id' | 'enabled' | 'creat
 
 /**
  * a channel as the demo stored it: demo data saved before the confirmations (AUD-006) has no `verifyStatus` – an unconfirmed e-mail / SMS of then gets the
- * transition period like the server's migration 056, the rest is confirmed
+ * transition period like the server's migration 056, the rest is confirmed; `noDevices` (AUD-026) is always there, like on the server (false unless set)
  */
 function normChannel(c: AlertChannelDto): AlertChannelDto {
-  if (c.verifyStatus) return c;
-  const confirmed = c.verified || (c.kind !== 'sms' && c.kind !== 'email');
-  return { ...c, verified: confirmed || c.verified, verifyStatus: confirmed ? 'verified' : 'grace', verifySentAt: null, verifyDeadline: null };
+  const out = { ...c, noDevices: c.noDevices ?? false };
+  if (out.verifyStatus) return out;
+  const confirmed = out.verified || (out.kind !== 'sms' && out.kind !== 'email');
+  return { ...out, verified: confirmed || out.verified, verifyStatus: confirmed ? 'verified' : 'grace', verifySentAt: null, verifyDeadline: null };
 }
 /** full DTO: a seed without channels is a person who joined on Telegram */
 export function normRecipient(r: MockRecipient): AlertRecipientDto {
   return { locale: null, units: null, isOwner: false, ...r, channels: (r.channels ?? [telegramChannel(r)]).map(normChannel) } as AlertRecipientDto;
 }
-/** the channel may get alarms: a confirmed address, or a channel from before the confirmations in its transition period (AUD-006) */
-export const deliverable = (c: AlertChannelDto) => c.enabled && !c.failed && (c.verifyStatus === 'verified' || c.verifyStatus === 'grace');
+/** the channel may get alarms: a confirmed address, or a channel from before the confirmations in its transition period (AUD-006); push needs a device (AUD-026) */
+export const deliverable = (c: AlertChannelDto) => c.enabled && !c.failed && !c.noDevices && (c.verifyStatus === 'verified' || c.verifyStatus === 'grace');
 /** enabled recipients with at least one working channel */
 export const reachable = (rs: MockRecipient[]) => rs.map(normRecipient).filter((r) => r.enabled && r.channels.some(deliverable));
 export const ALERT_RULES = Object.keys(RULE_DEFS) as AlertRule[];

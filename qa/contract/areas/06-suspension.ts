@@ -2,7 +2,8 @@ import { ADMIN, check, eq, show, call, ctrl, waitFor, isProblem, iso, uuid, S, A
 export const name = 'zawieszenia: suspensionReason, 409 suspended_by_admin, płatność na zawieszonym, unsuspend, mark-refunded';
 export async function run() {
   const { A, B, C, D, adminToken } = S;
-  const adm = (label: string, method: string, path: string) => call(label, method, path, { token: adminToken, role: 'admin' });
+  const adm = (label: string, method: string, path: string, body?: unknown) => call(label, method, path, { token: adminToken, role: 'admin', ...(body !== undefined ? { body } : {}) });
+  const why = { reason: 'qa: powód testowy' }; // zawieszenie i wznowienie wymagają powodu (PR-21)
   const listAcc = async (label: string) => adm(label, 'GET', '/v1/admin/accounts?limit=200');
 
   // B: zawieszone z braku płatności
@@ -17,17 +18,17 @@ export async function run() {
   check('checkout', 'checkout kolejnej instancji na koncie zawieszonym z braku płatności → 409 outstanding_payment, BEZ suspensionReason', isProblem(bco, 409, 'outstanding_payment') && bco.body?.suspensionReason === undefined, show(bco.body));
   const brn = await call('B renew (payment-suspended, recurring)', 'POST', '/v1/me/renew', { token: B.token, key: idem('B-renew'), body: { method: 'card' } });
   check('renew', 'renew na recurring zawieszonym z braku płatności → 409 not_manual_renewal, BEZ suspensionReason', isProblem(brn, 409, 'not_manual_renewal') && brn.body?.suspensionReason === undefined, show(brn.body));
-  check('admin', 'suspend na koncie już zawieszonym → 409 transition_not_allowed', isProblem(await adm('admin suspend B (już suspended)', 'POST', `/v1/admin/subscriptions/${bsub}/suspend`), 409, 'transition_not_allowed'));
-  check('admin', 'unsuspend konta niezawieszonego przez admina → 409 not_suspended_by_admin', isProblem(await adm('admin unsuspend B', 'POST', `/v1/admin/subscriptions/${bsub}/unsuspend`), 409, 'not_suspended_by_admin'));
+  check('admin', 'suspend na koncie już zawieszonym → 409 transition_not_allowed', isProblem(await adm('admin suspend B (już suspended)', 'POST', `/v1/admin/subscriptions/${bsub}/suspend`, why), 409, 'transition_not_allowed'));
+  check('admin', 'unsuspend konta niezawieszonego przez admina → 409 not_suspended_by_admin', isProblem(await adm('admin unsuspend B', 'POST', `/v1/admin/subscriptions/${bsub}/unsuspend`, why), 409, 'not_suspended_by_admin'));
 
   // C: suspend przez admina
   const csub = C.sub as string;
   const row0 = (await listAcc('admin /admin/accounts przed suspend')).body?.items?.find((x: any) => x.id === C.accountId);
   check('admin/accounts', 'C przed zawieszeniem: suspendedByAdmin false, paidWhileAdminSuspended false (boolean), unrefundedPayments []', row0?.subscription?.suspendedByAdmin === false && row0?.subscription?.paidWhileAdminSuspended === false && eq(row0?.subscription?.unrefundedPayments, []), show(row0?.subscription));
-  check('admin', 'suspend nieistniejącej subskrypcji → 404 subscription_not_found', isProblem(await adm('admin suspend nieznane id', 'POST', '/v1/admin/subscriptions/00000000-0000-4000-8000-000000000000/suspend'), 404, 'subscription_not_found'));
+  check('admin', 'suspend nieistniejącej subskrypcji → 404 subscription_not_found', isProblem(await adm('admin suspend nieznane id', 'POST', '/v1/admin/subscriptions/00000000-0000-4000-8000-000000000000/suspend', why), 404, 'subscription_not_found'));
   const nu = await adm('admin suspend id nie-uuid', 'POST', '/v1/admin/subscriptions/not-a-uuid/suspend');
   check('admin', 'suspend z id nie-uuid → 422 validation_error', isProblem(nu, 422, 'validation_error'), `faktycznie ${nu.status} ${nu.body?.code}`);
-  const sp = await adm('admin suspend C', 'POST', `/v1/admin/subscriptions/${csub}/suspend`);
+  const sp = await adm('admin suspend C', 'POST', `/v1/admin/subscriptions/${csub}/suspend`, why);
   check('admin', 'suspend → 200 {id, status:"suspended"}', sp.status === 200 && sp.body?.id === csub && sp.body?.status === 'suspended', show(sp.body));
   const cs = (await msub('C /me/subscription (admin suspended)', C.token)).body;
   check('suspensionReason', 'C: status suspended, suspensionReason "admin", suspendedAt/dataRetainedUntil ISO, renewalRequired false', cs.status === 'suspended' && cs.suspensionReason === 'admin' && iso(cs.suspendedAt) && iso(cs.dataRetainedUntil) && cs.renewalRequired === false, show(cs));
@@ -74,13 +75,13 @@ export async function run() {
   check('admin', 'GET /admin/webhooks?status=manual_review (wartość z enum) → 200 {items[]}', lw3.status === 200 && Array.isArray(lw3.body?.items), `${lw3.status}`);
 
   // unsuspend
-  const un = await adm('admin unsuspend C', 'POST', `/v1/admin/subscriptions/${csub}/unsuspend`);
+  const un = await adm('admin unsuspend C', 'POST', `/v1/admin/subscriptions/${csub}/unsuspend`, why);
   check('admin', 'unsuspend → 200 {id, status:"active"}', un.status === 200 && un.body?.status === 'active', show(un.body));
   const cs3 = await pollSub(C.token, (s) => s.status === 'active');
   check('suspensionReason', 'po unsuspend: status active, suspensionReason null, suspendedAt null, dataRetainedUntil null', !!cs3 && cs3.suspensionReason === null && cs3.suspendedAt === null && cs3.dataRetainedUntil === null, show(cs3));
   const still = (await listAcc('admin /admin/accounts po unsuspend')).body.items.find((x: any) => x.id === C.accountId);
   check('paidWhileAdminSuspended', 'po unsuspend flaga nadal true do oznaczenia zwrotu (WEBHOOKS.md)', still?.subscription?.paidWhileAdminSuspended === true, show(still?.subscription?.paidWhileAdminSuspended));
-  check('admin', 'unsuspend ponownie → 409 not_suspended_by_admin', isProblem(await adm('admin unsuspend C ponownie', 'POST', `/v1/admin/subscriptions/${csub}/unsuspend`), 409, 'not_suspended_by_admin'));
+  check('admin', 'unsuspend ponownie → 409 not_suspended_by_admin', isProblem(await adm('admin unsuspend C ponownie', 'POST', `/v1/admin/subscriptions/${csub}/unsuspend`, why), 409, 'not_suspended_by_admin'));
 
   // mark-refunded
   check('mark-refunded', 'nieznane id → 404 payment_not_found', isProblem(await adm('mark-refunded nieznane id', 'POST', '/v1/admin/payments/00000000-0000-4000-8000-000000000000/mark-refunded'), 404, 'payment_not_found'));

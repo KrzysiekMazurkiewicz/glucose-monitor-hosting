@@ -88,6 +88,55 @@ describe('subscribePush outcomes', () => {
   });
 });
 
+describe('subscribePush and the server VAPID key (AUD-150)', () => {
+  const OLD_ENDPOINT = 'https://fcm.googleapis.com/fcm/send/device-old';
+  /** a browser that already holds a subscription made with `existingKey` (raw bytes); `subscribe` makes a new one with the key it is given */
+  function browserWith(existingKey: ArrayBuffer | null) {
+    const calls: string[] = [];
+    const sub = (endpoint: string, key: ArrayBuffer | null) => ({
+      endpoint,
+      options: { applicationServerKey: key, userVisibleOnly: true },
+      toJSON: () => ({ endpoint, expirationTime: null, keys: { p256dh: KEY, auth: 'k8JV6sjdbhAi1OTFoZ1qXg' } }),
+      unsubscribe: vi.fn(async () => { calls.push(`unsubscribe ${endpoint}`); current = null; return true; }),
+    });
+    const old = sub(OLD_ENDPOINT, existingKey);
+    let current: ReturnType<typeof sub> | null = old;
+    const subscribe = vi.fn(async (o: { applicationServerKey: Uint8Array }) => {
+      calls.push('subscribe');
+      current = sub(ENDPOINT, o.applicationServerKey.slice().buffer);
+      return current;
+    });
+    const registration = { pushManager: { getSubscription: vi.fn(async () => current), subscribe } };
+    Object.defineProperty(navigator, 'serviceWorker', { value: { register: vi.fn(async () => registration), ready: Promise.resolve(registration), getRegistration: vi.fn(async () => registration) }, configurable: true });
+    vi.stubGlobal('PushManager', class {});
+    vi.stubGlobal('Notification', { permission: 'granted', requestPermission: vi.fn(async () => 'granted') });
+    return { calls, subscribe, old };
+  }
+
+  it('inny applicationServerKey (the server keys changed, e.g. a move to a VPS): the old subscription is dropped, a new one is made with the current key and THAT endpoint goes to the account', async () => {
+    const b = browserWith(new Uint8Array(65).fill(7).buffer);
+    const save = vi.fn(async () => ({ devices: 1 }));
+    expect(await subscribePush({ savePushSubscription: save }, KEY)).toBe('ok');
+    expect(b.calls).toEqual([`unsubscribe ${OLD_ENDPOINT}`, 'subscribe']);
+    expect(b.subscribe).toHaveBeenCalledWith({ userVisibleOnly: true, applicationServerKey: vapidKeyBytes(KEY) });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ endpoint: ENDPOINT }));
+  });
+
+  it('a subscription without a server key (null) is replaced too; one made with the current key is reused as it is', async () => {
+    const none = browserWith(null);
+    expect(await subscribePush({ savePushSubscription: vi.fn(async () => ({ devices: 1 })) }, KEY)).toBe('ok');
+    expect(none.calls).toEqual([`unsubscribe ${OLD_ENDPOINT}`, 'subscribe']);
+    delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+
+    const same = browserWith(vapidKeyBytes(KEY).buffer);
+    const save = vi.fn(async () => ({ devices: 1 }));
+    expect(await subscribePush({ savePushSubscription: save }, KEY)).toBe('ok');
+    expect(same.calls).toEqual([]);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ endpoint: OLD_ENDPOINT }));
+  });
+});
+
 describe('unsubscribePush', () => {
   it('removes the device on the account first, then unsubscribes the browser; false when this browser was not subscribed', async () => {
     const b = fakeBrowser({ subscribed: true });

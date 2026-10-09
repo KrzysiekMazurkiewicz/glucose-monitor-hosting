@@ -45,10 +45,12 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
   // INSTANCE_RUNTIME=fake: orchestrator bez Dockera i Mongo (kontenery/bazy tylko w pamięci procesu – NIC nie powstaje naprawdę)
   const useFakeRuntime = orchestrator && config.instanceRuntime === 'fake';
   if (useFakeRuntime) appLog.warn({ instanceRuntime: 'fake' }, 'INSTANCE_RUNTIME=fake: no real containers or Mongo databases are created');
-  const runtime: ContainerRuntime = useFakeRuntime ? new FakeContainerRuntime() : orchestrator ? new DockerContainerRuntime(config.dockerHostUrl) : (new Proxy({}, { get: () => () => { throw new Error('ContainerRuntime is only available in the orchestrator'); } }) as ContainerRuntime);
-  const mongo: MongoAdmin = useFakeRuntime ? new FakeMongoAdmin() : orchestrator ? new MongoAdminImpl(config.mongoAdminUri) : (new Proxy({}, { get: () => () => { throw new Error('MongoAdmin is only available in the orchestrator'); } }) as MongoAdmin);
+  // limity czasu z configu (AUD-112): Docker przez docker-guard, administracja Mongo, S3
+  const dockerTimeouts = { requestMs: config.ioTimeouts.dockerMs, stopMs: config.ioTimeouts.dockerStopMs };
+  const runtime: ContainerRuntime = useFakeRuntime ? new FakeContainerRuntime() : orchestrator ? new DockerContainerRuntime(config.dockerHostUrl, 4000, 'http', undefined, dockerTimeouts) : (new Proxy({}, { get: () => () => { throw new Error('ContainerRuntime is only available in the orchestrator'); } }) as ContainerRuntime);
+  const mongo: MongoAdmin = useFakeRuntime ? new FakeMongoAdmin() : orchestrator ? new MongoAdminImpl(config.mongoAdminUri, config.ioTimeouts.mongoAdminSocketMs) : (new Proxy({}, { get: () => () => { throw new Error('MongoAdmin is only available in the orchestrator'); } }) as MongoAdmin);
   const storage: ObjectStorage = config.s3.bucket
-    ? new S3Storage({ ...config.s3 })
+    ? new S3Storage({ ...config.s3, socketTimeoutMs: config.ioTimeouts.s3SocketMs })
     : new LocalDirStorage(config.backupLocalDir ?? './.backups'); // bez S3: BACKUP_LOCAL_DIR na wolumenie, dev: ./.backups (backup per instancja jest opcjonalny, startNightlyBackups)
   const logger = { info: log('info'), warn: log('warn'), error: log('error') };
   // real dependencies: never log the payload (magic-link tokens); dev-runtime (DEV_FAKES) keeps it, it is the only way to sign in there

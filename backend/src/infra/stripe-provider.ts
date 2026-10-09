@@ -96,10 +96,30 @@ export class StripePaymentProvider implements PaymentProvider {
 
   async cancelSubscription(i: { providerSubId: string; atPeriodEnd: boolean }) {
     if (i.atPeriodEnd) await this.call(() => this.stripe.subscriptions.update(i.providerSubId, { cancel_at_period_end: true }));
-    else await this.call(() => this.stripe.subscriptions.cancel(i.providerSubId).catch((e) => { if (e?.statusCode !== 404 && e?.code !== 'resource_missing') throw e; }));
+    else await this.call(() => this.stripe.subscriptions.cancel(i.providerSubId).then(() => undefined, (e) => this.unlessEnded(i.providerSubId, e)));
   }
   async resumeSubscription(i: { providerSubId: string }) {
     await this.call(() => this.stripe.subscriptions.update(i.providerSubId, { cancel_at_period_end: false }));
+  }
+  async pauseCollection(i: { providerSubId: string }) {
+    // „void”: faktury z czasu wstrzymania są unieważniane, więc za okres bez usługi klient nic nie płaci (Stripe: Pause payment collection)
+    await this.call(() => this.stripe.subscriptions.update(i.providerSubId, { pause_collection: { behavior: 'void' } }).then(() => undefined, (e) => this.unlessEnded(i.providerSubId, e)));
+  }
+  async resumeCollection(i: { providerSubId: string }) {
+    // pusta wartość zdejmuje pause_collection (Stripe: „unset pause_collection”); kolejne faktury są znowu pobierane
+    await this.call(() => this.stripe.subscriptions.update(i.providerSubId, { pause_collection: '' }).then(() => undefined, (e) => this.unlessEnded(i.providerSubId, e)));
+  }
+
+  /**
+   * Błąd zlecenia dla subskrypcji, której już nie ma albo która się skończyła (np. anulowana ręcznie w Dashboardzie): nie ma czego anulować,
+   * wstrzymać ani wznowić, więc to sukces. Stripe nie opisuje odpowiedzi na anulowanie już anulowanej, dlatego decyduje stan subskrypcji, a nie
+   * treść błędu. Każdy inny błąd (sieć, 5xx, limit) idzie dalej i kolejka zleceń ponowi próbę.
+   */
+  private async unlessEnded(providerSubId: string, e: unknown): Promise<void> {
+    if (isMissing(e)) return;
+    const s = await this.stripe.subscriptions.retrieve(providerSubId).catch((r: unknown) => (isMissing(r) ? null : undefined));
+    if (s === null || s?.status === 'canceled' || s?.status === 'incomplete_expired') return;
+    throw e;
   }
   async expireCheckout(i: { sessionId: string }) {
     // sesja już opłacona albo wygasła (400 „not in an expirable state”) albo nieznana (404): nic do zamknięcia
@@ -131,3 +151,7 @@ export class StripePaymentProvider implements PaymentProvider {
     return { id: ev.id, type: ev.type, created: new Date(ev.created * 1000), raw: ev };
   }
 }
+
+/** Stripe: obiektu nie ma (404 albo `resource_missing`). */
+const isMissing = (e: unknown): boolean =>
+  typeof e === 'object' && e !== null && (('statusCode' in e && e.statusCode === 404) || ('code' in e && e.code === 'resource_missing'));

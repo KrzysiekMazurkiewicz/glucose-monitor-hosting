@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Ajv } from 'ajv';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -6,7 +5,7 @@ import { parse } from 'yaml';
 import { withTx } from '../../src/db.js';
 import { pollTelegram } from '../../src/services/alerts.js';
 import { eraseAccount } from '../../src/services/retention.js';
-import { CHANNELS_ENV, createHarness, PUSH_ENV, TEST_VAPID, type Harness } from '../helpers/harness.js';
+import { CHANNELS_ENV, checkoutPerson, createHarness, PUSH_ENV, TEST_VAPID, type Harness } from '../helpers/harness.js';
 
 /*
  * Pierwsze kroki (GET/PUT /v1/me/onboarding, POST /v1/me/onboarding/no-data-alarm): postęp wylicza serwer z prawdziwych danych (P3: odczyt z ostatnich 24 h,
@@ -39,8 +38,9 @@ function conforms(json: unknown): void {
 const free = (subdomain: string) => ({ planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card', settings: { units: 'mg/dl' } });
 
 async function person(hh: Harness, token: string, subdomain: string) {
-  const r = await hh.api('POST', '/v1/checkout', { token, headers: { 'idempotency-key': randomUUID() }, body: free(subdomain) });
-  expect(r.status).toBe(202);
+  // kolejna osoba tego samego konta: okres próbny jest jeden na konto (AUD-058), więc płatny Standard opłacony od razu (201)
+  const r = await checkoutPerson(hh, token, free(subdomain));
+  expect([202, 201]).toContain(r.status);
   await hh.queue.drain();
   hh.clock.advance(1000); // ten sam created_at rozstrzygałby kolejność osób losowym UUID
   return { subscriptionId: r.json.subscriptionId as string, instanceId: r.json.instanceId as string, subdomain };

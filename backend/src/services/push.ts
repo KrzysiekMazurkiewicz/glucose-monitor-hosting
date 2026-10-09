@@ -16,11 +16,11 @@ import { ProblemError } from './errors.js';
  * - Walidacja (422, nigdy 500): endpoint to adres usługi push przeglądarki (domain/push-endpoint.ts: FCM, Mozilla, Apple, WNS; https, ASCII, bez portu
  *   i danych logowania), bo serwer będzie na niego POST-ował; klucze to 87 i 22 znaki base64url, a `p256dh` musi być punktem krzywej P-256. Konto ma najwyżej MAX_PUSH_DEVICES urządzeń
  *   (przy zapisie ponad limit wypada najdawniej widziane).
- * - DELETE /v1/me/push-subscriptions z tym samym endpointem usuwa subskrypcję (wylogowanie, cofnięta zgoda). Cudzy endpoint = 204 bez zmian.
+ * - DELETE /v1/me/push-subscriptions z tym samym endpointem usuwa subskrypcję (wylogowanie z „Wyłącz alarmy”, cofnięta zgoda). Cudzy endpoint = 204 bez zmian.
  * - Pierwsze kroki › „Zainstaluj aplikację” liczy subskrypcje konta (P3). Bez kompletu kluczy VAPID (config) trasy odpowiadają 409 `push_not_configured`.
  * - Alarmy (P15): to są jedyne urządzenia, na które idzie push. Zapis subskrypcji zakłada też kanał push właściciela konta w alert_channels
- *   (odbiorca-właściciel, `ensurePushChannel`), a usunięcie ostatniego urządzenia zdejmuje ten kanał (`prunePushChannel`). Sama wysyłka
- *   (VAPID + aes128gcm) to infra/web-push.ts, wołana z alerts.ts; 404 / 410 z usługi push usuwa urządzenie stąd.
+ *   (odbiorca-właściciel, `ensurePushChannel`), a po usunięciu ostatniego urządzenia kanał zostaje z ustawieniami jako „bez urządzeń” (`prunePushChannel`,
+ *   AUD-026). Sama wysyłka (VAPID + aes128gcm) to infra/web-push.ts, wołana z alerts.ts; 404 / 410 z usługi push usuwa urządzenie stąd.
  * - Audyt bez endpointu (adres u dostawcy push jest nieodgadywalnym tokenem, nie ma czego logować).
  */
 
@@ -86,7 +86,7 @@ export async function savePushSubscription(ctx: Ctx, accountId: string, b: PushS
   assertConfigured(ctx);
   const now = ctx.clock.now();
   const out = await withTx(ctx.db, async (tx) => {
-    // ta sama przeglądarka mogła być zapisana na inne konto: tamto traci urządzenie (a z ostatnim – kanał push właściciela)
+    // ta sama przeglądarka mogła być zapisana na inne konto: tamto traci urządzenie (z ostatnim jego kanał push zostaje „bez urządzeń”)
     const before = (await tx.query('SELECT account_id FROM push_subscriptions WHERE endpoint=$1 FOR UPDATE', [b.endpoint])).rows[0] as { account_id: string } | undefined;
     // warunek w DO UPDATE (a nie tylko odczyt powyżej) trzyma regułę także przy dwóch równoległych zapisach tego samego endpointu
     const r = await tx.query(

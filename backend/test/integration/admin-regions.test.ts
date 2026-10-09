@@ -96,7 +96,9 @@ describe('GET /v1/admin/regions', () => {
     expect((await addPersonLike(p1.instanceId, 'deleted', 'gone')).rowCount).toBe(1);
     const eu = regionItem(await regionsOf(a.token), 'eu-central');
     expect(eu.people).toEqual({ total: 5, requested: 0, waitlisted: 1, provisioning: 1, running: 1, stopped: 1, failed: 1 });
-    expect(eu.clients).toBe(4);
+    // PR-20 (AUD-253): klient to konto z osobą w statusie zajmującym miejsce (SLOT_STATUSES): p1 (działa i w toku) i p2 (zatrzymana); p3 (failed) i p4 (waitlisted) jeszcze nie.
+    // Wcześniej liczyły się wszystkie nieusunięte instancje, więc było tu 4.
+    expect(eu.clients).toBe(2);
     expect(eu.seats.taken).toBe(3); // running + stopped + provisioning; waitlisted and failed hold no seat
   });
 

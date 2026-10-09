@@ -6,17 +6,21 @@ import { useApi } from '@/api/context';
 import type { SharedViewDto } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
+import { isStale, POLL_MS, usePublicPoll } from './publicPoll';
 import { shareText, type ShareText } from './shareText';
 import { fmtValue } from './TeacherPage';
 import { fill } from './text';
 
 /*
  * The read-only view of a link from Udostępnianie – /v/:token, no login, GET /v1/share/:token (every minute for
- * „current glucose”). A PIN-protected link asks for the PIN first; the PIN goes in the X-Share-Pin header only.
+ * „current glucose”). A PIN-protected link asks for the PIN first; the PIN goes in the X-Share-Pin header only
+ * (as many digits as `pinLength` says: 6, or 4 on a link made before AUD-078). After the third lock the link is off until its owner unlocks it.
  * `now`: the value with its arrow, the state and a 3-hour chart. `report`: 14 days – time in ranges, average,
  * GMI, CV and the AGP – printable for the doctor.
+ * Never a green card the answers no longer back (AUD-021): a reading older than 20 minutes, or no successful refresh for as long, turns the state grey;
+ * a failed refresh shows a banner with the time of the last good one; 404 and 410 are "this link does not work" and drop the data; the footer shows
+ * when the data was last fetched.
  */
 
 const ARROW: Record<string, string> = { DoubleUp: '⇈', SingleUp: '↑', FortyFiveUp: '↗', Flat: '→', FortyFiveDown: '↘', SingleDown: '↓', DoubleDown: '⇊' };
@@ -35,17 +39,29 @@ function ago(iso: string | null, now: number, S: ShareText): string {
   return m < 1 ? S.v.ago.now! : m < 90 ? fill(S.v.ago.min!, { n: m }) : fill(S.v.ago.h!, { n: Math.round(m / 60) });
 }
 
+/** the state the server would send for a reading that old: grey, no number */
+function asStale(v: SharedViewDto): SharedViewDto {
+  const c = v.current;
+  return v.scope === 'now' && (c.status === 'ok' || c.status === 'low' || c.status === 'high') ? { ...v, current: { ...c, status: 'stale', value: null, delta5: null } } : v;
+}
+
 export function SharedViewPage() {
   const { token = '' } = useParams();
+  // keyed by the link: its PIN and its last good view never reach another link
+  return <SharedView key={token} token={token} />;
+}
+
+function SharedView({ token }: { token: string }) {
   const { i18n } = useTranslation();
   const lang = i18n.language;
   const S = shareText(lang);
   const api = useApi();
   const [pin, setPin] = useState<string | null>(null);
-  const [tick, setTick] = useState(0);
-  const [now, setNow] = useState(() => Date.now());
-  const data = useAsync<SharedViewDto>((signal) => api.getSharedView(token, pin, { signal }), [api, token, pin, tick]);
-  const v = data.data;
+  const poll = usePublicPoll<SharedViewDto>((signal) => api.getSharedView(token, pin, { signal }), [api, token, pin], {
+    // the report does not change by the minute; the current glucose does
+    every: ({ view }) => (view?.scope === 'now' ? POLL_MS : null),
+    passThrough: (p) => p.code === 'pin_required' || p.code === 'pin_invalid' || p.code === 'pin_locked',
+  });
   useEffect(() => {
     const metas = [['robots', 'noindex'], ['referrer', 'no-referrer']].map(([name, content]) => {
       const m = document.createElement('meta');
@@ -56,42 +72,35 @@ export function SharedViewPage() {
     });
     return () => metas.forEach((m) => m.remove());
   }, []);
-  useEffect(() => {
-    // the report does not change by the minute; the current glucose does
-    if (v?.scope !== 'now') return undefined;
-    const id = window.setInterval(() => { setTick((x) => x + 1); setNow(Date.now()); }, 60_000);
-    return () => window.clearInterval(id);
-  }, [v?.scope]);
 
-  const code = data.status === 'error' ? data.error?.code : undefined;
-  const status = data.status === 'error' ? data.error?.status : undefined;
-  // a revoked / expired link or a PIN problem wins over the last data shown (useAsync keeps it on error);
-  // only a failed refresh (network) keeps the last view, with a note
+  const { view: v, okAt, now } = poll;
+  const code = poll.refused?.code;
+  // a PIN problem wins over the last data shown; a revoked / expired link (404, 410) wins over everything; only a failed refresh keeps the last view, with a note
   const askPin = code === 'pin_required' || code === 'pin_invalid';
   const locked = code === 'pin_locked';
-  const gone = status === 404;
-  const failed = data.status === 'error' && !askPin && !locked && !gone;
+  const shown = v && isStale(v.current.at, okAt, now) ? asStale(v) : v;
   const day = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'long', year: 'numeric' });
+  const time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' });
 
   return (
     <main className={cn('mx-auto flex min-h-screen w-full flex-col gap-4 bg-background px-4 py-6 text-foreground print:max-w-none print:p-0', v?.scope === 'report' ? 'max-w-[880px]' : 'max-w-[560px]')} data-testid="shared-page">
-      {askPin ? (
-        <PinForm S={S} wrong={code === 'pin_invalid'} triesLeft={data.error?.triesLeft} onPin={(p) => { setPin(p); setTick((x) => x + 1); }} />
-      ) : locked ? (
-        <Notice title={S.v.pinH} text={S.v.locked} testId="shared-locked" />
-      ) : gone ? (
+      {poll.gone ? (
         <Notice title={S.v.gone} text={S.v.goneP} testId="shared-gone" />
-      ) : failed && !v ? (
-        <section className="rounded-[22px] bg-surface2 p-8 text-center" role="alert"><b className="block text-[1.2rem]">{S.v.stale}</b><p className="m-0 mt-2 text-muted">{S.v.offline}</p><button type="button" className="mt-3 rounded-[10px] border border-border bg-surface px-4 py-2 font-semibold" onClick={data.reload}>{S.v.retry}</button></section>
-      ) : !v ? (
+      ) : askPin ? (
+        <PinForm S={S} wrong={code === 'pin_invalid'} triesLeft={poll.refused?.triesLeft} length={poll.refused?.pinLength ?? 4} onPin={(p) => { setPin(p); poll.reload(); }} />
+      ) : locked ? (
+        poll.refused?.blocked ? <Notice title={S.v.blockedH} text={S.v.blocked} testId="shared-blocked" /> : <Notice title={S.v.pinH} text={S.v.locked} testId="shared-locked" />
+      ) : !shown && poll.offline ? (
+        <section className="rounded-[22px] bg-surface2 p-8 text-center" role="alert"><b className="block text-[1.2rem]">{S.v.stale}</b><p className="m-0 mt-2 text-muted">{S.v.offline}</p><button type="button" className="mt-3 rounded-[10px] border border-border bg-surface px-4 py-2 font-semibold" disabled={poll.loading} onClick={poll.reload}>{S.v.retry}</button></section>
+      ) : !shown ? (
         <div className="h-64 animate-pulse rounded-[22px] bg-surface2" aria-hidden="true" />
       ) : (
         <>
-          {failed ? <p className="m-0 rounded-[10px] bg-[#FBEFD9] px-3 py-2 text-center text-[0.85rem] text-[#7A4508] dark:bg-[#3A2E14] dark:text-[#F7CB84]" role="alert" data-testid="shared-offline">{S.v.offline}</p> : null}
-          {v.scope === 'now' ? <NowView v={v} S={S} lang={lang} now={now} /> : <ReportView v={v} S={S} lang={lang} />}
+          {poll.offline ? <p className="m-0 rounded-[10px] bg-[#FBEFD9] px-3 py-2 text-center text-[0.85rem] text-[#7A4508] dark:bg-[#3A2E14] dark:text-[#F7CB84]" role="alert" data-testid="shared-offline">{fill(S.v.refreshFailed, { time: time.format(okAt) })}</p> : null}
+          {shown.scope === 'now' ? <NowView v={shown} S={S} lang={lang} now={now} okAt={okAt} /> : <ReportView v={shown} S={S} lang={lang} />}
           <footer className="flex flex-col gap-1 text-center text-[0.75rem] text-muted">
             <span>{S.v.sharedBy}</span>
-            {v.expiresAt ? <span>{fill(S.v.validUntil, { date: day.format(Date.parse(v.expiresAt)) })}</span> : null}
+            {shown.expiresAt ? <span>{fill(S.v.validUntil, { date: day.format(Date.parse(shown.expiresAt)) })}</span> : null}
             <span>{S.v.foot}</span>
           </footer>
         </>
@@ -104,18 +113,18 @@ function Notice({ title, text, testId }: { title: string; text: string; testId: 
   return <section className="rounded-[22px] bg-surface2 p-8 text-center" data-testid={testId}><b className="block text-[1.3rem]">{title}</b><p className="m-0 mt-2 text-muted">{text}</p></section>;
 }
 
-function PinForm({ S, wrong, triesLeft, onPin }: { S: ShareText; wrong: boolean; triesLeft: number | undefined; onPin: (p: string) => void }) {
+function PinForm({ S, wrong, triesLeft, length, onPin }: { S: ShareText; wrong: boolean; triesLeft: number | undefined; length: number; onPin: (p: string) => void }) {
   const [value, setValue] = useState('');
   return (
     <section className="flex flex-col items-center gap-3 rounded-[22px] bg-surface2 p-8 text-center" data-testid="shared-pin">
       <span className="grid h-12 w-12 place-items-center rounded-full bg-primary-soft text-primary"><Lock aria-hidden="true" className="h-6 w-6" /></span>
       <h1 className="m-0 text-[1.3rem]">{S.v.pinH}</h1>
       <p className="m-0 max-w-[360px] text-muted">{S.v.pinP}</p>
-      <form className="flex flex-wrap items-end justify-center gap-2" onSubmit={(e) => { e.preventDefault(); if (/^\d{4}$/.test(value)) onPin(value); }}>
-        <label className="grid gap-1 text-left text-[0.8rem] font-semibold">{S.v.pinLabel}
-          <Input value={value} onChange={(e) => setValue(e.target.value.replace(/\D/g, '').slice(0, 4))} inputMode="numeric" autoComplete="one-time-code" maxLength={4} className="w-32 text-center font-mono text-[1.4rem] tracking-[0.3em]" data-testid="shared-pin-input" />
+      <form className="flex flex-wrap items-end justify-center gap-2" onSubmit={(e) => { e.preventDefault(); if (value.length === length) onPin(value); }}>
+        <label className="grid gap-1 text-left text-[0.8rem] font-semibold">{fill(S.v.pinLabel, { n: length })}
+          <Input value={value} onChange={(e) => setValue(e.target.value.replace(/\D/g, '').slice(0, length))} inputMode="numeric" autoComplete="one-time-code" maxLength={length} className="w-40 text-center font-mono text-[1.4rem] tracking-[0.3em]" data-testid="shared-pin-input" />
         </label>
-        <Button type="submit" disabled={value.length !== 4} data-testid="shared-pin-go">{S.v.pinGo}</Button>
+        <Button type="submit" disabled={value.length !== length} data-testid="shared-pin-go">{S.v.pinGo}</Button>
       </form>
       {wrong ? <p className="m-0 text-[0.9rem] font-semibold text-[#B42A2A]" role="alert">{triesLeft !== undefined ? fill(S.v.pinWrong, { n: triesLeft }) : S.v.pinWrongNoCount}</p> : null}
     </section>
@@ -124,7 +133,7 @@ function PinForm({ S, wrong, triesLeft, onPin }: { S: ShareText; wrong: boolean;
 
 /* ------------------------------------------------------------------ current glucose */
 
-function NowView({ v, S, lang, now }: { v: SharedViewDto; S: ShareText; lang: string; now: number }) {
+function NowView({ v, S, lang, now, okAt }: { v: SharedViewDto; S: ShareText; lang: string; now: number; okAt: number }) {
   const c = v.current;
   const value = c.value !== null && (c.status === 'ok' || c.status === 'low' || c.status === 'high') ? `${fmtValue(c.value, v.units, lang)} ${c.direction ? ARROW[c.direction] ?? '' : ''}` : null;
   const head = S.v[c.status];
@@ -143,7 +152,7 @@ function NowView({ v, S, lang, now }: { v: SharedViewDto; S: ShareText; lang: st
           <Chart pts={v.chart} now={now} label={S.v.chartLabel} />
         </section>
       ) : null}
-      <p className="m-0 text-center text-[0.75rem] text-muted">{fill(S.v.refreshed, { time: time.format(now) })}</p>
+      <p className="m-0 text-center text-[0.75rem] text-muted" data-testid="shared-refreshed">{fill(S.v.refreshed, { time: time.format(okAt) })}</p>
     </>
   );
 }

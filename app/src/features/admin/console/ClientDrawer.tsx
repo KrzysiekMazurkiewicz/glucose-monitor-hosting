@@ -1,31 +1,36 @@
-import { Loader2, Mail, Pause, Play, Trash2 } from 'lucide-react';
+import { Mail, Pause, Play, RotateCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { AdminClientDto, ProblemDetails } from '@/api/types';
+import type { AdminClientDto, AdminCustomerDto, ProblemDetails } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/lib/async';
 import { countryName } from '@/lib/countries';
 import { formatDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
 import { initialsOf } from './Clients';
+import { DeleteAccountDialog } from './DeleteAccountDialog';
+import { useFocusReturn } from './dialogParts';
 import { STATE_DOT } from './Resources';
-import { agoText, btnGhost, mb, money, mono, Pill, plural, Section, STATUS_TONE, statusOf, useConsole } from './shared';
+import { agoText, btnGhost, mb, money, mono, Pill, plural, Problem, Section, STATUS_TONE, statusOf, useConsole } from './shared';
+import { SuspendDialog } from './SuspendDialog';
 
 /* the client drawer: facts, people and instances, logins 14 days, payments, the admin note and the account actions */
 
 export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: string; onClose: () => void }) {
   const { t } = useTranslation();
-  const { T, lang, customers, grants, activity, openGrant, reloadAll } = useConsole();
+  const { T, lang, grants, activity, epoch, openGrant, reloadAll } = useConsole();
   const api = useApi();
   const { toast } = useLive();
-  const c = customers.data?.find((x) => x.id === subscriptionId);
+  // the row of this person, asked for by id: the list of the Clients screen is one page of a search, and the drawer opens from anywhere (?client= in the address)
+  const row = useAsync<AdminCustomerDto | null>((signal) => api.listAdminCustomerPage({ subscriptionId, status: 'all', limit: 1 }, { signal }).then((p) => p.items[0] ?? null), [api, subscriptionId, epoch]);
+  const c = row.data ?? undefined;
   const detail = useAsync<AdminClientDto>((signal) => api.getAdminClient(subscriptionId, { signal }), [api, subscriptionId]);
   const [note, setNote] = useState<{ sub: string; v: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -34,10 +39,10 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
   const a = activity.data?.perSubscription[subscriptionId];
   const grant = grants.data?.find((g) => g.subscriptionId === subscriptionId);
   const [now] = useState(() => Date.now());
-  // "Delete account": the dialog is open for this subscription; the typed e-mail must match the account
-  const [del, setDel] = useState<{ sub: string; typed: string } | null>(null);
-  const [delBusy, setDelBusy] = useState(false);
-  const [delProblem, setDelProblem] = useState<ProblemDetails | null>(null);
+  // the confirmation dialogs, each for the subscription it was opened on; each reads what it will do from the server when it opens
+  const [del, setDel] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<{ sub: string; mode: 'suspend' | 'resume' } | null>(null);
+  const focus = useFocusReturn();
 
   async function act(fn: () => Promise<unknown>, msg: string) {
     setBusy(true);
@@ -54,19 +59,20 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
     }
   }
 
-  async function deleteAccount(email: string, typed: string) {
-    setDelBusy(true);
-    setDelProblem(null);
+  /** POST /v1/admin/subscriptions/{id}/retry-provisioning: a set-up that failed (after a payment) starts again; reloads also when the server refuses (somebody was first) */
+  async function retryProvisioning() {
+    if (busy) return;
+    setBusy(true);
+    setProblem(null);
     try {
-      await api.deleteCustomerAccount(subscriptionId, typed);
-      toast(fill(T.del.done, { email }));
-      setDel(null);
-      reloadAll();
-      onClose();
+      await api.retryAdminProvisioning(subscriptionId);
+      toast(T.retryProvDone);
     } catch (e) {
-      setDelProblem(toProblem(e));
+      setProblem(toProblem(e));
     } finally {
-      setDelBusy(false);
+      setBusy(false);
+      reloadAll();
+      detail.reload();
     }
   }
 
@@ -78,7 +84,7 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
         data-testid="admin-client"
         className="bottom-0 left-auto right-0 top-0 h-dvh max-h-dvh w-full max-w-[560px] translate-x-0 translate-y-0 content-start gap-5 rounded-none sm:rounded-l-xl"
       >
-        {!c ? <Section a={customers} T={T}>{() => <p className="m-0 text-muted">{T.noClients}</p>}</Section> : (() => {
+        {!c ? (row.status === 'error' ? <Problem problem={row.error} onRetry={row.reload} T={T} /> : row.status === 'loading' ? <Skeleton className="h-32 w-full" /> : <p className="m-0 text-muted">{T.noClients}</p>) : (() => {
           const st = statusOf(c, grants.data);
           const susp = c.accountStatus === 'suspended';
           const refundSum = c.unrefundedPayments.reduce((s, p) => s + p.amountMinor, 0);
@@ -110,6 +116,11 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
                   <b>{T.grantActive}</b> {fill(grant.until ? T.grantLine : T.grantLineForever, { plan: T.plans[grant.plan], people: plural(T.people, grant.people, lang), reason: T.reasons[grant.reason], until: grant.until ? formatDate(grant.until, lang) : '' })}
                 </p>
               ) : null}
+              {c.provisioningFailed ? (
+                <p className="m-0 rounded-xl border border-[#EBC3C3] bg-[#FDF1F1] px-4 py-3 text-[0.8rem] text-[#8A2020] dark:border-[#6b2f2f] dark:bg-[#2a1717] dark:text-[#FF8A7A]" data-testid="adm-prov-failed">
+                  <b>{T.status.provisionFailed}.</b> {T.provFailedP}
+                </p>
+              ) : null}
               {c.paidWhileAdminSuspended ? (
                 <p className="m-0 rounded-xl border border-[#EBD3A6] bg-[#FDF8EE] px-4 py-3 text-[0.8rem] text-[#7A4A0C] dark:border-[#6b5428] dark:bg-[#2a2416] dark:text-[#F0C987]">
                   <b>{t('a_refund_badge')}</b>{refundSum ? ` · ${money(refundSum, c.unrefundedPayments[0]!.currency, lang)}` : ''} — {t('a_refund_p')}
@@ -120,51 +131,31 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
               </dl>
               <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={() => openGrant(c.id)} className={cn(btnGhost, 'border-[#C9BEE3] text-[#5B4A8A] dark:text-[#C9BEE3]')}>{T.grant}</button>
+                {c.provisioningFailed ? (
+                  <Button size="sm" variant="primary" disabled={busy} onClick={() => void retryProvisioning()} data-testid="adm-retry-provisioning">
+                    <RotateCw aria-hidden="true" className="h-4 w-4" />
+                    {T.retryProv}
+                  </Button>
+                ) : null}
                 <a href={`mailto:${c.email}`} className={cn(btnGhost, 'inline-flex items-center gap-1.5 text-foreground no-underline')}><Mail aria-hidden="true" className="h-4 w-4" />{T.sendMail}</a>
                 <Button
                   size="sm"
                   variant={susp ? 'primary' : 'outlineDanger'}
                   disabled={busy}
-                  onClick={() => {
-                    // a customer suspended by an admin is released with /unsuspend, one suspended for non-payment with /resume
-                    const who = c.subdomain ? `${c.email} (${c.subdomain})` : c.email;
-                    void act(() => (susp ? api.resumeCustomer(c.id, c.suspendedByAdmin) : api.suspendCustomer(c.id)), susp ? t('a_resumed', { n: who }) : t('a_suspended', { n: who }));
-                  }}
+                  onClick={(ev) => { focus.remember(ev.currentTarget); setConfirm({ sub: c.id, mode: susp ? 'resume' : 'suspend' }); }}
                   aria-label={`${susp ? t('a_resume') : t('a_suspend')}: ${c.email}${c.subdomain ? ` (${c.subdomain})` : ''}`}
                   data-testid={`adm-${c.subdomain}`}
                 >
                   {susp ? <Play aria-hidden="true" className="h-4 w-4" /> : <Pause aria-hidden="true" className="h-4 w-4" />}
                   {susp ? t('a_resume') : t('a_suspend')}
                 </Button>
-                <Button size="sm" variant="outlineDanger" disabled={busy || delBusy} onClick={() => { setDelProblem(null); setDel({ sub: c.id, typed: '' }); }} data-testid="adm-delete-account">
+                <Button size="sm" variant="outlineDanger" disabled={busy} onClick={(ev) => { focus.remember(ev.currentTarget); setDel(c.id); }} data-testid="adm-delete-account">
                   <Trash2 aria-hidden="true" className="h-4 w-4" />
                   {T.del.btn}
                 </Button>
               </div>
-              {(() => {
-                const typed = del?.sub === c.id ? del.typed : '';
-                const matches = typed.trim().toLowerCase() === c.email.toLowerCase();
-                const people = customers.data?.filter((x) => x.email === c.email).length ?? 1;
-                return (
-                  <Dialog open={del?.sub === c.id} onOpenChange={(o) => { if (!o && !delBusy) setDel(null); }}>
-                    <DialogContent title={fill(T.del.h, { email: c.email })} data-testid="adm-delete-dialog">
-                      <p className="m-0 text-[0.875rem]">{fill(T.del.p, { people: String(people) })}</p>
-                      <label className="flex flex-col gap-1.5 text-[0.8rem] font-semibold">
-                        {T.del.type}
-                        <Input value={typed} autoComplete="off" spellCheck={false} placeholder={c.email} onChange={(e) => setDel({ sub: c.id, typed: e.target.value })} data-testid="adm-delete-email" />
-                      </label>
-                      {delProblem ? <ProblemAlert problem={delProblem} title={t('a_action_failed')} className="mb-0!" /> : null}
-                      <div className="flex flex-wrap justify-end gap-3">
-                        <DialogClose asChild><Button variant="secondary" disabled={delBusy}>{t('cancel')}</Button></DialogClose>
-                        <Button variant="danger" disabled={!matches || delBusy} onClick={() => void deleteAccount(c.email, typed)} data-testid="adm-delete-confirm">
-                          {delBusy ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
-                          {T.del.confirm}
-                        </Button>
-                      </div>
-                    </DialogContent>
-                  </Dialog>
-                );
-              })()}
+              {del === c.id ? <DeleteAccountDialog key={c.id} subscriptionId={c.id} email={c.email} onClose={() => { setDel(null); focus.restore(); }} onDone={() => { setDel(null); onClose(); }} /> : null}
+              {confirm?.sub === c.id ? <SuspendDialog key={`${c.id}:${confirm.mode}`} mode={confirm.mode} c={c} onClose={() => { setConfirm(null); focus.restore(); }} onDone={() => { setConfirm(null); reloadAll(); detail.reload(); focus.restore(); }} /> : null}
               {problem ? <ProblemAlert problem={problem} title={t('a_action_failed')} className="mb-0!" /> : null}
               <section aria-labelledby="adm-c-people" className="flex flex-col gap-2">
                 <h3 id="adm-c-people" className="m-0 text-[0.875rem] font-extrabold">{T.peopleH}</h3>

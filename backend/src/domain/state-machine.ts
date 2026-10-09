@@ -53,7 +53,9 @@ export type Effect =
   | 'set_retention'
   | 'send_deletion_warning'
   | 'set_gdpr_deadline'
-  | 'cancel_provider_subscription' // zatrzymaj rozliczanie u dostawcy (RODO / usunięcie)
+  | 'cancel_provider_subscription' // zatrzymaj rozliczanie u dostawcy (RODO / usunięcie); trwała kolejka provider_cancellations
+  | 'pause_provider_billing' // wstrzymaj pobieranie u dostawcy (nieudane zakładanie po wpłacie)
+  | 'resume_provider_billing' // wznów pobieranie wstrzymane przez pause_provider_billing (instancja działa)
   | 'set_admin_suspension' // ustaw suspended_by_admin=true
   | 'clear_dunning' // czyści też suspended_by_admin
   | 'purge_instance'
@@ -108,8 +110,8 @@ export const TRANSITIONS: Record<SubStatus, Partial<Record<SubEvent, Rule>>> = {
   },
   provisioning: {
     PAYMENT_SUCCEEDED: STAY('provisioning'), // duplikat dowodu płatności (np. checkout.completed po invoice.paid)
-    PROVISION_OK: T('active', ['mark_ready']),
-    PROVISION_FAILED: T('failed', ['rollback_done']),
+    PROVISION_OK: T('active', ['mark_ready', 'resume_provider_billing']),
+    PROVISION_FAILED: T('failed', ['rollback_done', 'pause_provider_billing']),
     GDPR_DELETE_REQUESTED: T('scheduled_deletion', ['set_gdpr_deadline', 'cancel_provider_subscription']),
   },
   failed: {
@@ -147,7 +149,7 @@ export const TRANSITIONS: Record<SubStatus, Partial<Record<SubEvent, Rule>>> = {
     SUBSCRIPTION_ENDED: STAY('scheduled_deletion'),
     PAYMENT_OVERDUE: STAY('scheduled_deletion'),
     GDPR_DELETE_REQUESTED: { to: 'scheduled_deletion', noop: false, effects: ['set_gdpr_deadline', 'cancel_provider_subscription'] },
-    DELETION_DUE: T('deleted', ['purge_instance'], deletionDue),
+    DELETION_DUE: T('deleted', ['purge_instance', 'cancel_provider_subscription'], deletionDue),
   },
   deleted: {},
 };

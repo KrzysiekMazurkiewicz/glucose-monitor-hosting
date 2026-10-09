@@ -519,11 +519,18 @@ describe('500 internal_error (openapi Problem.code)', () => {
 });
 
 describe('mock: several Nightscout instances per account (backend: one subscription each)', () => {
-  const order = (api: MockApi, subdomain: string) =>
-    api.checkout({ planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card' }, `multi-${subdomain}-0001`);
+  const order = (api: MockApi, subdomain: string, planId = 'trial-14d') =>
+    api.checkout({ planId, subdomain, apiSecret: 'free-secret-1234567', method: 'card' }, `multi-${subdomain}-0001`);
+  /** another person of the account: one free trial per account (AUD-058), so a paid plan, paid at once (the "webhook" settles it on the next read) */
+  const orderPaid = async (api: MockApi, subdomain: string) => {
+    const r = await order(api, subdomain, 'standard-month-eur');
+    api.completeCheckout(r.payment.checkoutUrl?.split('/').pop() ?? '', 'approve');
+    await api.getMe();
+    return r;
+  };
 
   it('a second checkout adds an instance; GET /me lists both, subscriptionId selects one; the limit is 5', async () => {
-    const db = emptyDb({ latencyMs: 0 });
+    const db = emptyDb({ latencyMs: 0, confirmMs: 0 });
     seedCustomer(db);
     const api = new MockApi(db, () => undefined);
     const first = (await api.getMe()).subscription!.id;
@@ -535,7 +542,7 @@ describe('mock: several Nightscout instances per account (backend: one subscript
     expect((await api.cancelSubscription(first)).cancelAtPeriodEnd).toBe(true);
     expect((await api.getSubscription({ subscriptionId: r.subscriptionId })).cancelAtPeriodEnd).toBe(false);
     await expect(api.getSubscription({ subscriptionId: 'sub_nope' })).rejects.toMatchObject({ problem: { status: 404 } });
-    for (const sd of ['third-one', 'fourth-one', 'fifth-one']) await order(api, sd);
+    for (const sd of ['third-one', 'fourth-one', 'fifth-one']) await orderPaid(api, sd);
     await expect(order(api, 'sixth-one')).rejects.toMatchObject({ problem: { status: 409, code: 'instance_limit_reached', limit: 5 } });
   });
 

@@ -58,6 +58,19 @@ export async function authenticateSession(ctx: Ctx, token: string, failCode: 'un
   };
 }
 
+/**
+ * Sam podpis (HS256) i termin JWT sesji wg zegara domeny, bez bazy – te same opcje co w authenticateSession. Klucz limitu żądań per sesja
+ * (src/api/rate-budgets.ts, AUD-011): token, którego ten serwer nie podpisał, nie dostaje własnego licznika. Wylogowania ani usunięcia konta nie sprawdza.
+ */
+export function sessionTokenSigned(ctx: { config: Pick<Ctx['config'], 'jwtSecret'>; clock: Ctx['clock'] }, token: string): boolean {
+  try {
+    jwt.verify(token, ctx.config.jwtSecret, { algorithms: ['HS256'], clockTimestamp: Math.floor(ctx.clock.now().getTime() / 1000) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function loginWithPassword(ctx: Ctx, email: string, password: string, totp?: string, asAdmin = false) {
   const a = (await ctx.db.query('SELECT * FROM accounts WHERE lower(email)=lower($1) AND deleted_at IS NULL', [email])).rows[0];
   const ok = await verifyPassword(a?.password_hash ?? DUMMY_HASH, password);

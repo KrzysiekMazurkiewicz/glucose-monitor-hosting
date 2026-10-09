@@ -6,7 +6,7 @@ import { evaluateAlerts, flushAlerts, pollTelegram } from '../../src/services/al
 import { pollGlucose } from '../../src/services/glucose.js';
 import { eraseAccount, runRetention } from '../../src/services/retention.js';
 import { sendNightReports } from '../../src/services/shifts.js';
-import { CHANNELS_ENV, createHarness, type Harness } from '../helpers/harness.js';
+import { CHANNELS_ENV, checkoutPerson, createHarness, type Harness } from '../helpers/harness.js';
 
 let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
@@ -215,7 +215,7 @@ describe('Udostępnianie (Opieka › Udostępnianie)', () => {
 
     // PIN
     const p = await h.api('POST', `/v1/me/share${q}`, { token: a.token, body: { label: 'dr Nowak', scope: 'report', days: null, pin: true } });
-    expect(p.json.pin).toMatch(/^\d{4}$/);
+    expect(p.json.pin).toMatch(/^\d{6}$/); // PR-24 (AUD-078): nowe linki mają PIN 6-cyfrowy (stare 4-cyfrowe: share-pin.test.ts)
     expect(p.json.link).toMatchObject({ hasPin: true, expiresAt: null });
     const ptok = (p.json.link.url as string).split('/v/')[1]!;
     expect((await h.api('GET', `/v1/share/${ptok}`)).json.code).toBe('pin_required');
@@ -361,8 +361,9 @@ describe('RODO art. 9: dyżury i udostępnianie', () => {
     expect(a.status).toBe(202);
     await h.queue.drain();
     h.clock.advance(1000);
-    const b = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': randomUUID() }, body: body(`p2${Math.random().toString(36).slice(2, 6)}`) });
-    expect(b.status).toBe(202);
+    // druga osoba tego samego konta: okres próbny jest jeden na konto (AUD-058), więc płatny Standard opłacony od razu
+    const b = await checkoutPerson(h, u.token, body(`p2${Math.random().toString(36).slice(2, 6)}`));
+    expect(b.status).toBe(201);
     await h.queue.drain();
     expect((await h.api('PUT', '/v1/me/shifts', { token: u.token, body: { enabled: true, week: Array.from({ length: 7 }, () => ({ day: null, night: null })) } })).status).toBe(200);
     for (const [sub, label] of [[a.json.subscriptionId, 'A'], [b.json.subscriptionId, 'B']] as const) {

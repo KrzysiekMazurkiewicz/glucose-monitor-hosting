@@ -1161,6 +1161,8 @@ describe('QA-7 sekrety i szyfrowanie', () => {
     expect(await count(a, 'SELECT count(*) AS n FROM aaps_keys WHERE subscription_id=$1', [b.subscriptionId])).toBe(1);
     expect(existsSync(a.h.aaps.vault.buildDir(a.accountId, db.id))).toBe(true);
     await a.h.ctx.db.query(`UPDATE subscriptions SET status='scheduled_deletion', deletion_reason='gdpr', delete_after=$2 WHERE id=$1`, [b.subscriptionId, a.h.clock.now()]);
+    // B ma płatny Standard (okres próbny jest jeden na konto, AUD-058): purge po RODO najpierw zleca anulowanie u dostawcy i czeka na nie (PR-14), następny przebieg kasuje
+    expect(await purgeSubscription(a.h.ctx, b.subscriptionId)).toBe('waiting_for_provider');
     expect(await purgeSubscription(a.h.ctx, b.subscriptionId)).toBe('deleted');
     expect(existsSync(join(a.h.aaps.vault.root, 'apk', a.accountId))).toBe(false);
     expect(await count(a, 'SELECT count(*) AS n FROM aaps_keys WHERE account_id=$1', [a.accountId])).toBe(0);

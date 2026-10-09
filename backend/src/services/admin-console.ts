@@ -1,11 +1,12 @@
 import { hostLabelOf } from './host-label.js';
 import type { Ctx } from '../ctx.js';
-import { withTx } from '../db.js';
+import { withTx, type AfterCommit, type Tx } from '../db.js';
 import { SEATS_TECHNICAL_MAX, memoryBudgetInstances } from '../domain/capacity.js';
 import { BETA_SEATS_KEY, capacitySnapshot, readSeatsSetting, seatsFrozen } from '../orchestrator/capacity.js';
 import { audit } from './audit.js';
 import { revokeGrantFeatures, syncGrantFeatures, trialDaysOf } from './plans.js';
 import { ProblemError } from './errors.js';
+import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
 import { enqueueEmail } from './outbox.js';
 import { readHostMetrics } from './host-metrics.js';
 import { loadQueueModel, medianBuildMs } from './aaps/queue-model.js';
@@ -108,7 +109,11 @@ async function grantDto(ctx: Ctx, g: GrantRow, plans: PlanRow[]) {
 
 export async function adminListGrants(ctx: Ctx) {
   const plans = await plansOf(ctx);
-  const rows = (await ctx.db.query(`${grantSelect} WHERE s.status <> 'deleted' ORDER BY g.granted_at DESC, g.id`)).rows as GrantRow[];
+  // wygasły grant zostaje w bazie (podstawa karencji po jego końcu, endedGrantUntil), ale nie jest już aktywnym dostępem (AUD-182)
+  const rows = (await ctx.db.query(
+    `${grantSelect} WHERE s.status <> 'deleted' AND (g.until IS NULL OR g.until > $1) ORDER BY g.granted_at DESC, g.id`,
+    [ctx.clock.now()],
+  )).rows as GrantRow[];
   const out = [];
   for (const g of rows) out.push(await grantDto(ctx, g, plans));
   return out;
@@ -128,6 +133,33 @@ async function assertInstances(ctx: Ctx, subscriptionId: string, instanceIds: st
   }
 }
 
+/**
+ * Subskrypcja pod FOR UPDATE (kolejność blokad jak w schedulerze: subskrypcja, potem grant), której można nadać albo przedłużyć grant.
+ * Zamówienie bez wpłaty i nieudane zakładanie: nie ma czego chronić ani przywracać. Karta (subskrypcja cykliczna u dostawcy): grant nie
+ * wstrzymuje pobierania, więc klient płaciłby mimo „dostępu bez płatności” (AUD-024; wstrzymanie u dostawcy to osobne zadanie po PR-14).
+ */
+async function lockForGrant(tx: Tx, subscriptionId: string): Promise<SubRow> {
+  const sub = await lockSub(tx, subscriptionId);
+  if (!sub || sub.status === 'deleted') throw new ProblemError(404, 'subscription_not_found', 'No such subscription');
+  if (sub.status === 'pending_payment' || sub.status === 'failed') throw new ProblemError(409, 'grant_not_allowed', `Access cannot be granted from ${sub.status}`);
+  if (sub.billing_mode === 'recurring' && sub.provider_sub_id) {
+    throw new ProblemError(409, 'grant_recurring_not_supported', 'A grant does not pause automatic payments at the payment provider');
+  }
+  return sub;
+}
+
+/**
+ * Grant przywraca usługę klientowi zaległemu albo zawieszonemu z retencją (także po ostrzeżeniu o usunięciu) w tej samej transakcji (AUD-017):
+ * zdarzenie maszyny stanów czyści karencję i terminy retencji (clear_dunning) i wznawia kontener (reconcile_instance), więc po końcu grantu
+ * klient przechodzi zwykły cykl od początku. Zawieszenie przez admina zdejmuje ADMIN_RESUME (PAYMENT_SUCCEEDED je trzyma). Usuwania na
+ * żądanie klienta (RODO) maszyna stanów nie cofa: 409 i nic się nie zapisuje.
+ */
+async function restoreForGrant(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubRow, adminId: string): Promise<void> {
+  if (sub.status !== 'past_due' && sub.status !== 'suspended' && sub.status !== 'scheduled_deletion') return;
+  const r = await applyEvent(ctx, tx, after, sub, sub.suspended_by_admin ? 'ADMIN_RESUME' : 'PAYMENT_SUCCEEDED', { actor: { type: 'admin', id: adminId }, reason: 'grant' });
+  if (!r.applied) throw new ProblemError(409, 'grant_not_allowed', `Access cannot be granted from ${sub.status}`);
+}
+
 export async function adminCreateGrant(ctx: Ctx, adminId: string, body: {
   subscriptionId: string; plan: GrantPlan; instanceIds: string[] | null; months: 1 | 3 | 12 | null; reason: GrantReason; note?: string; notify: boolean;
 }) {
@@ -139,7 +171,8 @@ export async function adminCreateGrant(ctx: Ctx, adminId: string, body: {
   const until = body.months == null ? null : new Date(now.getTime() + body.months * MONTH);
   const note = body.note?.trim() ? body.note.trim() : null;
   const plans = await plansOf(ctx);
-  const row = await withTx(ctx.db, async (tx) => {
+  const row = await withTx(ctx.db, async (tx, after) => {
+    await restoreForGrant(ctx, tx, after, await lockForGrant(tx, sub.id), adminId);
     await tx.query(`DELETE FROM admin_grants WHERE subscription_id=$1`, [sub.id]);
     await revokeGrantFeatures(tx, sub.id);
     await syncGrantFeatures(tx, sub.id, body.plan, now);
@@ -171,9 +204,14 @@ export async function adminExtendGrant(ctx: Ctx, adminId: string, id: string, mo
   }
   const now = ctx.clock.now();
   const plans = await plansOf(ctx);
-  const gid = await withTx(ctx.db, async (tx) => {
+  const gid = await withTx(ctx.db, async (tx, after) => {
+    const ref: { subscription_id: string } | undefined = (await tx.query(`SELECT subscription_id FROM admin_grants WHERE id=$1`, [id])).rows[0];
+    if (!ref) throw new ProblemError(404, 'grant_not_found', 'No such grant');
+    // przedłużenie jak nadanie: te same odmowy i to samo przywrócenie usługi (AUD-017)
+    const sub = await lockForGrant(tx, ref.subscription_id);
     const g = (await tx.query(`SELECT * FROM admin_grants WHERE id=$1 FOR UPDATE`, [id])).rows[0] as { id: string; subscription_id: string; until: Date | null } | undefined;
     if (!g) throw new ProblemError(404, 'grant_not_found', 'No such grant');
+    await restoreForGrant(ctx, tx, after, sub, adminId);
     if (g.until) {
       const base = new Date(g.until).getTime() > now.getTime() ? new Date(g.until) : now;
       const until = new Date(base.getTime() + months * MONTH);
@@ -352,55 +390,63 @@ export async function adminRevenue(ctx: Ctx) {
   };
 }
 
+/**
+ * Aktywność klientów: wszystkie żywe subskrypcje (bez limitu, AUD-253), sumy liczy baza. `accounts`, `activeToday` (logowanie w ciągu doby) i `logins7d` to jedno zapytanie
+ * zagregowane, a logowania z 30 dni wracają pogrupowane po koncie i dniu UTC (z tego `daily` i `perSubscription`), nie jako wiersze audytu.
+ */
 export async function adminActivity(ctx: Ctx) {
   const now = ctx.clock.now();
   const from30 = new Date(now.getTime() - 30 * DAY);
   const from7 = new Date(now.getTime() - 7 * DAY);
   const from1 = new Date(now.getTime() - DAY);
-  const subs = (await ctx.db.query(
-    `SELECT id, account_id FROM subscriptions WHERE status <> 'deleted' ORDER BY created_at DESC LIMIT 500`,
-  )).rows as { id: string; account_id: string }[];
-  const logins = (await ctx.db.query(
-    `SELECT actor_id, at FROM audit_log WHERE action='customer.login' AND actor_type='customer' AND at >= $1`,
+  const live = `live AS (SELECT DISTINCT account_id::text AS id FROM subscriptions WHERE status <> 'deleted')`;
+  const subs: { id: string; account_id: string }[] = (await ctx.db.query(`SELECT id, account_id FROM subscriptions WHERE status <> 'deleted'`)).rows;
+  const totals: { accounts: number; active_today: number; logins7d: number } = (await ctx.db.query(
+    `WITH ${live}
+     SELECT (SELECT count(*)::int FROM live) AS accounts,
+            count(DISTINCT l.actor_id) FILTER (WHERE l.at >= $1)::int AS active_today,
+            count(*) FILTER (WHERE l.at >= $2)::int AS logins7d
+       FROM audit_log l JOIN live ON live.id = l.actor_id
+      WHERE l.action = 'customer.login' AND l.actor_type = 'customer' AND l.at >= $3`,
+    [from1, from7, from30],
+  )).rows[0];
+  const perDay: { actor_id: string; day: string; n: number; last_at: Date }[] = (await ctx.db.query(
+    `WITH ${live}
+     SELECT l.actor_id, ((l.at AT TIME ZONE 'UTC')::date)::text AS day, count(*)::int AS n, max(l.at) AS last_at
+       FROM audit_log l JOIN live ON live.id = l.actor_id
+      WHERE l.action = 'customer.login' AND l.actor_type = 'customer' AND l.at >= $1
+      GROUP BY l.actor_id, (l.at AT TIME ZONE 'UTC')::date`,
     [from30],
-  )).rows as { actor_id: string; at: Date }[];
-  const byAccount = new Map<string, Date[]>();
-  for (const l of logins) {
-    const arr = byAccount.get(l.actor_id) ?? [];
-    arr.push(new Date(l.at));
-    byAccount.set(l.actor_id, arr);
+  )).rows;
+  const byAccount = new Map<string, { last: Date; days: Map<string, number> }>();
+  const activeOnDay = new Map<string, number>(); // konta z logowaniem danego dnia: wiersz grupy to jedno konto w jednym dniu
+  for (const r of perDay) {
+    const a = byAccount.get(r.actor_id) ?? { last: r.last_at, days: new Map<string, number>() };
+    a.days.set(r.day, r.n);
+    if (r.last_at > a.last) a.last = r.last_at;
+    byAccount.set(r.actor_id, a);
+    activeOnDay.set(r.day, (activeOnDay.get(r.day) ?? 0) + 1);
   }
   const dayKey = (d: Date) => d.toISOString().slice(0, 10);
   const keys14: string[] = [];
   for (let i = 13; i >= 0; i--) keys14.push(dayKey(new Date(now.getTime() - i * DAY)));
   const perSubscription: Record<string, { lastSeenAt: string | null; logins7d: number; logins14: number[] }> = {};
-  const accounts = new Set(subs.map((s) => s.account_id));
-  let activeToday = 0;
-  const seenActive = new Set<string>();
   for (const s of subs) {
-    const times = byAccount.get(s.account_id) ?? [];
-    const last = times.reduce<Date | null>((a, t) => (!a || t > a ? t : a), null);
-    const counts = new Map<string, number>();
-    for (const t of times) counts.set(dayKey(t), (counts.get(dayKey(t)) ?? 0) + 1);
-    const logins14 = keys14.map((k) => counts.get(k) ?? 0);
-    const logins7d = logins14.slice(7).reduce((a, b) => a + b, 0);
-    perSubscription[s.id] = { lastSeenAt: last ? last.toISOString() : null, logins7d, logins14 };
-    if (last && last >= from1 && !seenActive.has(s.account_id)) { seenActive.add(s.account_id); activeToday++; }
+    const a = byAccount.get(s.account_id);
+    const logins14 = keys14.map((k) => a?.days.get(k) ?? 0);
+    perSubscription[s.id] = { lastSeenAt: a ? new Date(a.last).toISOString() : null, logins7d: logins14.slice(7).reduce((x, y) => x + y, 0), logins14 };
   }
   const daily: { date: string; active: number }[] = [];
   for (let i = 29; i >= 0; i--) {
     const date = dayKey(new Date(now.getTime() - i * DAY));
-    const who = new Set<string>();
-    for (const [acc, times] of byAccount) if (accounts.has(acc) && times.some((t) => dayKey(t) === date)) who.add(acc);
-    daily.push({ date, active: who.size });
+    daily.push({ date, active: activeOnDay.get(date) ?? 0 });
   }
-  const logins7d = logins.filter((l) => new Date(l.at) >= from7 && accounts.has(l.actor_id)).length;
   const linkOpens7d = Number((await ctx.db.query(`SELECT count(*)::int AS n FROM magic_links WHERE used_at >= $1`, [from7])).rows[0].n);
   const alertsSent7d = Number((await ctx.db.query(
     `SELECT count(*)::int AS n FROM email_outbox WHERE status='sent' AND sent_at >= $1 AND template <> 'magic_link'`,
     [from7],
   )).rows[0].n);
-  return { activeToday, accounts: accounts.size, logins7d, linkOpens7d, alertsSent7d, daily, perSubscription };
+  return { activeToday: totals.active_today, accounts: totals.accounts, logins7d: totals.logins7d, linkOpens7d, alertsSent7d, daily, perSubscription };
 }
 
 const LOG_TEXT: Record<string, string> = {
@@ -415,9 +461,15 @@ const LOG_TEXT: Record<string, string> = {
   'account.locale_changed': 'Changed the account language and formats',
   'webhook.review_approved': 'Approved a webhook',
   'webhook.review_rejected': 'Rejected a webhook',
+  'webhook.retried': 'Processed a failed webhook again',
+  'webhook.retry_failed': 'Tried to process a failed webhook again, it failed again',
+  'subscription.provider_cancel_failed': 'The payment provider did not take an order (cancel, pause or resume): check it in Stripe',
+  'attention_digest.sent': 'Sent the daily mail about payment cases',
+  'webhook.review_approve_no_effect': 'Tried to approve a webhook; it still waits for review',
   'payment.refund_marked': 'Marked a payment refunded',
   'subscription.ADMIN_SUSPEND': 'Suspended an account',
   'subscription.ADMIN_RESUME': 'Resumed an account',
+  'subscription.GDPR_DELETE_REQUESTED': 'Requested the deletion of a person (GDPR)',
   'admin.plan.updated': 'Changed a plan in the price list',
   'admin.promo.created': 'Created a promo code',
   'admin.promo.enabled': 'Enabled a promo code',
@@ -430,6 +482,8 @@ const LOG_TEXT: Record<string, string> = {
   'school.link_revoked': 'Turned off the school (teacher) link',
   'share.link_created': 'Created a read-only share link',
   'share.link_revoked': 'Revoked a read-only share link',
+  'share.pin_locked': 'A read-only share link was locked after wrong PINs',
+  'share.pin_unlocked': 'Unlocked a read-only share link after wrong PINs',
   'shifts.updated': 'Changed the on-call schedule',
 };
 const SAFE_ACTION = /^[a-z0-9._]{1,80}$/i;

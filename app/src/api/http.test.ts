@@ -130,7 +130,7 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     expect(real(ours.calls)).toHaveLength(1);
 
     const write = fakeFetch(() => new Response('Bad Gateway', { status: 502, headers: { 'content-type': 'text/plain' } }));
-    await expect(createHttpApi('', { fetchImpl: write.fetchImpl, sleep: async (ms) => { waits.push(ms); } }).suspendCustomer('sub 1')).rejects.toMatchObject({ problem: { status: 502 } });
+    await expect(createHttpApi('', { fetchImpl: write.fetchImpl, sleep: async (ms) => { waits.push(ms); } }).suspendCustomer('sub 1', 'Powód testowy')).rejects.toMatchObject({ problem: { status: 502 } });
     expect(real(write.calls)).toHaveLength(1);
     expect(waits).toEqual([]);
   });
@@ -234,13 +234,36 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     expect(await createHttpApi('', { fetchImpl }).getSubscription()).toMatchObject({ suspensionReason: 'admin', dataRetainedUntil: '2026-11-01T00:00:00Z' });
   });
 
-  it('admin: suspend / unsuspend / resume go to /v1/admin/subscriptions/{id}/…', async () => {
-    const { fetchImpl, calls } = fakeFetch(() => json({}));
+  it('admin: suspend / unsuspend / resume go to /v1/admin/subscriptions/{id}/… and carry the reason of the admin', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ id: 'sub 1', status: 'suspended', deleteAfter: '2026-12-20T10:00:00.000Z' }));
     const api = createHttpApi('', { fetchImpl });
-    await api.suspendCustomer('sub 1');
-    await api.resumeCustomer('sub 1', true);
-    await api.resumeCustomer('sub 1', false);
+    expect(await api.suspendCustomer('sub 1', 'Prośba rodziny')).toEqual({ id: 'sub 1', status: 'suspended', deleteAfter: '2026-12-20T10:00:00.000Z' });
+    await api.resumeCustomer('sub 1', true, 'Wyjazd się skończył');
+    await api.resumeCustomer('sub 1', false, 'Klient poprosił');
     expect(calls.map((c) => c.url)).toEqual(['/v1/admin/subscriptions/sub%201/suspend', '/v1/admin/subscriptions/sub%201/unsuspend', '/v1/admin/subscriptions/sub%201/resume']);
+    expect(calls.map((c) => JSON.parse(String(c.init.body)))).toEqual([{ reason: 'Prośba rodziny' }, { reason: 'Wyjazd się skończył' }, { reason: 'Klient poprosił' }]);
+  });
+
+  it('admin: the impact of the drawer actions, one person removal and the review of a webhook go to their routes', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ ok: true }));
+    const api = createHttpApi('', { fetchImpl });
+    await api.getAdminClientImpact('sub 1');
+    await api.deleteCustomerPerson('sub 1', 'rodzina@example.test');
+    await api.getAdminWebhookReview(12);
+    await api.resolveAdminWebhook(12, 'approve', 'Klient zapłacił po rabacie');
+    expect(calls.map((c) => `${c.init.method ?? 'GET'} ${c.url}`)).toEqual([
+      'GET /v1/admin/clients/sub%201/impact',
+      'POST /v1/admin/clients/sub%201/delete-person',
+      'GET /v1/admin/webhooks/12/review',
+      'POST /v1/admin/webhooks/12/resolve',
+    ]);
+    expect(JSON.parse(String(calls[1]!.init.body))).toEqual({ confirmEmail: 'rodzina@example.test' });
+    expect(JSON.parse(String(calls[3]!.init.body))).toEqual({ resolution: 'approve', reason: 'Klient zapłacił po rabacie' });
+  });
+
+  it('admin: the answer of an approval that changed nothing reaches the screen as it is (status manual_review, no resolution)', async () => {
+    const { fetchImpl } = fakeFetch(() => json({ id: 7, status: 'manual_review', resolution: null, lastError: 'dispute_opened' }));
+    expect(await createHttpApi('', { fetchImpl }).resolveAdminWebhook(7, 'approve', 'Sprawdzone w panelu operatora')).toEqual({ id: 7, status: 'manual_review', resolution: null, lastError: 'dispute_opened' });
   });
 });
 
@@ -688,7 +711,7 @@ describe('HTTP adapter – capabilities, admin login, refunds (openapi.yaml)', (
     await expect(createHttpApi('', { fetchImpl }).logout()).rejects.toMatchObject({ problem: { status: 500 } });
   });
 
-  it('GET /v1/admin/accounts: unrefundedPayments + paidWhileAdminSuspended (boolean) are mapped; filter "refund" keeps only those', async () => {
+  it('GET /v1/admin/accounts: unrefundedPayments + paidWhileAdminSuspended (boolean) are mapped; the status filter is the server\'s, the adapter only sends it', async () => {
     const pay = { id: 'p1', amountMinor: 349, currency: 'EUR', receivedAt: '2026-09-20T10:00:00Z' };
     const account = (id: string, refunds: unknown[]) => ({
       id: `acc_${id}`,
@@ -701,8 +724,9 @@ describe('HTTP adapter – capabilities, admin login, refunds (openapi.yaml)', (
     const all = await api.listAdminCustomers({ status: 'all' });
     expect(all.map((r) => [r.subdomain, r.paidWhileAdminSuspended, r.unrefundedPayments.length])).toEqual([['lena', true, 1], ['marek', false, 0]]);
     expect(all[0]?.unrefundedPayments[0]).toEqual(pay);
-    expect((await api.listAdminCustomers({ status: 'refund' })).map((r) => r.subdomain)).toEqual(['lena']);
-    expect(calls[0]?.url).toBe('/v1/admin/accounts?limit=200');
+    await api.listAdminCustomers({ status: 'refund' });
+    // PR-20: the filter ("refund" included) runs on the server, over all the clients, not in the browser over the first 200 rows
+    expect(calls.map((c) => c.url)).toEqual(['/v1/admin/accounts?status=all&limit=200&offset=0', '/v1/admin/accounts?status=refund&limit=200&offset=0']);
   });
 
   it('POST /v1/admin/payments/{id}/mark-refunded – no body, returns {id, refundHandledAt, alreadyMarked}', async () => {
@@ -990,5 +1014,67 @@ describe('HTTP adapter – admin console', () => {
     expect(JSON.parse(String(calls.find((c) => c.url.endsWith('/limits'))?.init.body))).toEqual({ version: 1, buildsPerDay: 4 });
     expect(JSON.parse(String(calls.find((c) => c.url.endsWith('/preview'))?.init.body))).toEqual({ accounts: 10 });
     expect(JSON.parse(String(calls.find((c) => c.url.endsWith('/note'))?.init.body))).toEqual({ note: 'hi' });
+  });
+});
+
+describe('HTTP adapter – cases that wait for a human (PR-19: AUD-020, AUD-061, AUD-175)', () => {
+  const ev = (id: number, status: string) => ({ id, provider: 'stripe', eventId: `evt_${id}`, type: 'invoice.paid', status, receivedAt: '2026-10-01T10:00:00Z', processedAt: null, attempts: 3, lastError: null, resolution: null });
+
+  it('the events of one status are asked for by status, with a page and the total (not cut out of the latest 50)', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ items: [ev(5, 'manual_review')], total: 61 }));
+    const api = createHttpApi('', { fetchImpl });
+    expect(await api.listAdminWebhooksByStatus({ status: 'manual_review' })).toEqual({ items: [ev(5, 'manual_review')], total: 61 });
+    await api.listAdminWebhooksByStatus({ status: 'failed', limit: 20, offset: 40 });
+    expect(real(calls).map((c) => `${c.init.method} ${c.url}`)).toEqual([
+      'GET /v1/admin/webhooks?status=manual_review&limit=50&offset=0',
+      'GET /v1/admin/webhooks?status=failed&limit=20&offset=40',
+    ]);
+    // the preview stays the 50 latest of any status
+    await api.listAdminWebhooks();
+    expect(real(calls).at(-1)?.url).toBe('/v1/admin/webhooks?limit=50');
+  });
+
+  it('a server that does not send `total` yet: the total is what the page holds', async () => {
+    const { fetchImpl } = fakeFetch(() => json({ items: [ev(1, 'failed'), ev(2, 'failed')] }));
+    expect(await createHttpApi('', { fetchImpl }).listAdminWebhooksByStatus({ status: 'failed' })).toEqual({ items: [ev(1, 'failed'), ev(2, 'failed')], total: 2 });
+  });
+
+  it('POST /v1/admin/webhooks/{id}/retry – no body, CSRF header, returns the status after the run; 409 not_failed and 502 webhook_retry_failed keep their codes', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ id: 7, status: 'processed' }));
+    expect(await createHttpApi('', { fetchImpl }).retryAdminWebhook(7)).toEqual({ id: 7, status: 'processed' });
+    expect(calls[0]?.url).toBe('/v1/admin/webhooks/7/retry');
+    expect(calls[0]?.init.method).toBe('POST');
+    expect(calls[0]?.init.body).toBeUndefined();
+    expect(hdr(calls[0])['X-CSRF-Token']).toBe('csrf-test');
+    for (const [status, code] of [[409, 'not_failed'], [502, 'webhook_retry_failed'], [403, 'forbidden']] as const) {
+      const r = fakeFetch(() => json({ title: 'x', status, code }, status, 'application/problem+json'));
+      await expect(createHttpApi('', { fetchImpl: r.fetchImpl }).retryAdminWebhook(7)).rejects.toMatchObject({ problem: { status, code } });
+    }
+  });
+
+  it('POST /v1/admin/subscriptions/{id}/retry-provisioning – the method the console lacked (AUD-175), no body, CSRF header', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ id: 'sub 1', status: 'pending' }));
+    await expect(createHttpApi('', { fetchImpl }).retryAdminProvisioning('sub 1')).resolves.toBeUndefined();
+    expect(calls[0]?.url).toBe('/v1/admin/subscriptions/sub%201/retry-provisioning');
+    expect(calls[0]?.init.method).toBe('POST');
+    expect(calls[0]?.init.body).toBeUndefined();
+    expect(hdr(calls[0])['X-CSRF-Token']).toBe('csrf-test');
+  });
+
+  it('GET /v1/admin/attention returns the counts as they are', async () => {
+    const body = { total: 3, sources: [{ key: 'manualReview', count: 2 }, { key: 'failedCancellations', count: 1 }] };
+    const { fetchImpl, calls } = fakeFetch(() => json(body));
+    expect(await createHttpApi('', { fetchImpl }).getAdminAttention()).toEqual(body);
+    expect(calls[0]?.url).toBe('/v1/admin/attention');
+  });
+
+  it('GET /v1/admin/accounts: a subscription in the internal state `failed` is marked as a failed set-up (its client status is only "pending")', async () => {
+    const account = (id: string, status: string, clientStatus: string) => ({
+      id: `acc_${id}`, email: `${id}@x.test`, subdomain: id,
+      subscription: { id: `sub_${id}`, status, clientStatus, billingMode: 'recurring', planId: 'standard-month-eur', suspendedByAdmin: false },
+    });
+    const { fetchImpl } = fakeFetch(() => json({ items: [account('bad', 'failed', 'pending'), account('slow', 'provisioning', 'pending'), account('ok', 'active', 'active')] }));
+    const rows = await createHttpApi('', { fetchImpl }).listAdminCustomers({ status: 'all' });
+    expect(rows.map((r) => [r.subdomain, r.accountStatus, r.provisioningFailed])).toEqual([['bad', 'pending', true], ['slow', 'pending', false], ['ok', 'active', false]]);
   });
 });

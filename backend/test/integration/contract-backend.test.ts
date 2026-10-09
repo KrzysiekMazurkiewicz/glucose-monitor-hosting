@@ -127,7 +127,7 @@ describe('3) AdminAccount.subscription.unrefundedPayments', () => {
     await payRecurring(h, o, { providerSubId: PROVIDER_SUB(o) }); await h.queue.drain();
     const other = await placeOrder(h); await payRecurring(h, other, { providerSubId: PROVIDER_SUB(other) }); await h.queue.drain();
     const adm = await makeAdmin();
-    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: adm.token });
+    await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: adm.token, body: { reason: 'Powód testowy' } });
     await h.queue.drain();
     const item = async (acc: string) => (await h.api('GET', '/v1/admin/accounts', { token: adm.token })).json.items.find((x: any) => x.id === acc).subscription;
     expect(await item(o.accountId)).toMatchObject({ paidWhileAdminSuspended: false, unrefundedPayments: [] });
@@ -147,13 +147,14 @@ describe('3) AdminAccount.subscription.unrefundedPayments', () => {
     const pid2 = (await h.ctx.db.query(`SELECT id FROM payments WHERE provider_payment_id='in_ur_2'`)).rows[0].id;
     await h.api('POST', `/v1/admin/payments/${pid2}/mark-refunded`, { token: adm.token });
     expect(await item(o.accountId)).toMatchObject({ paidWhileAdminSuspended: false, unrefundedPayments: [] });
-    // jedno zapytanie na listę: liczymy zapytania do audit_log/payments podczas GET
+    // stała liczba zapytań na listę, niezależna od liczby wierszy: liczymy zapytania do audit_log/payments podczas GET
+    // (PR-20: trzy zamiast jednego, bo sumy i regiony liczy baza osobno od strony: sumy, regiony, strona; płatności i audyt dalej idą podzapytaniem, bez N+1)
     const seen: string[] = [];
     const orig = h.ctx.db.query.bind(h.ctx.db);
     (h.ctx.db as any).query = (q: any, ...rest: any[]) => { seen.push(typeof q === 'string' ? q : q.text); return (orig as any)(q, ...rest); };
     await h.api('GET', '/v1/admin/accounts', { token: adm.token });
     (h.ctx.db as any).query = orig;
-    expect(seen.filter((q) => /FROM accounts a/.test(q))).toHaveLength(1);
+    expect(seen.filter((q) => /FROM accounts a/.test(q))).toHaveLength(3);
     expect(seen.filter((q) => /FROM payments|FROM audit_log/.test(q) && !/FROM accounts a/.test(q))).toHaveLength(0);
   });
   it('migration 004: partial index on audit_log ((meta->>paymentId)) for the action; documented in schema.sql; OpenAPI schema matches response', async () => {

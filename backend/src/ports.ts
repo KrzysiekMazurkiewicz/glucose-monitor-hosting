@@ -75,6 +75,13 @@ export interface PaymentProvider {
   createCheckout(i: CheckoutRequest): Promise<CheckoutSession>;
   cancelSubscription(i: { providerSubId: string; atPeriodEnd: boolean }): Promise<void>;
   resumeSubscription(i: { providerSubId: string }): Promise<void>;
+  /**
+   * Wstrzymuje pobieranie opłat subskrypcji, która trwa dalej (nieudane zakładanie po wpłacie, AUD-009): faktury z czasu wstrzymania są
+   * unieważniane, klient bez usługi nie płaci. Subskrypcja już zakończona u dostawcy albo nieistniejąca = sukces.
+   */
+  pauseCollection(i: { providerSubId: string }): Promise<void>;
+  /** Wznawia pobieranie po `pauseCollection` (instancja działa); kolejne faktury są pobierane. Subskrypcja już zakończona = sukces. */
+  resumeCollection(i: { providerSubId: string }): Promise<void>;
   /** Zamyka otwartą sesję Checkout (nie da się jej już opłacić). Sesja już zakończona albo wygasła = sukces. */
   expireCheckout(i: { sessionId: string }): Promise<void>;
   /** Weryfikuje podpis NA SUROWYM CIELE. Rzuca WebhookSignatureError. Nic nie zapisuje. */
@@ -205,6 +212,13 @@ export interface ContainerSpec {
   labels: Record<string, string>;
   healthcheck: { test: string[]; intervalSec: number; timeoutSec: number; retries: number; startPeriodSec: number };
 }
+/** docker-guard nie przepuszcza zmiany nazwy (guard bez reguły rename): recreate wraca do usunięcia i utworzenia kontenera. */
+export class ContainerRenameRefused extends Error {
+  constructor(name: string) {
+    super(`docker-guard refused renaming container ${name}`);
+    this.name = 'ContainerRenameRefused';
+  }
+}
 export interface ContainerInfo {
   id: string;
   name: string;
@@ -214,13 +228,23 @@ export interface ContainerInfo {
 export interface ContainerRuntime {
   /** Idempotentne: istnieje → (opcjonalnie start) i zwraca; brak → tworzy i startuje. Nigdy dwóch kontenerów o tej samej nazwie. */
   ensureContainer(spec: ContainerSpec): Promise<ContainerInfo>;
+  /**
+   * Gdy kontener o tej nazwie istnieje: czy `ensureContainer(spec)` po jego usunięciu mogłoby utworzyć nowy (obraz jest, docker-guard przepuszcza ciało).
+   * Błąd = nie da się; nic nie powstaje. Recreate przez guarda bez zmiany nazwy sprawdza to przed usunięciem starego kontenera.
+   */
+  checkCreatable(spec: ContainerSpec): Promise<void>;
   inspect(name: string): Promise<ContainerInfo | null>;
   start(name: string): Promise<void>;
   /** Zatrzymanie NIE usuwa kontenera ani danych. */
   stop(name: string): Promise<void>;
   restart(name: string): Promise<void>;
-  /** Idempotentne; brak kontenera = sukces. Wołane tylko z rollbacku sagi i z purge po delete_after. */
+  /** Idempotentne; brak kontenera = sukces. Wołane z rollbacku sagi, z purge po delete_after i po udanym recreate (stary kontener `ns-<sub>.old`). */
   remove(name: string): Promise<void>;
+  /**
+   * Zmiana nazwy własnego kontenera (saas=true); kontener działa dalej. Recreate: stary jako `ns-<sub>.old`, dopóki nowy nie przejdzie sondy.
+   * docker-guard bez reguły rename odmawia = ContainerRenameRefused.
+   */
+  rename(from: string, to: string): Promise<void>;
   /** GET /api/v1/status w sieci ns-saas. */
   probeStatus(name: string): Promise<{ ok: boolean; httpStatus?: number; error?: string }>;
 }
@@ -260,8 +284,11 @@ export interface JobData {
   'source.check': { instanceId: string };
 }
 export interface JobQueue {
-  /** jobId zapewnia deduplikację (BullMQ: jobId). */
-  enqueue<N extends JobName>(name: N, data: JobData[N], opts?: { jobId?: string; delayMs?: number }): Promise<void>;
+  /**
+   * jobId zapewnia deduplikację (BullMQ: jobId). `removeWhenDone`: zadanie znika z kolejki po zakończeniu (sukces albo ostatnia porażka), więc ten sam
+   * jobId można dodać znowu dopiero wtedy; bez tego zakończone zadanie trzyma swój jobId przez 24 h (sukces) albo 14 dni (porażka).
+   */
+  enqueue<N extends JobName>(name: N, data: JobData[N], opts?: { jobId?: string; delayMs?: number; removeWhenDone?: boolean }): Promise<void>;
 }
 export type JobHandlers = { [N in JobName]: (data: JobData[N], ctx: { attempt: number; maxAttempts: number }) => Promise<void> };
 

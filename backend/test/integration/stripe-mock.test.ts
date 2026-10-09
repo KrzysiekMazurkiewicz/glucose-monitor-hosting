@@ -27,6 +27,7 @@ describe.skipIf(!conn)('stripe-mock: żądania w wersji API przypiętej w SDK', 
     ['karta recurring, cena Stripe', { billingMode: 'recurring', method: 'card', kind: 'initial', plan: { ...base.plan, providerPriceId: 'price_mock' } }],
     ['karta recurring z kodem (kupon once)', { billingMode: 'recurring', method: 'card', kind: 'initial', discount: { code: 'START', amountOffMinor: 100 } }],
     ['karta przejście na plan', { billingMode: 'recurring', method: 'card', kind: 'upgrade', targetPlanId: 'plus' }],
+    ['karta, wznowienie po końcu subskrypcji (subskrypcja, kind=renewal)', { billingMode: 'recurring', method: 'card', kind: 'renewal' }],
     ['BLIK jednorazowo', { billingMode: 'manual_renewal', method: 'blik', kind: 'renewal', plan: { ...base.plan, currency: 'PLN', priceMinor: 1499 } }],
     ['P24 jednorazowo z kodem', { billingMode: 'manual_renewal', method: 'p24', kind: 'initial', plan: { ...base.plan, currency: 'PLN', priceMinor: 1499 }, discount: { code: 'START', amountOffMinor: 200 } }],
     ['SEPA recurring', { billingMode: 'recurring', method: 'sepa_debit', kind: 'initial' }],
@@ -36,12 +37,14 @@ describe.skipIf(!conn)('stripe-mock: żądania w wersji API przypiętej w SDK', 
     expect(s.url).toMatch(/^https:\/\//);
   });
 
-  it('klient, anulowanie, wznowienie, faktura PaymentIntentu', async () => {
+  it('klient, anulowanie, wznowienie, wstrzymanie i wznowienie pobierania, faktura PaymentIntentu', async () => {
     const p = provider();
     expect((await p.ensureCustomer({ accountId: base.accountId, email: 'a@example.test' })).customerId).toMatch(/^cus_/);
     await p.cancelSubscription({ providerSubId: 'sub_mock', atPeriodEnd: true });
     await p.cancelSubscription({ providerSubId: 'sub_mock', atPeriodEnd: false });
     await p.resumeSubscription({ providerSubId: 'sub_mock' });
+    await p.pauseCollection({ providerSubId: 'sub_mock' });
+    await p.resumeCollection({ providerSubId: 'sub_mock' });
     expect(await p.invoiceIdForPaymentIntent('pi_mock')).toMatch(/^in_|invoice/);
   });
 
