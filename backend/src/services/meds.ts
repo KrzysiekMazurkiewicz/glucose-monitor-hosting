@@ -8,8 +8,9 @@ import { assertScreenEntitled } from './plans.js';
 
 /*
  * Zdrowie › Leki i pomiary (funkcja planu `screen_meds`). Dane per osoba (subskrypcja), jak Dziennik i Terapia, wszystko zawężone do
- * account_id z sesji; osobę wybiera `subscriptionId` (jak inne /v1/me/*). Każdy odczyt i zapis sprawdza uprawnienie ekranu po stronie
- * serwera (`assertScreenEntitled`): menu ukrywa niewykupiony ekran tylko w interfejsie. Wyjątek: eksport CSV (własne dane zabiera się zawsze).
+ * account_id z sesji; osobę wybiera `subscriptionId` (jak inne /v1/me/*). Każde dodanie i każda zmiana sprawdza uprawnienie ekranu po stronie
+ * serwera (`assertScreenEntitled`): menu ukrywa niewykupiony ekran tylko w interfejsie. Bez ekranu działa: eksport CSV (własne dane zabiera się
+ * zawsze), odczyt widoku tylko do odczytu i usunięcie pojedynczego wpisu (decyzja właściciela 9.10.2026). Własność zasobu sprawdzana zawsze.
  *
  * Granica z Dziennikiem i Nightscoutem (świadomie bez dublowania):
  *  - Dziennik (`journal_entries`) i `ns_treatments` zostają źródłem dawek insuliny dla pętli (bolus do posiłku i korekta), węglowodanów,
@@ -164,6 +165,10 @@ async function entitledTarget(ctx: Ctx, accountId: string, subscriptionId?: stri
   return t;
 }
 
+/** osoba zasobu: przy zmianie z uprawnieniem ekranu, przy usunięciu bez niego (decyzja właściciela 9.10.2026) – żywa osoba konta zawsze */
+const ownerOf = (ctx: Ctx, accountId: string, subscriptionId: string, change: boolean) =>
+  change ? entitledTarget(ctx, accountId, subscriptionId) : target(ctx, accountId, subscriptionId);
+
 // ------------------------------------------------------------------------------------------------ DTO
 interface MedRow { id: string; name: string; kind: MedKind; unit: MedUnit; default_dose: string | null; archived_at: Date | null; created_at: Date; subscription_id: string }
 interface IntakeRow { id: string; at: Date; medication_id: string; dose: string; note: string | null; med_name: string; med_kind: MedKind; med_unit: MedUnit }
@@ -195,9 +200,9 @@ function parseKinds(raw: string | undefined): Set<string> | null {
   return new Set(parts);
 }
 
-/** GET /v1/me/meds – leki osoby, lista wpisów w zakresie (przyjęcia, pomiary, HbA1c z Dziennika), ostatnie przyjęcie każdego leku */
+/** GET /v1/me/meds – leki osoby, lista wpisów w zakresie (przyjęcia, pomiary, HbA1c z Dziennika), ostatnie przyjęcie każdego leku; bez ekranu tylko do odczytu */
 export async function getMedsView(ctx: Ctx, accountId: string, q: z.infer<typeof medsViewQuery>) {
-  const t = await entitledTarget(ctx, accountId, q.subscriptionId);
+  const t = await target(ctx, accountId, q.subscriptionId);
   const now = ctx.clock.now().getTime();
   const to = q.to ? Date.parse(q.to) : now + FUTURE_SLACK_MS;
   const from = q.from ? Date.parse(q.from) : to - (q.days ?? 7) * DAY;
@@ -257,11 +262,11 @@ export async function getMedsView(ctx: Ctx, accountId: string, q: z.infer<typeof
 }
 
 // ------------------------------------------------------------------------------------------------ leki
-async function ownMedication(ctx: Ctx, accountId: string, id: string): Promise<MedRow> {
+async function ownMedication(ctx: Ctx, accountId: string, id: string, change = true): Promise<MedRow> {
   if (!isUuid(id)) throw new ProblemError(404, 'medication_not_found', 'No such medication');
   const r = (await ctx.db.query('SELECT * FROM medications WHERE id=$1 AND account_id=$2', [id, accountId])).rows[0] as MedRow | undefined;
   if (!r) throw new ProblemError(404, 'medication_not_found', 'No such medication');
-  await entitledTarget(ctx, accountId, r.subscription_id);
+  await ownerOf(ctx, accountId, r.subscription_id, change);
   return r;
 }
 
@@ -295,14 +300,14 @@ export async function updateMedication(ctx: Ctx, accountId: string, id: string, 
 
 /** lek z historią przyjęć nie znika po cichu: 409 `medication_in_use`, archiwizacja zachowuje historię */
 export async function deleteMedication(ctx: Ctx, accountId: string, id: string) {
-  await ownMedication(ctx, accountId, id);
+  await ownMedication(ctx, accountId, id, false);
   const used = (await ctx.db.query('SELECT 1 FROM med_intakes WHERE medication_id=$1 LIMIT 1', [id])).rowCount;
   if (used) throw new ProblemError(409, 'medication_in_use', 'This medication has recorded intakes: archive it instead of deleting');
   await ctx.db.query('DELETE FROM medications WHERE id=$1 AND account_id=$2', [id, accountId]);
 }
 
 // ------------------------------------------------------------------------------------------------ przyjęcia
-async function ownIntake(ctx: Ctx, accountId: string, id: string): Promise<IntakeRow & { subscription_id: string }> {
+async function ownIntake(ctx: Ctx, accountId: string, id: string, change = true): Promise<IntakeRow & { subscription_id: string }> {
   if (!isUuid(id)) throw new ProblemError(404, 'intake_not_found', 'No such intake');
   const r = (await ctx.db.query(
     `SELECT i.id, i.at, i.medication_id, i.dose, i.note, i.subscription_id, m.name AS med_name, m.kind AS med_kind, m.unit AS med_unit
@@ -310,7 +315,7 @@ async function ownIntake(ctx: Ctx, accountId: string, id: string): Promise<Intak
     [id, accountId],
   )).rows[0] as (IntakeRow & { subscription_id: string }) | undefined;
   if (!r) throw new ProblemError(404, 'intake_not_found', 'No such intake');
-  await entitledTarget(ctx, accountId, r.subscription_id);
+  await ownerOf(ctx, accountId, r.subscription_id, change);
   return r;
 }
 
@@ -362,17 +367,17 @@ export async function updateIntake(ctx: Ctx, accountId: string, id: string, p: z
 }
 
 export async function deleteIntake(ctx: Ctx, accountId: string, id: string) {
-  await ownIntake(ctx, accountId, id);
+  await ownIntake(ctx, accountId, id, false);
   await ctx.db.query('DELETE FROM med_intakes WHERE id=$1 AND account_id=$2', [id, accountId]);
 }
 
 // ------------------------------------------------------------------------------------------------ pomiary
-async function ownReading(ctx: Ctx, accountId: string, id: string): Promise<ReadingRow & { subscription_id: string }> {
+async function ownReading(ctx: Ctx, accountId: string, id: string, change = true): Promise<ReadingRow & { subscription_id: string }> {
   if (!isUuid(id)) throw new ProblemError(404, 'measurement_not_found', 'No such measurement');
   const r = (await ctx.db.query('SELECT id, at, type, value, value2, unit, note, subscription_id FROM measurements WHERE id=$1 AND account_id=$2', [id, accountId])).rows[0] as
     (ReadingRow & { subscription_id: string }) | undefined;
   if (!r) throw new ProblemError(404, 'measurement_not_found', 'No such measurement');
-  await entitledTarget(ctx, accountId, r.subscription_id);
+  await ownerOf(ctx, accountId, r.subscription_id, change);
   return r;
 }
 
@@ -423,7 +428,7 @@ export async function updateReading(ctx: Ctx, accountId: string, id: string, p: 
 }
 
 export async function deleteReading(ctx: Ctx, accountId: string, id: string) {
-  await ownReading(ctx, accountId, id);
+  await ownReading(ctx, accountId, id, false);
   await ctx.db.query('DELETE FROM measurements WHERE id=$1 AND account_id=$2', [id, accountId]);
 }
 
