@@ -22,14 +22,11 @@ describe('mock API: plan screens are checked like the backend', () => {
     const api = bare();
     const now = new Date().toISOString();
     const calls: [string, () => Promise<unknown>][] = [
-      ['screen_journal', () => api.getJournal({})],
       ['screen_journal', () => api.createJournalEntry({ kind: 'note', at: now, note: 'x' })],
       ['screen_meals', () => api.listMealCards({})],
       ['screen_reports', () => api.getReport({})],
       ['screen_reports', () => api.addVisitQuestion('Czy zmienić bazę?')],
       ['screen_therapy', () => api.getTherapy({})],
-      ['screen_sources', () => api.listDataSources()],
-      ['screen_sources', () => api.getUploaderConfig()],
       ['screen_gear', () => api.listGear()],
       ['screen_gear', () => api.setSupplyReminder({ enabled: true, daysBefore: 5 })],
       ['screen_school', () => api.listSchool()],
@@ -63,6 +60,38 @@ describe('mock API: plan screens are checked like the backend', () => {
     expect((await api.listShare()).links.map((l) => l.id)).toEqual([link.link.id]);
     await expect(api.revokeShare(link.link.id)).resolves.toBeUndefined();
     await expect(api.revokeSchoolLink()).resolves.toMatchObject({ link: null });
+  });
+
+  it('R2B-3: without the screens the own entries are read-only and any one is deleted; adding and changing stay 403; Data sources are outside the plan', async () => {
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
+    const at = new Date(Date.now() - 30 * 60_000).toISOString();
+    const note = await api.createJournalEntry({ kind: 'note', at, note: 'spacer' });
+    const question = await api.addVisitQuestion('Czy zmienić bazę?');
+    const med = await api.createMedication({ name: 'Lek', kind: 'oral', unit: 'mg' });
+    const reading = await api.createReading({ type: 'weight', value: 40, at });
+    dropScreens(api.getDb());
+
+    // Logbook: the own entries alone (no Nightscout ones, no response), deleting works, changing does not
+    const journal = await api.getJournal({ days: 7 });
+    expect(journal.items.map((e) => [e.id, e.source, e.response])).toEqual([[note.id, 'own', undefined]]);
+    expect(await caught(api.updateJournalEntry(note.id, { note: 'x' }))).toMatchObject(denied('screen_journal'));
+    await expect(api.deleteJournalEntry(note.id)).resolves.toBeUndefined();
+    // visit questions: the narrow read, deleting works, marking does not
+    expect((await api.listVisitQuestions()).items.map((q) => q.id)).toEqual([question.id]);
+    expect(await caught(api.setVisitQuestionDone(question.id, true))).toMatchObject(denied('screen_reports'));
+    await expect(api.deleteVisitQuestion(question.id)).resolves.toBeUndefined();
+    expect((await api.listVisitQuestions()).items).toEqual([]);
+    // Medication & readings: the view, deleting works, adding and changing do not
+    const view = await api.getMeds({});
+    expect([view.medications.map((m) => m.id), view.items.map((i) => i.id)]).toEqual([[med.id], [reading.id]]);
+    expect(await caught(api.createReading({ type: 'weight', value: 41 }))).toMatchObject(denied('screen_meds'));
+    expect(await caught(api.updateReading(reading.id, { value: 42 }))).toMatchObject(denied('screen_meds'));
+    await expect(api.deleteReading(reading.id)).resolves.toBeUndefined();
+    await expect(api.deleteMedication(med.id)).resolves.toBeUndefined();
+    // Data sources: every call, whatever the plan
+    expect((await api.listDataSources()).items).toHaveLength(1);
+    await expect(api.getUploaderConfig()).resolves.toMatchObject({ apiSecret: expect.any(String) });
+    await expect(api.checkDataSource()).resolves.toBeTruthy();
   });
 
   it('a public link of a person who lost the screen is 404 not_found, whatever the PIN; back with the screen', async () => {

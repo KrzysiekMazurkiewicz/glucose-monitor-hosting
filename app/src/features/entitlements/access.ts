@@ -1,4 +1,4 @@
-import { AAPS_FEATURE_KEY, featureKeyForNav, isAlwaysNav, isScreenFeatureKey, navKeyFromFeature } from './screenCatalog';
+import { AAPS_FEATURE_KEY, featureKeyForNav, isAlwaysNav, isOutsidePlan, isScreenFeatureKey, navKeyFromFeature } from './screenCatalog';
 
 /**
  * One place that answers "does this subscription have this feature?".
@@ -24,7 +24,8 @@ export function screenAllowed(input: {
   entitlementKeys: readonly string[];
   plansPublishScreens: boolean;
 }): boolean {
-  if (isAlwaysNav(input.navKey)) return true;
+  // Data sources are outside the plan (owner's decision 9.10.2026): every subscription has them, whatever its keys
+  if (isAlwaysNav(input.navKey) || isOutsidePlan(input.navKey)) return true;
   const key = featureKeyForNav(input.navKey);
   if (!key) return true;
   // `aaps_build` is already on the backend. `screen_*` is gated only once a plan publishes those keys.

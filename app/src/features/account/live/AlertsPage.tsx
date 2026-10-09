@@ -14,6 +14,8 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Select } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
+import { ReadOnlyNotice } from '@/features/entitlements/ReadOnlyNotice';
+import { useEntitlements } from '@/features/entitlements/useEntitlements';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { alertsText, type AlertsText } from './alertsText';
@@ -68,7 +70,7 @@ function fmtThreshold(r: Pick<AlertRuleDto, 'unit'>, v: number, units: 'mg/dl' |
 }
 
 export function AlertsPage() {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const lang = i18n.language;
   const A = alertsText(lang);
   const api = useApi();
@@ -80,6 +82,11 @@ export function AlertsPage() {
   const fromList = d?.items.find((x) => x.subscriptionId === picked?.sub.id) ?? d?.items[0] ?? null;
   const p = override && override.subscriptionId === fromList?.subscriptionId ? override : fromList;
   const saved = (x: AlertPersonDto) => setOverride(x);
+  // the screen is always there (owner's decision 9.10.2026); a person whose plan lacks it keeps the free part, the paid rules and quiet hours show
+  // locked with the plan – they can only be switched off (the server refuses the rest)
+  const ent = useEntitlements(me.data);
+  const access = ent.screen('alerts');
+  const locked = p && !ent.personAllows(p.subscriptionId, 'alerts') ? (access.plan ? t('an_locked_desc', { plan: access.plan.name }) : t('an_locked_unknown')) : undefined;
 
   return (
     <AccountShell current="alerts" me={me.data}>
@@ -101,18 +108,19 @@ export function AlertsPage() {
         {d && p ? (
           <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
             <div className="flex min-w-0 flex-col gap-5">
+              {locked ? <ReadOnlyNotice access={access} text={t('gate_alerts_paid')} /> : null}
               {GROUPS.map((g) => (
                 <section key={g.key} className={cn(card, 'p-5 sm:p-6')} aria-labelledby={`al-${g.key}`} data-testid={`alerts-group-${g.key}`}>
                   <h2 id={`al-${g.key}`} className="m-0 mb-2 text-[1.1rem] font-bold">{A.groups[g.key]}</h2>
                   <ul className="m-0 grid list-none p-0">
                     {g.rules.map((k) => {
                       const r = p.rules.find((x) => x.rule === k);
-                      return r ? <RuleRow key={k} p={p} r={r} lang={lang} A={A} channels={d.channels} onSaved={saved} /> : null;
+                      return r ? <RuleRow key={k} p={p} r={r} lang={lang} A={A} channels={d.channels} onSaved={saved} locked={r.free ? undefined : locked} /> : null;
                     })}
                   </ul>
                 </section>
               ))}
-              <Quiet p={p} A={A} onSaved={saved} />
+              <Quiet p={p} A={A} onSaved={saved} locked={locked} />
               <History items={d.history} lang={lang} A={A} />
             </div>
             <div className="flex min-w-0 flex-col gap-5">
@@ -160,7 +168,8 @@ export function Switch({ on, label, disabled, onChange, testId }: { on: boolean;
 const CHANNEL_ICON: Record<AlertChannelKind, typeof Mail> = { push: Smartphone, telegram: MessageCircle, sms: MessageSquare, email: Mail };
 const CHANNEL_ORDER: AlertChannelKind[] = ['push', 'telegram', 'sms', 'email'];
 
-function RuleRow({ p, r, lang, A, channels, onSaved }: { p: AlertPersonDto; r: AlertRuleDto; lang: string; A: AlertsText; channels: AlertsDto['channels']; onSaved: (x: AlertPersonDto) => void }) {
+/** `locked` – a paid rule of a person whose plan lacks the screen: the plan line; the switch can only turn it off (R2B-3) */
+function RuleRow({ p, r, lang, A, channels, onSaved, locked }: { p: AlertPersonDto; r: AlertRuleDto; lang: string; A: AlertsText; channels: AlertsDto['channels']; onSaved: (x: AlertPersonDto) => void; locked?: string }) {
   const { busy, problem, save } = useSave(onSaved, p.subscriptionId, A);
   const name = A.names[r.rule]!;
   const put = (x: Partial<Pick<AlertRuleDto, 'enabled' | 'threshold' | 'telegram' | 'email' | 'sms' | 'push'>>) =>
@@ -183,13 +192,14 @@ function RuleRow({ p, r, lang, A, channels, onSaved }: { p: AlertPersonDto; r: A
           <div className="flex flex-wrap items-center gap-2">
             <b className="text-[1rem]">{name}</b>
             {r.free ? <span className="rounded-full bg-[#E4F4EC] px-2 py-0.5 text-[0.7rem] font-bold text-[#0B6B47] dark:bg-[#123A2C] dark:text-[#7FDCB5]">{A.free}</span> : null}
+            {locked ? <span className="rounded-full bg-primary-soft px-2 py-0.5 text-[0.7rem] font-bold text-primary" data-testid="alert-rule-locked">{locked}</span> : null}
             {r.active && r.enabled ? <span className="inline-flex items-center gap-1 rounded-full bg-[#FBF0DE] px-2 py-0.5 text-[0.7rem] font-bold text-[#8A4F06] dark:bg-[#3A2E14] dark:text-[#F2B45A]" data-testid="alert-active"><BellRing aria-hidden="true" className="h-3 w-3" />{A.activeNow}</span> : null}
           </div>
           <p className="m-0 mt-0.5 text-[0.9rem] text-muted">{fill(A.desc[r.rule]!, { t: fmtThreshold(r, r.threshold, p.units, lang, A) })}{r.breaksQuiet ? ` ${A.breaksQuiet}.` : ''}</p>
         </div>
-        <Switch on={r.enabled} label={fill(A.switchLabel, { rule: name })} disabled={busy} onChange={(v) => put({ enabled: v })} testId="alert-switch" />
+        <Switch on={r.enabled} label={fill(A.switchLabel, { rule: name })} disabled={busy || (!!locked && !r.enabled)} onChange={(v) => put({ enabled: v })} testId="alert-switch" />
       </div>
-      {r.enabled ? (
+      {r.enabled && !locked ? (
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-2 text-[0.8rem] font-semibold text-muted">
             {A.threshold}
@@ -207,7 +217,8 @@ function RuleRow({ p, r, lang, A, channels, onSaved }: { p: AlertPersonDto; r: A
 
 /* ------------------------------------------------------------------ quiet hours */
 
-function Quiet({ p, A, onSaved }: { p: AlertPersonDto; A: AlertsText; onSaved: (x: AlertPersonDto) => void }) {
+/** `locked` – the person's plan lacks the screen: the plan line; quiet hours can only be switched off (R2B-3) */
+function Quiet({ p, A, onSaved, locked }: { p: AlertPersonDto; A: AlertsText; onSaved: (x: AlertPersonDto) => void; locked?: string }) {
   const { busy, problem, save } = useSave(onSaved, p.subscriptionId, A);
   const q = p.quiet;
   const put = (x: Partial<AlertPersonDto['quiet']>) => void save({ quiet: { ...q, ...x } });
@@ -216,11 +227,12 @@ function Quiet({ p, A, onSaved }: { p: AlertPersonDto; A: AlertsText; onSaved: (
       <div className="flex items-start gap-4">
         <div className="min-w-0 flex-1">
           <h2 id="al-quiet" className="m-0 text-[1.1rem] font-bold">{A.quietH}</h2>
+          {locked ? <span className="mt-1 inline-block rounded-full bg-primary-soft px-2 py-0.5 text-[0.7rem] font-bold text-primary" data-testid="alerts-quiet-locked">{locked}</span> : null}
           <p className="m-0 mt-0.5 text-[0.9rem] text-muted" data-testid="alerts-quiet-text">{q.muteLow ? A.quietTextMuted : A.quietText}</p>
         </div>
-        <Switch on={q.enabled} label={A.quietLabel} disabled={busy} onChange={(v) => put({ enabled: v })} testId="alerts-quiet-switch" />
+        <Switch on={q.enabled} label={A.quietLabel} disabled={busy || (!!locked && !q.enabled)} onChange={(v) => put({ enabled: v })} testId="alerts-quiet-switch" />
       </div>
-      {q.enabled ? (
+      {q.enabled && !locked ? (
         <>
           <div className="flex flex-wrap items-center gap-3 text-[0.85rem] font-semibold">
             <label className="flex items-center gap-2">{A.quietFrom}

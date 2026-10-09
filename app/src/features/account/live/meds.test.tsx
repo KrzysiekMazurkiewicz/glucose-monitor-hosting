@@ -432,7 +432,7 @@ describe('Edit and delete: a second click confirms', () => {
 });
 
 describe('People, the plan, the export and the languages', () => {
-  it('each person has their own list; a person without the screen in the plan gets a plain message', async () => {
+  it('each person has their own list; a person without the screen in the plan sees their own list read-only (R2B-3)', async () => {
     await setupI18n('pl');
     const api = makeApi((db) => {
       twoPeople(db);
@@ -440,16 +440,19 @@ describe('People, the plan, the export and the languages', () => {
     });
     const first = (await api.getSubscription()).id;
     await api.createMedication({ name: 'Lek pierwszej osoby', kind: 'oral', unit: 'mg' }, undefined, first);
-    // the person named in the address has no screen in the plan (AUD-025): the plan message, not somebody else's list
+    // the person named in the address has no screen in the plan: their own (empty) list, read-only with the plan – never somebody else's (AUD-025)
     const page = renderApp(`/dashboard/meds?i=sub_second`, api);
-    expect(await screen.findByTestId('plan-upgrade-prompt')).toHaveTextContent('Leki i pomiary');
-    expect(screen.queryByTestId('meds-list')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('plan-readonly')).toHaveAttribute('data-feature', 'screen_meds');
+    expect(await screen.findByTestId('meds-empty')).toBeInTheDocument();
+    expect(screen.queryByText('Lek pierwszej osoby')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('meds-add-med')).not.toBeInTheDocument();
     page.unmount();
 
-    // the screen lists only the people who have it: the first person, with no picker
+    // without ?i= the screen opens on the person who has it; the other one is in the picker
     renderApp('/dashboard/meds', api);
     expect(await screen.findByTestId('med-card')).toHaveTextContent('Lek pierwszej osoby');
-    expect(screen.queryByTestId('person-picker')).not.toBeInTheDocument();
+    expect(within(await screen.findByTestId('person-picker')).getAllByRole('button')).toHaveLength(2);
+    expect(screen.queryByTestId('plan-readonly')).not.toBeInTheDocument();
     expect(screen.queryByTestId('problem-alert')).not.toBeInTheDocument();
   });
 

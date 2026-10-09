@@ -14,7 +14,6 @@ import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
 import { Input, Select } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
-import { useScreenPeople } from '@/features/entitlements/screenPeople';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { useAccountMe, useNow } from './hooks';
@@ -27,7 +26,7 @@ import { fill } from './text';
  * GET /v1/me/data-source/uploader. Where the Nightscout of every person gets readings: the phone uploads (xDrip+, AAPS,
  * Loop, Juggluco) or Nightscout pulls from LibreLinkUp / Dexcom Share (its `connect` plugin). A failing source is on top
  * with what to do (new Abbott terms, changed password…), then every person with the status and "Change", then the
- * address, API secret and QR for the phone apps.
+ * address, API secret and QR for the phone apps. Outside the plan, like the "no data" alarm (owner's decision 9.10.2026): every person is listed.
  */
 
 const card = 'flex min-w-0 flex-col rounded-xl border border-border bg-surface';
@@ -51,9 +50,7 @@ export function SourcesPage() {
   const now = useNow(30_000);
   const list = useAsync<DataSourcesDto>((signal) => api.listDataSources({ signal }), [api]);
   const [edit, setEdit] = useState<DataSourceDto | null>(null);
-  // only the people whose plan has the Data sources screen (AUD-025)
-  const screenPeople = useScreenPeople();
-  const items = (list.data?.items ?? []).filter((s) => !screenPeople || screenPeople(s.subscriptionId));
+  const items = list.data?.items ?? [];
   const problems = items.filter((s) => !s.verifying && (s.health === 'error' || s.health === 'stale'));
   const verifying = items.some((s) => s.verifying);
   // the orchestrator checks the vendor login in the background: refresh until it answered (usually well under a minute)

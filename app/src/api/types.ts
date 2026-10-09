@@ -1134,6 +1134,12 @@ export interface VisitQuestionDto {
   createdAt: Iso;
 }
 
+/** GET /v1/me/visit-questions – the questions alone, without the report (also for a person without the Reports screen: read-only, delete) */
+export interface VisitQuestionsDto {
+  subscriptionId: string;
+  items: VisitQuestionDto[];
+}
+
 export interface DayProfileDto {
   date: string;
   mean: number | null;

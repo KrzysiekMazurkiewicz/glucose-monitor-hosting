@@ -3,7 +3,7 @@ import { rowsOf } from '@/features/account/live/billingModel';
 import { usePlans } from '@/features/plans/usePlans';
 import { hasFeature as hasKey, lowestPlanForFeature, plansPublishScreens, screenAllowed } from './access';
 import { featureHiddenByRegion } from './regionAccess';
-import { featureKeyForNav } from './screenCatalog';
+import { featureKeyForNav, hasFreePart } from './screenCatalog';
 
 const keysOf = (sub: SubscriptionDto) => sub.entitlements?.map((e) => e.key) ?? [];
 
@@ -12,7 +12,8 @@ const keysOf = (sub: SubscriptionDto) => sub.entitlements?.map((e) => e.key) ?? 
  * subscription rows, not the live plan table), so a newer person on a smaller plan does not lock a screen an older person has. A screen is open
  * when any person of the account has it; the screen then lists only the people who have it (`personAllows`, see ScreenGate), and `?i=` of a
  * person without it shows the upgrade prompt. An account with no person yet (an order in progress) reads `me.subscription`, as before.
- * The catalogue is used only to name the cheapest plan that currently includes a missing feature.
+ * A screen with a free part (Notifications) is open even when nobody has it (owner's decision 9.10.2026); `personAllows` still says whose plan has
+ * its paid part. The catalogue is used only to name the cheapest plan that currently includes a missing feature.
  * `screen(...).hiddenByRegion` is a different question: the region of the account's people does not offer the feature at all
  * (`InstanceDto.regionFeatures`, see regionAccess.ts). The menu then leaves the row out and the screen shows RegionUnavailable, never an upgrade.
  */
@@ -38,7 +39,7 @@ export function useEntitlements(me: MeDto | null | undefined) {
     screen: (navKey: string) => {
       const featureKey = featureKeyForNav(navKey);
       const plan = featureKey ? lowestPlanForFeature(items, featureKey) ?? null : null;
-      const allowed = pending || perPerson.some((k) => opens(k, navKey));
+      const allowed = pending || hasFreePart(navKey) || perPerson.some((k) => opens(k, navKey));
       return { allowed, pending, featureKey: featureKey ?? '', plan, hiddenByRegion: !!featureKey && featureHiddenByRegion(me, featureKey) };
     },
   };

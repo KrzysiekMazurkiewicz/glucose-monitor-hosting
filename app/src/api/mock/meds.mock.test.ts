@@ -201,7 +201,7 @@ describe('mock API: the view', () => {
 });
 
 describe('mock API: the screen entitlement and the export', () => {
-  it('without screen_meds every read and write is a 403 screen_not_entitled, also by id', async () => {
+  it('without screen_meds every addition and change is a 403 screen_not_entitled, also by id; the view stays read-only (R2B-3)', async () => {
     const api = fresh();
     const m = await api.createMedication({ name: 'Novorapid', kind: 'insulin_rapid', unit: 'u', defaultDose: 4 });
     const intake = await api.createIntake({ medicationId: m.id, at: ago(5) });
@@ -212,12 +212,13 @@ describe('mock API: the screen entitlement and the export', () => {
     // take the screen away from this person (what a plan edit with "end of the period" does after the period)
     (api as unknown as { db: Db }).db.subscription!.entitlements = (sub.entitlements ?? []).filter((e) => e.key !== 'screen_meds');
     const denied = [
-      api.getMeds({}), api.createMedication({ name: 'x', kind: 'oral', unit: 'mg' }), api.updateMedication(m.id, { name: 'y' }), api.deleteMedication(m.id),
-      api.createIntake({ medicationId: m.id }), api.updateIntake(intake.id, { dose: 5 }), api.deleteIntake(intake.id),
-      api.createReading({ type: 'weight', value: 71 }), api.updateReading(reading.id, { value: 72 }), api.deleteReading(reading.id),
+      api.createMedication({ name: 'x', kind: 'oral', unit: 'mg' }), api.updateMedication(m.id, { name: 'y' }),
+      api.createIntake({ medicationId: m.id }), api.updateIntake(intake.id, { dose: 5 }),
+      api.createReading({ type: 'weight', value: 71 }), api.updateReading(reading.id, { value: 72 }),
     ];
     for (const p of denied) expect(await caught(p)).toMatchObject(code('screen_not_entitled', 403));
-    // the CSV of one's own data works without the screen, like the backend (AUD-027)
+    // the view of one's own entries and deleting one stay (owner's decision 9.10.2026; screenGate.mock.test.ts), and the CSV like the backend (AUD-027)
+    expect((await api.getMeds({})).items.map((i) => i.id)).toEqual([intake.id, reading.id]);
     await expect(api.exportMedsCsv({ days: 30 })).resolves.toContain('time_utc');
   });
 

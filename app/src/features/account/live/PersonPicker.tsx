@@ -1,27 +1,40 @@
 import { useSearchParams } from 'react-router';
 import type { MeDto } from '@/api/types';
 import { useScreenPeople } from '@/features/entitlements/screenPeople';
+import { useEntitlements } from '@/features/entitlements/useEntitlements';
 import { cn } from '@/lib/utils';
 import { rowsOf, type Row } from './billingModel';
 import { personName } from './model';
 import { PersonAvatar, personTone } from './PersonCard';
 
 /**
- * the instance (person) an account screen is about: `?i=<subscriptionId>`, default = the oldest one.
+ * the instance (person) an account screen is about: `?i=<subscriptionId>`, default = the oldest one (the oldest `prefer` accepts, when there is one).
  * `accept` leaves out the people the screen cannot serve (AAPS: those whose region does not offer it); the picker and the default only see the rest.
  * The people whose plan lacks the screen are left out the same way (ScreenGate, AUD-025).
  */
-export function usePerson(me: MeDto | null | undefined, accept: (row: Row) => boolean = () => true) {
+export function usePerson(me: MeDto | null | undefined, accept: (row: Row) => boolean = () => true, prefer?: (row: Row) => boolean) {
   const [params, setParams] = useSearchParams();
   const screenPeople = useScreenPeople();
   const rows = rowsOf(me).filter((r) => r.instance && accept(r) && (!screenPeople || screenPeople(r.sub.id)));
-  const picked = rows.find((r) => r.sub.id === params.get('i')) ?? rows[0] ?? null;
+  const picked = rows.find((r) => r.sub.id === params.get('i')) ?? (prefer && rows.find(prefer)) ?? rows[0] ?? null;
   const pick = (id: string) => {
     const next = new URLSearchParams(params);
     next.set('i', id);
     setParams(next, { replace: true });
   };
   return { rows, picked, pick, name: picked?.instance ? personName(picked.instance.subdomain) : '' };
+}
+
+/**
+ * the person of a screen whose entries every person keeps (Logbook, Medication, the visit questions of Reports – owner's decision 9.10.2026):
+ * everybody is listed, the default is the oldest person whose plan has the screen, and `readOnly` = the picked person's plan lacks it (the entries
+ * can be read and deleted, not added or changed). While the plans load nothing is read-only yet (`pending`); `access` feeds ReadOnlyNotice.
+ */
+export function useEntriesPerson(me: MeDto | null | undefined, navKey: string) {
+  const ent = useEntitlements(me);
+  const has = (r: Row) => ent.personAllows(r.sub.id, navKey);
+  const person = usePerson(me, undefined, has);
+  return { ...person, pending: ent.pending, readOnly: !ent.pending && !!person.picked && !has(person.picked), access: ent.screen(navKey) };
 }
 
 /** switch between the people of the account (shown only when there is more than one) */
