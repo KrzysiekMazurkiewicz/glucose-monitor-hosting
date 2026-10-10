@@ -99,3 +99,24 @@ jobs:
           retention-days: 7
 
   # Smoke przeglądarkowy (smoke/front-smoke*.mjs, Playwright) celowo NIE jest częścią CI.
+
+  mobile:
+    name: mobile (typecheck, jest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          # Expo SDK 57 wspiera Node 22 (aplikacja mobilna, tylko Android – decyzja właściciela 10.10.2026)
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npx jest --ci

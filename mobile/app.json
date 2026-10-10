@@ -1,0 +1,44 @@
+{
+  "expo": {
+    "name": "GlucareHub",
+    "slug": "glucarehub",
+    "scheme": "glucarehub",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "platforms": [
+      "android"
+    ],
+    "android": {
+      "package": "com.glucarehub.app",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#0A6B67",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-router",
+      "expo-status-bar",
+      "expo-font",
+      "expo-localization",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 96,
+          "backgroundColor": "#f6f4ef",
+          "dark": {
+            "image": "./assets/splash-icon.png",
+            "backgroundColor": "#0d191c"
+          }
+        }
+      ],
+      "expo-secure-store"
+    ]
+  }
+}
