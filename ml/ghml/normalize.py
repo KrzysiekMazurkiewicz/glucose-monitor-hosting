@@ -436,6 +436,8 @@ def normalize_treatments(docs, policy: KnownAtPolicy = KnownAtPolicy()) -> pd.Da
     df = pd.DataFrame(rows)
     if df.empty:
         return df
+    for c in ("bolus_normal", "bolus_smb", "priming", "carbs", "duration_min", "absolute", "percent", "target_low", "target_high", "percentage", "timeshift_h"):
+        df[c] = pd.to_numeric(df[c], errors="coerce")
     df = df.sort_values(["known", "t"], kind="stable").reset_index(drop=True)
     df["dup"] = _treatment_duplicates(df)
     return df.sort_values(["t", "known"], kind="stable").reset_index(drop=True)
@@ -558,3 +560,20 @@ def import_windows_from_clusters(known_ms: np.ndarray, event_ms: np.ndarray, *, 
         else:
             merged.append((lo, hi))
     return merged
+
+
+def doc_known_at(doc: dict, collection: str, policy: KnownAtPolicy) -> int | None:
+    """`known_at` jednego surowego dokumentu, tak jak liczy go normalizacja (dla devicestatus nie wcześniej niż decyzja pętli)."""
+    if collection == "entries":
+        r = cgm_reading(doc)
+        t = r[0] if r else event_time_ms(doc, "entries")
+    else:
+        t = event_time_ms(doc, collection)
+    k = _known(doc, collection, t, policy)[1]
+    if collection == "devicestatus" and k is not None:
+        op = doc.get("openaps") if isinstance(doc.get("openaps"), dict) else {}
+        sug = op.get("suggested") if isinstance(op.get("suggested"), dict) else {}
+        s = parse_time_ms(sug.get("timestamp"))
+        if s is not None:
+            k = max(k, s)
+    return k

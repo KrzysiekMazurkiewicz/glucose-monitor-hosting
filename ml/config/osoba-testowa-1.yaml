@@ -1,0 +1,21 @@
+# Konfiguracja osoba-testowa-1 (ml/PLAN.md 2.2, 2.3, 2.6, sekcja 12; zatwierdzona 10.10.2026). Bez danych osoby.
+osoba: osoba-testowa-1
+strefa: Europe/Warsaw            # zawsze (import zapisał utcOffset = 0), bez wykrywania wyjazdów
+known_at:
+  wariant: B                     # import → czas zdarzenia + 95. percentyl opóźnienia po imporcie
+  percentyl: 95
+  # przedziały wstawienia importu i opóźnienia liczy build.py z danych przy pierwszym przebiegu i zapisuje
+  # w ml/data/<osoba>/known_at.json; tu tylko reguły
+  czulosc_treatments_min: [15, 30]
+  offline: {udzial_godzin: [0.01, 0.02], opoznienie_min: [15, 60]}
+podzial:
+  rozwojowe: ["2025-08", "2026-04"]
+  faldy: ["2025-11", "2025-12", "2026-03", "2026-04"]
+  potwierdzenie: ["2026-05", "2026-10"]
+  przerwa_dni: 1
+  okno_progu_dni_z_danymi: 90
+  pelny_miesiac_pokrycie: 0.5
+b0_rodzina: {low: 70, urgent_low: 54, fast_drop: false, tryby: []}
+budzety: {dzien_na_dobe: 1, noc_na_tydzien: 2}
+margines_min: 5
+horyzont_min: 30
