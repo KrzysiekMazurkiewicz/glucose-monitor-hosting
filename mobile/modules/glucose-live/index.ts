@@ -29,6 +29,9 @@ export interface LiveNative {
   openAppSettings(): boolean;
   requestPinWidget(): boolean;
   getPushToken(): Promise<string | null>;
+  /** „Wstrzymaj aktywność aplikacji, jeśli nie jest używana” */
+  unusedAppRestrictions(): Promise<'enabled' | 'disabled' | 'unavailable'>;
+  openUnusedAppSettings(): boolean;
 }
 
 export const liveNative: LiveNative | null = Platform.OS === 'android' ? requireOptionalNativeModule<LiveNative>('GlucoseLive') : null;

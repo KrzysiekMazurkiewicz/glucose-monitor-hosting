@@ -9,6 +9,9 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import androidx.core.content.PackageManagerCompat
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import expo.modules.kotlin.Promise
@@ -93,6 +96,29 @@ class GlucoseLiveModule : Module() {
         }
       }
       false
+    }
+
+    /** „Wstrzymaj aktywność aplikacji, jeśli nie jest używana”: enabled / disabled / unavailable (LiveModel.unusedRestrictionsName) */
+    AsyncFunction("unusedAppRestrictions") { promise: Promise ->
+      val ctx = context
+      val f = PackageManagerCompat.getUnusedAppRestrictionsStatus(ctx)
+      f.addListener({
+        val code = runCatching { f.get() }.getOrDefault(0)
+        promise.resolve(LiveModel.unusedRestrictionsName(code))
+      }, ContextCompat.getMainExecutor(ctx))
+    }
+
+    /** systemowy ekran, na którym użytkownik wyłącza wstrzymywanie nieużywanej aplikacji; false = system tego nie ma */
+    Function("openUnusedAppSettings") {
+      val ctx = context
+      try {
+        val intent = IntentCompat.createManageUnusedAppRestrictionsIntent(ctx, ctx.packageName)
+        val activity = appContext.currentActivity
+        if (activity != null) activity.startActivityForResult(intent, 7311) else ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+      } catch (e: Exception) {
+        false
+      }
     }
 
     /** ekran aplikacji w ustawieniach systemu (powiadomienia, bateria) */

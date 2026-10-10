@@ -111,6 +111,16 @@ class LiveModelTest {
   }
 
   @Test
+  fun `wstrzymywanie nieużywanej aplikacji z kodów androidx`() {
+    assertEquals("enabled", LiveModel.unusedRestrictionsName(3))
+    assertEquals("enabled", LiveModel.unusedRestrictionsName(4))
+    assertEquals("enabled", LiveModel.unusedRestrictionsName(5))
+    assertEquals("disabled", LiveModel.unusedRestrictionsName(2))
+    assertEquals("unavailable", LiveModel.unusedRestrictionsName(1))
+    assertEquals("unavailable", LiveModel.unusedRestrictionsName(0))
+  }
+
+  @Test
   fun `daty serwera z milisekundami i bez, zły format to null`() {
     assertEquals(now, LiveModel.parseIso("2026-10-10T20:00:00.000Z"))
     assertEquals(now, LiveModel.parseIso("2026-10-10T20:00:00Z"))

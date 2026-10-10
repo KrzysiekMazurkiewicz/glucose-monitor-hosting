@@ -163,7 +163,8 @@
     "open": "Open",
     "loop": "{{app}} loop · {{ago}}",
     "alarmAckedBy": "Since {{time}} · {{who}} is on it",
-    "alarmSince": "Since {{time}}"
+    "alarmSince": "Since {{time}}",
+    "keepAlive": "The phone may put GlucareHub to sleep and turn off the lock-screen glucose. Tap to fix it in Settings."
   },
   "person": {
     "per5": "{{d}} {{unit}} per 5 min",
@@ -405,6 +406,13 @@
     "pushOff": "Refresh: every minute. Faster server push comes once Firebase is connected.",
     "errorOffline": "The server is not responding – the lock screen shows the last reading.",
     "errorSignedOut": "The server signed this phone out – sign in again to turn the view on.",
-    "enableFailed": "Could not turn on the view ({{code}})."
+    "enableFailed": "Could not turn on the view ({{code}}).",
+    "unused": "Pausing unused apps",
+    "unusedOff": "off for GlucareHub",
+    "unusedOn": "on – after a few months without opening the app, Android may turn off the lock-screen glucose",
+    "unusedFix": "Turn off pausing",
+    "unusedHint": "On the screen that opens, turn off “Pause app activity if unused” (on some phones: “Manage app if unused”), then come back here.",
+    "samsungSleep": "Samsung: add GlucareHub to “Never sleeping apps”: Settings › Battery › Background usage limits › Never sleeping apps.",
+    "openAppSettings": "App settings in the system"
   }
 }

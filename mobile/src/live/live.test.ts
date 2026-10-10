@@ -3,6 +3,7 @@ import type { LiveNative, LiveNativeStatus } from '../../modules/glucose-live';
 import { disableLive, enableLive, localeTag, nativeStrings, syncLive } from './live';
 
 jest.mock('@/api/client', () => ({ API_URL: 'https://app.glucarehub.com', api: jest.fn() }));
+jest.mock('expo-constants', () => ({ __esModule: true, default: { expoConfig: { version: '0.2.1' } } }));
 const mockStore = new Map<string, string>();
 jest.mock('expo-secure-store', () => ({
   getItemAsync: jest.fn(async (k: string) => mockStore.get(k) ?? null),
@@ -25,6 +26,8 @@ function fakeNative(status: Partial<LiveNativeStatus> = {}, pushToken: string | 
     openAppSettings: jest.fn(() => true),
     requestPinWidget: jest.fn(() => true),
     getPushToken: jest.fn(async () => pushToken),
+    unusedAppRestrictions: jest.fn(async () => 'disabled' as const),
+    openUnusedAppSettings: jest.fn(() => true),
   };
 }
 
@@ -62,7 +65,7 @@ describe('enableLive / disableLive / syncLive', () => {
     expect(await enableLive(i18n.t, 'pl', n)).toBe(true);
     expect(api).toHaveBeenCalledWith('POST', '/v1/app/device/live-token');
     expect(n.calls).toEqual(['start https://app.glucarehub.com ghl1.dev.secret pl-PL']);
-    expect(api).toHaveBeenCalledWith('PUT', '/v1/app/device', { pushToken: 'fcm-1' });
+    expect(api).toHaveBeenCalledWith('PUT', '/v1/app/device', expect.objectContaining({ pushToken: 'fcm-1' }));
   });
 
   it('bez modułu (iOS, testy) nic nie robi; bez Firebase nie wysyła tokenu push', async () => {
@@ -87,7 +90,7 @@ describe('enableLive / disableLive / syncLive', () => {
     const on = fakeNative({ enabled: true });
     await syncLive(i18n.t, 'en', on);
     expect(on.calls).toEqual(['strings en-GB']);
-    expect(api).toHaveBeenCalledWith('PUT', '/v1/app/device', { pushToken: 'fcm-1' });
+    expect(api).toHaveBeenCalledWith('PUT', '/v1/app/device', { pushToken: 'fcm-1', appVersion: '0.2.1' });
   });
 
   it('niewłączony podgląd: propozycja raz na zalogowanie (też po aktualizacji z wersji bez podglądu), potem pytanie o baterię', async () => {

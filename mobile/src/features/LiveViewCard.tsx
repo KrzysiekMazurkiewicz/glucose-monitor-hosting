@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AppState, View } from 'react-native';
+import { useState } from 'react';
+import { View } from 'react-native';
+import * as Device from 'expo-device';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '@/api/client';
 import { useFormat } from '@/i18n/format';
-import { disableLive, enableLive, ensureNotificationPermission, liveStatus } from '@/live/live';
+import { disableLive, enableLive, ensureNotificationPermission } from '@/live/live';
+import { useKeepAlive } from '@/live/useKeepAlive';
 import { SwitchRow } from '@/features/settingsParts';
 import { Button, Card, Notice, Txt } from '@/ui/primitives';
 import { useTheme } from '@/ui/theme';
@@ -17,23 +19,13 @@ export function LiveViewCard() {
   const t = useTheme();
   const { t: tr, i18n } = useTranslation();
   const { time } = useFormat();
-  const [st, setSt] = useState(() => liveStatus());
+  // stan zmienia się poza aplikacją (okna systemowe, push w tle): po powrocie do aplikacji i co kilka sekund
+  const { status: st, unused, reload } = useKeepAlive();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [widgetHint, setWidgetHint] = useState(false);
-  const reload = useCallback(() => setSt(liveStatus()), []);
-
-  // stan zmienia się poza aplikacją (okna systemowe, push w tle): po powrocie do aplikacji i co kilka sekund
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'active') reload();
-    });
-    const id = setInterval(reload, 5_000);
-    return () => {
-      sub.remove();
-      clearInterval(id);
-    };
-  }, [reload]);
+  const [unusedHint, setUnusedHint] = useState(false);
+  const samsung = (Device.manufacturer ?? '').toLowerCase().includes('samsung');
 
   if (!st || !liveNative) return null;
   const native = liveNative;
@@ -96,6 +88,35 @@ export function LiveViewCard() {
         st.batteryUnrestricted ? tr('liveView.batteryOff') : tr('liveView.batteryOn'),
         st.batteryUnrestricted ? undefined : { label: tr('liveView.batteryFix'), onPress: () => native.requestBatteryExemption() },
       )}
+      {unused !== 'unavailable'
+        ? row(
+            tr('liveView.unused'),
+            unused === 'disabled',
+            unused === 'disabled' ? tr('liveView.unusedOff') : tr('liveView.unusedOn'),
+            unused === 'disabled'
+              ? undefined
+              : {
+                  label: tr('liveView.unusedFix'),
+                  onPress: () => {
+                    setUnusedHint(true);
+                    if (!native.openUnusedAppSettings()) native.openAppSettings();
+                  },
+                },
+          )
+        : null}
+      {unusedHint && unused !== 'disabled' ? (
+        <Txt size={13} color={t.muted}>
+          {tr('liveView.unusedHint')}
+        </Txt>
+      ) : null}
+      {samsung ? (
+        <View style={{ borderTopWidth: 1, borderTopColor: t.divider, paddingVertical: 10, gap: 6 }}>
+          <Txt size={14} color={t.textSoft}>
+            {tr('liveView.samsungSleep')}
+          </Txt>
+          <Button label={tr('liveView.openAppSettings')} variant="secondary" size="sm" onPress={() => native.openAppSettings()} style={{ alignSelf: 'flex-start' }} />
+        </View>
+      ) : null}
       {st.enabled ? (
         <View style={{ borderTopWidth: 1, borderTopColor: t.divider, paddingVertical: 10, gap: 6 }}>
           <Txt size={14} color={t.muted}>

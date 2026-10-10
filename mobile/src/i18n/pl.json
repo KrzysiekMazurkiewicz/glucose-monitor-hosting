@@ -163,7 +163,8 @@
     "open": "Otwórz",
     "loop": "Pętla {{app}} · {{ago}}",
     "alarmAckedBy": "Od {{time}} · {{who}} się tym zajmuje",
-    "alarmSince": "Od {{time}}"
+    "alarmSince": "Od {{time}}",
+    "keepAlive": "Telefon może uśpić GlucareHub i wyłączyć cukier na blokadzie. Dotknij, żeby to poprawić w Ustawieniach."
   },
   "person": {
     "per5": "{{d}} {{unit}} na 5 min",
@@ -405,6 +406,13 @@
     "pushOff": "Odświeżanie: co minutę. Szybszy push z serwera dojdzie po podłączeniu Firebase.",
     "errorOffline": "Serwer nie odpowiada – na blokadzie jest ostatni odczyt.",
     "errorSignedOut": "Serwer wylogował ten telefon – zaloguj się ponownie, żeby włączyć podgląd.",
-    "enableFailed": "Nie udało się włączyć podglądu ({{code}})."
+    "enableFailed": "Nie udało się włączyć podglądu ({{code}}).",
+    "unused": "Wstrzymywanie nieużywanej aplikacji",
+    "unusedOff": "wyłączone dla GlucareHub",
+    "unusedOn": "włączone – po kilku miesiącach bez otwierania aplikacji Android może wyłączyć cukier na blokadzie",
+    "unusedFix": "Wyłącz wstrzymywanie",
+    "unusedHint": "Na otwartym ekranie wyłącz „Wstrzymaj aktywność aplikacji, jeśli nie jest używana” (na niektórych telefonach: „Zarządzaj aplikacją, jeśli nie jest używana”), potem wróć tutaj.",
+    "samsungSleep": "Samsung: dodaj GlucareHub do „Aplikacje nigdy nieusypiane”: Ustawienia › Bateria › Limity użycia w tle › Aplikacje nigdy nieusypiane.",
+    "openAppSettings": "Ustawienia aplikacji w systemie"
   }
 }
