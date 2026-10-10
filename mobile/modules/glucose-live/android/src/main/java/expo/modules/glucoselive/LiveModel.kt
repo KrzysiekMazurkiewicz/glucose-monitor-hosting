@@ -208,6 +208,17 @@ object LiveModel {
    */
   fun fallbackDelayMs(pushActive: Boolean): Long = if (pushActive) READING_EVERY_MS else MIN_MS
 
+  /**
+   * „Wstrzymaj aktywność aplikacji, jeśli nie jest używana” (PackageManagerCompat.getUnusedAppRestrictionsStatus): po kilku miesiącach bez otwierania
+   * Android odbiera aplikacji zgody i ją usypia, a push z tłem nie liczy się jako używanie. Kody androidx: 3 API_30_BACKPORT, 4 API_30, 5 API_31 = włączone,
+   * 2 DISABLED = wyłączone, 0 ERROR i 1 FEATURE_NOT_AVAILABLE = nie da się sprawdzić.
+   */
+  fun unusedRestrictionsName(code: Int): String = when (code) {
+    3, 4, 5 -> "enabled"
+    2 -> "disabled"
+    else -> "unavailable"
+  }
+
   /** wiersz osoby do powiadomienia: „Zosia 124 → +2 mg/dl” albo „Zosia: brak nowych danych od 25 min” (wiek świeżego odczytu pokazuje sam system: setWhen) */
   fun titleLine(p: LivePerson, now: Long, locale: Locale, s: LiveStrings): String {
     val v = p.value

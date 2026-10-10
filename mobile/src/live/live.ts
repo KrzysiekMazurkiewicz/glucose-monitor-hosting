@@ -1,4 +1,5 @@
 import { PermissionsAndroid, Platform } from 'react-native';
+import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import type { TFunction } from 'i18next';
 import { API_URL, api } from '@/api/client';
@@ -109,9 +110,10 @@ export async function syncLive(tr: TFunction, language: string, native: LiveNati
   }
 }
 
-/** token Firebase telefonu do serwera (PUT /v1/app/device); bez Firebase w wersji – nic */
+/** token Firebase telefonu i wersja aplikacji do serwera (PUT /v1/app/device; wersja widoczna na liście telefonów); bez Firebase w wersji – nic */
 export async function syncPushToken(native: LiveNative | null = liveNative): Promise<void> {
   if (!native) return;
   const token = await native.getPushToken().catch(() => null);
-  if (token) await api('PUT', '/v1/app/device', { pushToken: token }).catch(() => undefined);
+  const appVersion = Constants.expoConfig?.version;
+  if (token) await api('PUT', '/v1/app/device', { pushToken: token, ...(appVersion ? { appVersion } : {}) }).catch(() => undefined);
 }
