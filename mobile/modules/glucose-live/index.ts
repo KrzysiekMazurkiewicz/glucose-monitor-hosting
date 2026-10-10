@@ -19,6 +19,20 @@ export interface LiveNativeStatus {
   pushAvailable: boolean;
 }
 
+/** czy telefon zadzwoni przy alarmie (A4/A5) */
+export interface AlarmNativeStatus {
+  notificationsAllowed: boolean;
+  /** kanały alarmów nie zostały wyłączone w ustawieniach systemu */
+  criticalChannelOn: boolean;
+  alarmChannelOn: boolean;
+  /** pełny ekran alarmu na zablokowanym telefonie (Android 14+ – osobna zgoda) */
+  fullScreenAllowed: boolean;
+  /** kanał alarmów krytycznych ma „Ignoruj Nie przeszkadzać” */
+  criticalBypassesDnd: boolean;
+  /** „Nie przeszkadzać” jest teraz włączone */
+  dndOn: boolean;
+}
+
 export interface LiveNative {
   start(apiUrl: string, token: string, strings: string, locale: string): Promise<void>;
   updateStrings(strings: string, locale: string): Promise<void>;
@@ -32,6 +46,9 @@ export interface LiveNative {
   /** „Wstrzymaj aktywność aplikacji, jeśli nie jest używana” */
   unusedAppRestrictions(): Promise<'enabled' | 'disabled' | 'unavailable'>;
   openUnusedAppSettings(): boolean;
+  alarmStatus(): AlarmNativeStatus;
+  openFullScreenSettings(): boolean;
+  openAlarmChannelSettings(): boolean;
 }
 
 export const liveNative: LiveNative | null = Platform.OS === 'android' ? requireOptionalNativeModule<LiveNative>('GlucoseLive') : null;

@@ -4,6 +4,9 @@
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
   <!-- systemowe pytanie o pracę bez oszczędzania baterii (na Samsungu: Bateria › Bez ograniczeń); podgląd cukru i później alarmy -->
   <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+  <!-- alarmy (A4): pełny ekran alarmu na zablokowanym telefonie i wibracja kanałów alarmowych -->
+  <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+  <uses-permission android:name="android.permission.VIBRATE" />
 
   <application>
     <receiver android:name="expo.modules.glucoselive.LiveAlarmReceiver" android:exported="false" />
@@ -19,6 +22,16 @@
       </intent-filter>
       <meta-data android:name="android.appwidget.provider" android:resource="@xml/glucose_widget_info" />
     </receiver>
+    <receiver android:name="expo.modules.glucoselive.AlarmActionReceiver" android:exported="false" />
+    <activity
+      android:name="expo.modules.glucoselive.AlarmActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="singleTask"
+      android:taskAffinity="com.glucarehub.app.alarm"
+      android:showWhenLocked="true"
+      android:turnScreenOn="true"
+      android:theme="@android:style/Theme.Material.NoActionBar" />
     <service android:name="expo.modules.glucoselive.LiveMessagingService" android:exported="false">
       <intent-filter>
         <action android:name="com.google.firebase.MESSAGING_EVENT" />

@@ -124,21 +124,27 @@
     "statusWarn": "Uwaga",
     "notif": {
       "title": "Powiadomienia",
-      "ok": "Włączone dla GlucareHub."
+      "ok": "Włączone dla GlucareHub.",
+      "bad": "Wyłączone – bez nich alarm nie pojawi się na telefonie.",
+      "fix": "Zezwól na powiadomienia"
     },
     "dnd": {
       "title": "Przebija „Nie przeszkadzać”",
-      "ok": "Kanał „Alarm krytyczny” ma pozwolenie."
+      "ok": "Kanał alarmów krytycznych ma pozwolenie.",
+      "bad": "Alarm krytyczny może być wyciszony w trybie „Nie przeszkadzać”."
     },
     "fsi": {
       "title": "Pełny ekran alarmu",
-      "ok": "Alarm otworzy się także na zablokowanym telefonie."
+      "ok": "Alarm otworzy się także na zablokowanym telefonie.",
+      "bad": "Na blokadzie zobaczysz tylko powiadomienie, bez pełnego ekranu."
     },
     "battery": {
       "title": "Oszczędzanie baterii",
       "bad": "Samsung może usypiać aplikację i opóźniać alarmy.",
       "ok": "GlucareHub jest w „Aplikacjach nigdy nieusypianych”.",
-      "fix": "Otwórz ustawienia baterii"
+      "fix": "Otwórz ustawienia baterii",
+      "badAny": "Telefon może usypiać aplikację i opóźniać alarmy.",
+      "okAny": "Wyłączone dla GlucareHub."
     },
     "sms": {
       "title": "SMS awaryjny",
@@ -147,10 +153,22 @@
     "test": {
       "title": "Alarm testowy",
       "never": "Jeszcze nie było testu na tym telefonie.",
-      "sent": "Wysłano o {{time}} – czekamy, aż go potwierdzisz."
+      "sent": "Wysłano o {{time}} – czekamy, aż go potwierdzisz.",
+      "sentLive": "Wysłano o {{time}} – alarm zadzwoni w ciągu minuty."
     },
     "sendTest": "Wyślij alarm testowy",
-    "sentInfo": "Wysłane. Alarm testowy przyjdzie w ciągu minuty – także przy wyciszonym telefonie. Kliknij w nim „Zajmuję się”."
+    "sentInfo": "Wysłane. Alarm testowy przyjdzie w ciągu minuty – także przy wyciszonym telefonie. Kliknij w nim „Zajmuję się”.",
+    "alarms": {
+      "title": "Alarmy na tym telefonie",
+      "ok": "Włączone – telefon dzwoni przy alarmach.",
+      "bad": "Wyłączone – telefon nie zadzwoni.",
+      "fix": "Włącz alarmy"
+    },
+    "push": {
+      "title": "Połączenie z serwerem (push)",
+      "ok": "Serwer może wysłać alarm na ten telefon.",
+      "bad": "Brak – zamknij i otwórz aplikację."
+    }
   },
   "today": {
     "title": "Dziś",
@@ -362,7 +380,6 @@
     "versionLive": "Wersja {{v}} · serwer {{server}}"
   },
   "live": {
-    "ackSoon": "„Zajmuję się” z aplikacji dojdzie w kolejnej wersji. Na razie użyj przycisku w Telegramie, w powiadomieniu przeglądarki albo w e-mailu z alarmem.",
     "deleteWeb": "W tej wersji konto usuniesz w panelu WWW, w ustawieniach konta.",
     "loadError": "Nie udało się pobrać danych z serwera. Spróbujemy ponownie za chwilę.",
     "loading": "Pobieram dane…",
@@ -370,9 +387,7 @@
     "pairDemo": "Łączenie telefonu opiekuna z serwerem dojdzie w kolejnej wersji. Teraz kod otwiera wersję pokazową opiekuna.",
     "pairingSoon": "Telefony opiekunów (kod i QR) dojdą w kolejnej wersji. Poniżej odbiorcy alarmów z panelu i ich kanały.",
     "swapWeb": "Zamianę dyżuru zrobisz na razie w panelu WWW.",
-    "unreachable": "Nightscout tej osoby nie odpowiada – pokazujemy ostatnie znane dane.",
-    "noAlarmsYet": "Ten telefon jeszcze nie dostaje alarmów z GlucareHub: powiadomienia dojdą w kolejnej wersji aplikacji. Poniżej przykład, jak będzie wyglądać ta lista. Do tego czasu alarmy idą jak dotąd: Telegram, SMS, e-mail i push w przeglądarce.",
-    "noAlarmsShort": "Ta wersja aplikacji jeszcze nie dzwoni przy alarmach. Alarmy idą jak dotąd: Telegram, SMS, e-mail i push w przeglądarce."
+    "unreachable": "Nightscout tej osoby nie odpowiada – pokazujemy ostatnie znane dane."
   },
   "channel": {
     "push": "Push",
@@ -416,6 +431,45 @@
     "openAppSettings": "Ustawienia aplikacji w systemie",
     "testChannelName": "Test powiadomień z panelu",
     "testTitle": "GlucareHub: test z panelu",
-    "testText": "Ten telefon dostaje powiadomienia z serwera GlucareHub. Panel WWW pokaże, że test dotarł."
+    "testText": "Ten telefon dostaje powiadomienia z serwera GlucareHub. Panel WWW pokaże, że test dotarł.",
+    "alarmCriticalChannel": "Alarmy krytyczne (bardzo niski cukier, brak danych)",
+    "alarmChannel": "Alarmy cukru",
+    "reminderChannel": "Przypomnienia (sensor, bateria)",
+    "updateChannel": "Informacje o alarmach",
+    "alarmLabel": "ALARM",
+    "alarmTestLabel": "ALARM TESTOWY",
+    "alarmSilence": "Wycisz",
+    "alarmOpenApp": "Otwórz aplikację",
+    "alarmClose": "Zamknij",
+    "alarmSending": "Wysyłam…",
+    "alarmFailed": "Nie udało się wysłać. Sprawdź internet i spróbuj jeszcze raz."
+  },
+  "alarms": {
+    "section": "ALARMY NA TYM TELEFONIE",
+    "switch": "Alarmy na tym telefonie",
+    "switchHint": "Telefon dzwoni przy alarmach cukru jak budzik, także na blokadzie, z przyciskami „Zajmuję się” i „Drzemka”.",
+    "push": "Połączenie z serwerem (push)",
+    "pushOn": "gotowe – serwer może wysłać alarm na ten telefon",
+    "pushOff": "brak – zamknij i otwórz aplikację; jeśli to nie pomoże, sprawdź internet",
+    "channel": "Kanał alarmów",
+    "channelOn": "włączony",
+    "channelOff": "wyłączony w ustawieniach telefonu – alarm nie zadzwoni",
+    "channelFix": "Otwórz ustawienia kanału",
+    "fullScreen": "Pełny ekran alarmu",
+    "fullScreenOn": "alarm otworzy się także na zablokowanym telefonie",
+    "fullScreenOff": "wyłączony – na blokadzie zobaczysz tylko powiadomienie",
+    "fullScreenFix": "Zezwól na pełny ekran",
+    "dnd": "Tryb „Nie przeszkadzać”",
+    "dndOn": "alarmy krytyczne go przebijają",
+    "dndOff": "alarmy krytyczne mogą być wyciszone, gdy włączysz „Nie przeszkadzać”",
+    "dndFix": "Ustaw kanał alarmów krytycznych",
+    "dndHint": "Na otwartym ekranie włącz „Ignoruj Nie przeszkadzać” (na Samsungu: „Ignoruj tryb Nie przeszkadzać”), potem wróć tutaj.",
+    "test": "Wyślij alarm testowy",
+    "testSent": "Wysłane. Alarm testowy zadzwoni w ciągu minuty, także na zablokowanym telefonie. Kliknij w nim „Zajmuję się”.",
+    "testThrottled": "Test poszedł przed chwilą – następny możesz wysłać za minutę.",
+    "testFailed": "Nie udało się wysłać testu ({{code}}).",
+    "enableFailed": "Nie udało się zmienić ustawienia ({{code}}).",
+    "offNotice": "Alarmy na tym telefonie są wyłączone. Dotknij, żeby je włączyć w Ustawieniach – wtedy telefon zadzwoni przy alarmie.",
+    "actFailed": "Nie udało się zapisać ({{code}}). Spróbuj jeszcze raz."
   }
 }

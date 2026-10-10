@@ -1,14 +1,20 @@
 import { useState } from 'react';
 import { View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
+import { useQueryClient } from '@tanstack/react-query';
 import { Check, Clock, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
+import { ApiError } from '@/api/client';
 import { SAMPLE_FAMILY } from '@/mock/sample';
 import { useFormat } from '@/i18n/format';
+import { sendTestAlarm, setPhoneAlarms, type ReadinessItem } from '@/live/alarms';
+import { ensureNotificationPermission, liveSupported } from '@/live/live';
+import { useAlarmSetup } from '@/live/useAlarmSetup';
 import { useSession } from '@/state/session';
 import { Screen, ScreenTitle, TopBar } from '@/ui/layout';
 import { Button, Card, Notice, Txt } from '@/ui/primitives';
 import { useTheme } from '@/ui/theme';
+import { liveNative } from '../../modules/glucose-live';
 
 type Status = 'ok' | 'bad' | 'warn';
 
@@ -17,44 +23,103 @@ interface Item {
   status: Status;
   title: string;
   desc: string;
-  action?: string;
+  action?: { label: string; run: () => void };
 }
 
 /*
- * E04/E12 „Czy ten telefon Cię obudzi?” – lista dla Samsunga (One UI). A1 pokazuje stany przykładowe;
- * prawdziwe sprawdzanie uprawnień i kanałów przychodzi z powiadomieniami (A4/A5).
+ * E04/E12 „Czy ten telefon Cię obudzi?”. Na żywo (A5): prawdziwy stan – alarmy włączone na serwerze, token Firebase, zgoda na powiadomienia, kanały alarmów,
+ * pełny ekran na blokadzie, „Nie przeszkadzać”, bateria – z przyciskiem naprawy i alarmem testowym tylko na telefony właściciela. Wersja pokazowa: stany przykładowe.
  */
 export default function DeviceCheck() {
   const t = useTheme();
   const { t: tr } = useTranslation();
   const { time } = useFormat();
+  const qc = useQueryClient();
   const { mode, source } = useSession();
+  const live = source === 'live' && liveSupported();
+  const setup = useAlarmSetup();
   const { onboarding } = useLocalSearchParams<{ onboarding?: string }>();
   const [batteryFixed, setBatteryFixed] = useState(false);
   const [testSentAt, setTestSentAt] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const native = liveNative;
 
-  const items: Item[] = [
-    { key: 'notif', status: 'ok', title: tr('check.notif.title'), desc: tr('check.notif.ok') },
-    { key: 'dnd', status: 'ok', title: tr('check.dnd.title'), desc: tr('check.dnd.ok') },
-    { key: 'fsi', status: 'ok', title: tr('check.fsi.title'), desc: tr('check.fsi.ok') },
-    batteryFixed
-      ? { key: 'battery', status: 'ok', title: tr('check.battery.title'), desc: tr('check.battery.ok') }
-      : { key: 'battery', status: 'bad', title: tr('check.battery.title'), desc: tr('check.battery.bad'), action: tr('check.battery.fix') },
-    { key: 'sms', status: 'ok', title: tr('check.sms.title'), desc: tr('check.sms.ok', { phone: SAMPLE_FAMILY.smsPhone }) },
-    {
-      key: 'test',
-      status: 'warn',
-      title: tr('check.test.title'),
-      desc: testSentAt ? tr('check.test.sent', { time: time(testSentAt) }) : tr('check.test.never'),
-    },
-  ];
+  const liveItem = (i: ReadinessItem): Item => {
+    const status: Status = i.ok ? 'ok' : i.blocking ? 'bad' : 'warn';
+    switch (i.key) {
+      case 'alarms':
+        return {
+          key: i.key, status, title: tr('check.alarms.title'), desc: i.ok ? tr('check.alarms.ok') : tr('check.alarms.bad'),
+          action: i.ok ? undefined : { label: tr('check.alarms.fix'), run: () => void setPhoneAlarms(true).then((d) => qc.setQueryData(['live', 'app-device'], d)).catch(() => undefined) },
+        };
+      case 'push':
+        return { key: i.key, status, title: tr('check.push.title'), desc: i.ok ? tr('check.push.ok') : tr('check.push.bad') };
+      case 'notif':
+        return {
+          key: i.key, status, title: tr('check.notif.title'), desc: i.ok ? tr('check.notif.ok') : tr('check.notif.bad'),
+          action: i.ok ? undefined : { label: tr('check.notif.fix'), run: () => void ensureNotificationPermission().then((ok) => { if (!ok) native?.openAppSettings(); setup.reload(); }) },
+        };
+      case 'channel':
+        return {
+          key: i.key, status, title: tr('alarms.channel'), desc: i.ok ? tr('alarms.channelOn') : tr('alarms.channelOff'),
+          action: i.ok ? undefined : { label: tr('alarms.channelFix'), run: () => native?.openAlarmChannelSettings() },
+        };
+      case 'fsi':
+        return {
+          key: i.key, status, title: tr('check.fsi.title'), desc: i.ok ? tr('check.fsi.ok') : tr('check.fsi.bad'),
+          action: i.ok ? undefined : { label: tr('alarms.fullScreenFix'), run: () => native?.openFullScreenSettings() },
+        };
+      case 'dnd':
+        return {
+          key: i.key, status, title: tr('check.dnd.title'), desc: i.ok ? tr('check.dnd.ok') : `${tr('check.dnd.bad')} ${tr('alarms.dndHint')}`,
+          action: i.ok ? undefined : { label: tr('alarms.dndFix'), run: () => native?.openAlarmChannelSettings() },
+        };
+      case 'battery':
+        return {
+          key: i.key, status, title: tr('check.battery.title'), desc: i.ok ? tr('check.battery.okAny') : tr('check.battery.badAny'),
+          action: i.ok ? undefined : { label: tr('liveView.batteryFix'), run: () => native?.requestBatteryExemption() },
+        };
+    }
+  };
+
+  const testItem: Item = {
+    key: 'test',
+    status: 'warn',
+    title: tr('check.test.title'),
+    desc: testSentAt ? tr(live ? 'check.test.sentLive' : 'check.test.sent', { time: time(testSentAt) }) : tr('check.test.never'),
+  };
+  const items: Item[] = live
+    ? [...setup.items.map(liveItem), testItem]
+    : [
+        { key: 'notif', status: 'ok', title: tr('check.notif.title'), desc: tr('check.notif.ok') },
+        { key: 'dnd', status: 'ok', title: tr('check.dnd.title'), desc: tr('check.dnd.ok') },
+        { key: 'fsi', status: 'ok', title: tr('check.fsi.title'), desc: tr('check.fsi.ok') },
+        batteryFixed
+          ? { key: 'battery', status: 'ok', title: tr('check.battery.title'), desc: tr('check.battery.ok') }
+          : { key: 'battery', status: 'bad', title: tr('check.battery.title'), desc: tr('check.battery.bad'), action: { label: tr('check.battery.fix'), run: () => setBatteryFixed(true) } },
+        { key: 'sms', status: 'ok', title: tr('check.sms.title'), desc: tr('check.sms.ok', { phone: SAMPLE_FAMILY.smsPhone }) },
+        testItem,
+      ];
   const ready = items.filter((i) => i.status === 'ok').length;
+
+  const sendTest = () => {
+    setError(null);
+    if (!live) {
+      setTestSentAt(Date.now());
+      return;
+    }
+    void sendTestAlarm()
+      .then(() => setTestSentAt(Date.now()))
+      .catch((e: unknown) => {
+        const code = e instanceof ApiError ? e.code : 'error';
+        setError(code === 'test_throttled' ? tr('alarms.testThrottled') : tr('alarms.testFailed', { code }));
+      });
+  };
 
   return (
     <Screen>
       {onboarding ? <View style={{ height: 8 }} /> : <TopBar fallback="/more" />}
       <ScreenTitle sub={tr('check.ready', { ready, total: items.length })}>{tr('check.title')}</ScreenTitle>
-      {source === 'live' ? <Notice tone="warning">{tr('live.noAlarmsYet')}</Notice> : null}
       <Card style={{ paddingVertical: 4 }}>
         {items.map((it, i) => (
           <View
@@ -71,7 +136,7 @@ export default function DeviceCheck() {
                 {it.desc}
               </Txt>
               {it.action ? (
-                <Button label={it.action} variant="secondary" size="sm" onPress={() => setBatteryFixed(true)} style={{ alignSelf: 'flex-start', marginTop: 8 }} />
+                <Button label={it.action.label} variant="secondary" size="sm" onPress={it.action.run} style={{ alignSelf: 'flex-start', marginTop: 8 }} />
               ) : null}
             </View>
           </View>
@@ -82,8 +147,9 @@ export default function DeviceCheck() {
           {tr('check.sentInfo')}
         </Notice>
       ) : null}
+      {error ? <Notice tone="danger">{error}</Notice> : null}
       <View style={{ gap: 10, marginTop: 8 }}>
-        <Button label={tr('check.sendTest')} onPress={() => setTestSentAt(Date.now())} />
+        <Button label={tr('check.sendTest')} onPress={sendTest} disabled={live && !setup.device.data?.alarmsEnabled} />
         {onboarding ? <Button label={tr('common.next')} variant="ghost" size="md" onPress={() => router.replace(mode === 'caregiver' ? '/caregiver' : '/today')} /> : null}
         <Txt size={13} color={t.muted} style={{ textAlign: 'center' }}>
           {tr('common.cgmNotice')}

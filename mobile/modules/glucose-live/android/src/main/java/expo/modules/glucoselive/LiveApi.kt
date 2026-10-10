@@ -15,6 +15,32 @@ sealed class LiveFetch {
 
 /** jedno krótkie zapytanie HTTPS (10 s), bez bibliotek; wołane z wątku tła */
 object LiveApi {
+  /** POST JSON (alarmy: „Zajmuję się” / „Drzemka”, potwierdzenie odbioru); kod HTTP i treść odpowiedzi albo kod 0 przy braku sieci */
+  fun postJson(url: String, body: String, userAgent: String): Pair<Int, String?> {
+    var conn: HttpURLConnection? = null
+    return try {
+      conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 10_000
+        readTimeout = 10_000
+        requestMethod = "POST"
+        doOutput = true
+        setRequestProperty("Content-Type", "application/json")
+        setRequestProperty("Accept", "application/json")
+        setRequestProperty("User-Agent", userAgent)
+        setRequestProperty("X-App-Platform", "android")
+        useCaches = false
+      }
+      conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+      val code = conn.responseCode
+      val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }
+      code to text
+    } catch (e: Exception) {
+      0 to null
+    } finally {
+      conn?.disconnect()
+    }
+  }
+
   fun fetch(apiUrl: String, token: String, etag: String?, userAgent: String, phoneState: String? = null): LiveFetch {
     var conn: HttpURLConnection? = null
     return try {

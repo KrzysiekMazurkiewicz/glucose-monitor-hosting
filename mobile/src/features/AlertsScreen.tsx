@@ -6,9 +6,11 @@ import { fmtValue, unitLabel } from '@/domain/glucose';
 import type { AlarmHistoryItem, Person } from '@/domain/people';
 import { useFormat } from '@/i18n/format';
 import { useSession } from '@/state/session';
+import { actionable } from '@/live/alarms';
+import { useAlarmAction } from '@/live/useAlarmAction';
 import { useReadingView } from '@/ui/glucose';
 import { Screen, ScreenTitle } from '@/ui/layout';
-import { Button, Card, ListRow, SectionLabel, Txt } from '@/ui/primitives';
+import { Button, Card, ListRow, Notice, SectionLabel, Txt } from '@/ui/primitives';
 import { radius, useTheme } from '@/ui/theme';
 
 /** E08 Alarmy: trwający alarm z akcjami, historia (właściciel 7 dni, opiekun 24 h) */
@@ -22,6 +24,7 @@ export function AlertsScreen() {
   const { alarm: state, alarmActedAt, ack, snooze, undo, source } = useSession();
   const live = source === 'live';
   const person = alarm ? people.find((p) => p.id === alarm.personId) : undefined;
+  const act = useAlarmAction();
 
   return (
     <Screen edges={['top']}>
@@ -67,9 +70,20 @@ export function AlertsScreen() {
                     : tr('alerts.statusSnoozed', { time: time((alarmActedAt ?? now) + 15 * 60_000) })}
             </Txt>
             {live ? (
-              <Txt size={14} color={t.muted}>
-                {tr('live.ackSoon')}
-              </Txt>
+              // na żywo stan jest na serwerze: „Zajmuję się” / „Odłóż” zapisuje POST /v1/app/alerts/{id}/act (jak przycisk w powiadomieniu)
+              actionable(alarm.id) ? (
+                <View style={{ gap: 8 }}>
+                  {!alarm.ackedBy ? (
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <Button label={tr('alerts.ack')} variant="danger" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'ack')} style={{ flex: 1 }} />
+                      <Button label={tr('alarm.snooze')} variant="secondary" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'snooze')} style={{ flex: 1 }} />
+                    </View>
+                  ) : act.result?.ok && act.result.action === 'ack' ? (
+                    <Button label={tr('common.undo')} variant="secondary" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'undo')} />
+                  ) : null}
+                  {act.result ? <Notice tone={act.result.ok ? 'info' : 'danger'}>{act.result.text}</Notice> : null}
+                </View>
+              ) : null
             ) : state === 'open' ? (
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <Button label={tr('alerts.ack')} variant="danger" size="md" onPress={ack} style={{ flex: 1 }} />

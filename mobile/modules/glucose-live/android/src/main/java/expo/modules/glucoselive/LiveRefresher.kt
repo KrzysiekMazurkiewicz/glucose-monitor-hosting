@@ -150,10 +150,15 @@ class GlucoseWidgetProvider : AppWidgetProvider() {
 /**
  * Push z Firebase: serwer wysyła sam sygnał `t=live` (bez wartości cukru) po każdym nowym odczycie i co 15 min; telefon pobiera skrót z serwera.
  * Test z panelu WWW to `t=live` z `test=1` (starsza aplikacja go nie zna, ale pobiera dane, więc panel i tak widzi, że push dotarł).
+ * Alarmy (`t=alarm`, A4) idą do AlarmNotifier: powiadomienie z dźwiękiem budzika, pełny ekran, przyciski i potwierdzenie odbioru.
  * Działa tylko w wersji zbudowanej z google-services.json (inaczej Firebase nie startuje i zostaje zapasowy budzik).
  */
 class LiveMessagingService : FirebaseMessagingService() {
   override fun onMessageReceived(message: RemoteMessage) {
+    if (message.data["t"] == "alarm") {
+      AlarmNotifier.onPush(applicationContext, message.data) // wątek roboczy Firebase: potwierdzenie odbioru idzie stąd, kilka sekund
+      return
+    }
     if (message.data["t"] != "live") return
     val store = LiveStore(this)
     store.pushAt = System.currentTimeMillis()

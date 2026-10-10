@@ -1,5 +1,6 @@
 package expo.modules.glucoselive
 
+import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
@@ -46,7 +47,48 @@ class GlucoseLiveModule : Module() {
       val store = LiveStore(context)
       store.stringsJson = strings
       store.locale = locale
+      // kanały alarmów z nazwami w języku aplikacji (ustawienia systemu pokazują je od razu, jeszcze przed pierwszym alarmem)
+      AlarmNotifier.ensureChannels(context, LiveRenderer.strings(store))
       if (store.enabled) LiveRefresher.refreshAsync(context)
+    }
+
+    /**
+     * Czy ten telefon zadzwoni (A4/A5): powiadomienia, kanały alarmów nie wyłączone przez użytkownika, pełny ekran na blokadzie (Android 14+ – osobna zgoda),
+     * kanał alarmów krytycznych przebija „Nie przeszkadzać” (ustawienie kanału), stan „Nie przeszkadzać” teraz.
+     */
+    Function("alarmStatus") {
+      val ctx = context
+      val nm = ctx.getSystemService(NotificationManager::class.java)
+      val critical = if (Build.VERSION.SDK_INT >= 26) nm?.getNotificationChannel(AlarmChannels.CRITICAL) else null
+      val alarm = if (Build.VERSION.SDK_INT >= 26) nm?.getNotificationChannel(AlarmChannels.ALARM) else null
+      mapOf(
+        "notificationsAllowed" to NotificationManagerCompat.from(ctx).areNotificationsEnabled(),
+        "criticalChannelOn" to (critical == null || critical.importance != NotificationManager.IMPORTANCE_NONE),
+        "alarmChannelOn" to (alarm == null || alarm.importance != NotificationManager.IMPORTANCE_NONE),
+        "fullScreenAllowed" to (if (Build.VERSION.SDK_INT >= 34) nm?.canUseFullScreenIntent() ?: false else true),
+        "criticalBypassesDnd" to (critical?.canBypassDnd() ?: false),
+        "dndOn" to ((nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL) > NotificationManager.INTERRUPTION_FILTER_ALL),
+      )
+    }
+
+    /** systemowy ekran zgody na pełny ekran alarmu (Android 14+); false = system go nie ma */
+    Function("openFullScreenSettings") {
+      val ctx = context
+      if (Build.VERSION.SDK_INT < 34) return@Function false
+      val i = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      runCatching { ctx.startActivity(i) }.isSuccess
+    }
+
+    /** ustawienia kanału alarmów krytycznych (dźwięk, „Ignoruj Nie przeszkadzać”); bez kanałów (Android 7) – ustawienia aplikacji */
+    Function("openAlarmChannelSettings") {
+      val ctx = context
+      AlarmNotifier.ensureChannels(ctx, LiveRenderer.strings(LiveStore(ctx)))
+      val i = if (Build.VERSION.SDK_INT >= 26) {
+        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName).putExtra(Settings.EXTRA_CHANNEL_ID, AlarmChannels.CRITICAL)
+      } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+      }
+      runCatching { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
     }
 
     AsyncFunction("refresh") {

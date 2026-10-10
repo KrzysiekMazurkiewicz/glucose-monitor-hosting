@@ -69,6 +69,18 @@ data class LiveStrings(
   val testChannelName: String,
   val testTitle: String,
   val testText: String,
+  /** alarmy na telefonie (A4): nazwy kanałów w ustawieniach systemu, ekran alarmu i wynik kliknięcia (treść alarmu przychodzi z serwera) */
+  val alarmCriticalChannel: String,
+  val alarmChannel: String,
+  val reminderChannel: String,
+  val updateChannel: String,
+  val alarmLabel: String,
+  val alarmTestLabel: String,
+  val alarmSilence: String,
+  val alarmOpenApp: String,
+  val alarmClose: String,
+  val alarmSending: String,
+  val alarmFailed: String,
 ) {
   fun ago(minutes: Int): String = when {
     minutes < 1 -> justNow
@@ -98,6 +110,17 @@ data class LiveStrings(
         testChannelName = o.optString("testChannelName", "GlucareHub test"),
         testTitle = o.optString("testTitle", "GlucareHub: test"),
         testText = o.optString("testText", "This phone receives GlucareHub notifications."),
+        alarmCriticalChannel = o.optString("alarmCriticalChannel", "Critical alarms"),
+        alarmChannel = o.optString("alarmChannel", "Glucose alarms"),
+        reminderChannel = o.optString("reminderChannel", "Reminders"),
+        updateChannel = o.optString("updateChannel", "Alarm updates"),
+        alarmLabel = o.optString("alarmLabel", "ALARM"),
+        alarmTestLabel = o.optString("alarmTestLabel", "TEST ALARM"),
+        alarmSilence = o.optString("alarmSilence", "Silence"),
+        alarmOpenApp = o.optString("alarmOpenApp", "Open the app"),
+        alarmClose = o.optString("alarmClose", "Close"),
+        alarmSending = o.optString("alarmSending", "Sending…"),
+        alarmFailed = o.optString("alarmFailed", "Not sent. Check the internet and try again."),
       )
     }
   }

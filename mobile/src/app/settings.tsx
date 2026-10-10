@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { router } from 'expo-router';
 import { TriangleAlert } from 'lucide-react-native';
 import { usePeople, usePhones, useNow } from '@/data/hooks';
+import { AlarmsCard } from '@/features/AlarmsCard';
 import { LiveViewCard } from '@/features/LiveViewCard';
 import { AppearancePicker, LanguagePicker, SwitchRow, VersionLine } from '@/features/settingsParts';
 import { liveSupported } from '@/live/live';
@@ -13,7 +14,7 @@ import { BottomSheet, Screen, ScreenTitle, TopBar } from '@/ui/layout';
 import { Button, Card, Notice, SectionLabel, Txt } from '@/ui/primitives';
 import { useTheme } from '@/ui/theme';
 
-/** E13 Ustawienia właściciela: język, wygląd, blokada, cukier na blokadzie, telefony konta, wyloguj, usuń konto */
+/** E13 Ustawienia właściciela: język, wygląd, blokada, alarmy na tym telefonie, cukier na blokadzie, telefony konta, wyloguj, usuń konto */
 export default function Settings() {
   const t = useTheme();
   const { t: tr, ago } = useFormat();
@@ -42,6 +43,8 @@ export default function Settings() {
 
       {live && liveSupported() ? (
         <>
+          <SectionLabel>{tr('alarms.section')}</SectionLabel>
+          <AlarmsCard />
           <SectionLabel>{tr('liveView.section')}</SectionLabel>
           <LiveViewCard />
         </>
