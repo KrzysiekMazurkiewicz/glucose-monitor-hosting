@@ -1,0 +1,170 @@
+"""Inwentaryzacja: importy, opóźnienia, cięcie, wykrywalny efekt, struktura bez wartości, kalendarz i cały raport na małych danych."""
+
+import datetime as dt
+from collections import Counter
+
+import numpy as np
+import pandas as pd
+import pytest
+from bson import ObjectId
+
+from ghml import export as ex
+from ghml import inventory as inv
+from ghml.normalize import MIN_MS, TZ
+from ghml.school_calendar import month_summary
+
+T0 = int(dt.datetime(2025, 10, 1, 8, 0, tzinfo=TZ).timestamp() * 1000)
+
+
+def test_text_offset_only_from_explicit_offsets():
+    assert inv.text_offset_min("2025-01-01T12:00:00.000+0100") == 60
+    assert inv.text_offset_min("2025-07-01T12:00:00-05:00") == -300
+    assert inv.text_offset_min("2025-01-01T12:00:00.000Z") is None  # zapis w UTC, nie strefa osoby
+    assert inv.text_offset_min("Sun Mar 08 15:21:41 CET 2015") is None and inv.text_offset_min(None) is None
+
+
+def test_insertion_clusters_import_backlog_and_normal_flow():
+    normal_e = T0 + np.arange(500) * MIN_MS
+    normal_k = normal_e + 30_000
+    imp_e = T0 - 10 * 24 * 3600_000 + np.arange(200) * 20 * MIN_MS  # trzy doby historii
+    imp_k = np.full(200, T0 + 3 * 24 * 3600_000) + np.arange(200) * 20  # wstawione w 4 s
+    back_e = T0 + 600 * MIN_MS + np.arange(30) * 4 * MIN_MS  # dwie godziny zaległych odczytów
+    back_k = np.full(30, T0 + 900 * MIN_MS) + np.arange(30) * 100
+    k = np.concatenate([normal_k, imp_k, back_k]).astype(float)
+    e = np.concatenate([normal_e, imp_e, back_e]).astype(float)
+    cl = inv.insertion_clusters(k, e)
+    assert Counter(cl["rodzaj"]) == {"import": 1, "zaległa wysyłka": 1}
+    assert cl.loc[cl["rodzaj"] == "import", "n"].item() == 200
+    assert inv.insertion_clusters(normal_k.astype(float), normal_e.astype(float)).empty
+
+
+def test_latency_table_statistics():
+    df = pd.DataFrame({"t": pd.array([T0, T0 + 1, T0 + 2, None], dtype="Int64"), "known": pd.array([T0 + 60_000, T0 + 1 + 120_000, T0 + 2 - 180_000, T0], dtype="Int64"),
+                       "known_src": ["srvCreated", "_id", "_id", "_id"], "src_class": "xdrip/dexcom-g6"})  # fmt: skip
+    t = inv.latency_table(df)
+    (r,) = t.itertuples()
+    assert r.n == 3 and r.mediana == 1 and r.max == 2 and r.ujemne == pytest.approx(1 / 3) and r.srvCreated == pytest.approx(1 / 3)
+
+
+def test_mde_formulas_from_plan():
+    assert inv.mde_proportion(100, 0.25) == pytest.approx(0.14)
+    assert inv.mde_mean(49, 14) == pytest.approx(5.6)
+    assert inv.mde_mean(0, 10) == float("inf")
+
+
+def months_table(n: int, l1_per_month: int, partial_last: bool = False) -> pd.DataFrame:
+    months = [str(p) for p in pd.period_range("2025-01", periods=n, freq="M")]
+    return pd.DataFrame({"miesiac": months, "czesciowy": [partial_last and i == n - 1 for i in range(n)],
+                         "l1": l1_per_month, "l1_dzien": l1_per_month // 2, "l1_noc": l1_per_month - l1_per_month // 2, "l2": 1})  # fmt: skip
+
+
+def test_cut_latest_with_six_months_and_fifty_episodes():
+    cut = inv.propose_cut(months_table(14, 10))
+    assert cut["wybrane"]["ostatni_rozwojowy"] == "2025-08" and cut["wybrane"]["potwierdzenie"] == 6 and cut["wybrane"]["l1_potw"] == 60
+    # częściowy ostatni miesiąc nie liczy się do sześciu miesięcy potwierdzenia
+    cut = inv.propose_cut(months_table(14, 10, partial_last=True))
+    assert cut["wybrane"]["ostatni_rozwojowy"] == "2025-07" and cut["wybrane"]["potwierdzenie"] == 6
+
+
+def test_cut_without_enough_episodes_says_so():
+    cut = inv.propose_cut(months_table(14, 3))
+    assert cut["wybrane"]["potwierdzenie"] == 6 and cut["wybrane"]["l1_potw"] == 18
+    assert "za mało epizodów" in cut["powod"]
+    short = inv.propose_cut(months_table(8, 20))
+    assert "za mało miesięcy" in short["powod"]
+
+
+def test_regime_changes_need_three_days():
+    days = pd.date_range("2026-01-01", periods=12, freq="D").date
+    daily = pd.DataFrame({"zrodlo_cgm": ["a"] * 4 + ["b"] + ["a"] * 3 + ["b"] * 4}, index=pd.Index(days, name="day"))
+    ch = inv.regime_changes(daily)
+    assert ch[["co", "z", "na"]].values.tolist() == [["zrodlo_cgm", "a", "b"]]
+    assert ch["dzien"].item() == dt.date(2026, 1, 9)
+
+
+def test_schema_has_names_and_types_but_no_values():
+    s = inv.Schema()
+    s.add({"_id": {"$oid": "6501a2b3c4d5e6f708192a3b"}, "sgv": 87, "device": "dev-0123456789", "secret": "wartość-tajna",
+           "store": {"profil-0123abcd": {"dia": 5}}, "predBGs": {"IOB": [100, 99]}}, "2025-10")  # fmt: skip
+    rows, hidden = s.rows()
+    text = str(rows)
+    assert "wartość-tajna" not in text and "87" not in text and "profil-0123abcd" not in text
+    paths = {r[0]: r[1] for r in rows}
+    assert paths["`store.<klucz>.dia`"] == "liczba" and paths["`predBGs.IOB[]`"] == "liczba" and paths["`_id`"] == "ObjectId"
+
+
+def test_profile_summary_time_weighted():
+    p = {"dia": 5, "basal": [{"time": "00:00", "value": 0.4, "timeAsSeconds": 0}, {"time": "12:00", "value": 0.6, "timeAsSeconds": 43200}],
+         "sens": [{"time": "00:00", "value": 90}], "carbratio": [{"time": "00:00", "value": 15}],
+         "target_low": [{"time": "00:00", "value": 100}], "target_high": [{"time": "00:00", "value": 120}]}  # fmt: skip
+    s = inv._profile_summary(p)
+    assert s["baza_na_dobe"] == pytest.approx(12.0) and s["isf"] == 90 and s["cr"] == 15 and s["cel"] == 110 and s["dia"] == 5
+
+
+def test_school_calendar_months():
+    assert month_summary("2025-07")["etykieta"] == "wakacje"
+    assert month_summary("2026-02", "mazowieckie")["ferie"] == 1  # tura 1: 19.01–1.02.2026
+    assert month_summary("2026-02", "śląskie")["ferie"] == 13  # tura 3: od 16.02.2026
+    assert month_summary("2025-04")["przerwy"] == 6  # Wielkanoc 17–22.04.2025
+    assert month_summary("2024-05")["etykieta"] == "nieznany"
+
+
+def test_plural_and_duration_formatting():
+    assert inv.plural(1, "paczka", "paczki", "paczek") == "1 paczka"
+    assert inv.plural(3, "paczka", "paczki", "paczek") == "3 paczki"
+    assert inv.plural(12, "paczka", "paczki", "paczek") == "12 paczek"
+    assert inv.plural(22, "paczka", "paczki", "paczek") == "22 paczki"
+    assert inv.fdur(5.5) == "5,5 min" and inv.fdur(180) == "3,0 h" and inv.fdur(4320) == "3,0 d"
+
+
+# --- cały raport na małym eksporcie ------------------------------------------------------------------------------------
+
+class Coll:
+    def __init__(self, docs):
+        self.docs = docs
+
+    def count_documents(self, _f):
+        return len(self.docs)
+
+    def estimated_document_count(self):
+        return len(self.docs)
+
+    def aggregate(self, _p):
+        c = Counter(ex._utc_day(int(d["_id"].generation_time.timestamp()) * 1000)[:7] for d in self.docs)
+        return [{"_id": k, "n": v} for k, v in c.items()]
+
+    def find(self, _f, sort, batch_size):
+        return iter(sorted(self.docs, key=lambda d: str(d["_id"])))
+
+
+class Db(dict):
+    def list_collection_names(self):
+        return list(self.keys())
+
+
+def tiny_db():
+    rng = np.random.default_rng(1)
+    entries, ds, tr = [], [], []
+    for i in range(3 * 288):
+        t = T0 + i * 5 * MIN_MS
+        sgv = 60 if 100 <= i < 106 else int(130 + 30 * np.sin(i / 40) + rng.normal(0, 3))
+        oid = ObjectId(format(t // 1000 + 45, "08x") + format(i, "016x"))
+        entries.append({"_id": oid, "type": "sgv", "sgv": sgv, "date": t, "device": "xDrip-DexcomG6"})
+        ds.append({"_id": ObjectId(format(t // 1000 + 50, "08x") + format(10**6 + i, "016x")), "created_at": ex._iso(t), "device": "openaps://x",
+                   "openaps": {"suggested": {"timestamp": ex._iso(t), "predBGs": {"IOB": [sgv]}}, "iob": {"iob": 1}}})  # fmt: skip
+        if i % 48 == 0:
+            tr.append({"_id": ObjectId(format(t // 1000 + 60, "08x") + format(2 * 10**6 + i, "016x")), "eventType": "Meal Bolus", "insulin": 2,
+                       "carbs": 30, "created_at": ex._iso(t), "type": "NORMAL", "enteredBy": "openaps://AndroidAPS"})  # fmt: skip
+    return Db(entries=Coll(entries), devicestatus=Coll(ds), treatments=Coll(tr), profile=Coll([]))
+
+
+def test_build_report_end_to_end(tmp_path):
+    pz = ex.Pseudonymizer(b"\x03" * 32, ex.forbidden_pattern(["ns_zuzia"]))
+    person_dir = tmp_path / "osoba-test"
+    ex.run_export(tiny_db(), person="osoba-test", out_dir=person_dir, pz=pz, source={"opis": "test"}, log=lambda _m: None)
+    md, summary = inv.build_report("osoba-test", inv.load(person_dir), person_dir, "mazowieckie", charts=False)
+    for h in ("## 1.", "## 2.", "## 3.", "## 4.", "## 5.", "## 6.", "## 7.", "## 8.", "## 9.", "## 10.", "## Aneks A."):
+        assert h in md, h
+    assert summary["epizody"]["l1"] == 1 and summary["epizody"]["l2"] == 0
+    assert summary["okres"] == ["2025-10-01", "2025-10-04"]
+    assert "60" not in md.split("## Aneks A.")[1].split("## Aneks B.")[0]  # struktura bez wartości odczytów
