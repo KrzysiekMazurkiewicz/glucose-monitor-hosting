@@ -31,7 +31,8 @@ def test_config_v4_keys():
     assert p["faldy_czyste"] == ["2026-03", "2026-05", "2026-07", "2026-08"]
     assert p["faldy_opisowe"] == ["2025-11", "2026-10"]
     sk = CFG["skalowanie_tcn"]
-    assert sk == {"cgm": [140, 50], "d5": [0, 5], "iob": [0, 3], "cob": [0, 40], "iob_activity": [0, 0.02]}
+    assert sk == {"cgm": [140, 50], "d5": [0, 5], "iob": [0, 3], "cob": [0, 40], "iob_activity": [0, 0.02],
+                  "target_bg": [100, 20], "basal_rel": [1, 1], "smb_krok": [0, 0.5], "carbs_krok": [0, 20]}
 
 
 def test_data_end_is_end_of_day_warsaw():

@@ -31,3 +31,7 @@ skalowanie_tcn:
   iob: [0, 3]
   cob: [0, 40]
   iob_activity: [0, 0.02]
+  target_bg: [100, 20]           # zatwierdzone 10.10.2026
+  basal_rel: [1, 1]
+  smb_krok: [0, 0.5]
+  carbs_krok: [0, 20]
