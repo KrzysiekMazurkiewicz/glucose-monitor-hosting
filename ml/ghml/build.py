@@ -63,13 +63,14 @@ def labels(prep: Prepared, grid_t: np.ndarray, *, horizon_ms: int = 30 * MIN, da
     cad = nz.cadence_minutes(d)
     eps1 = find_episodes(t, v, cad, threshold=LEVEL1)
     eps2 = find_episodes(t, v, cad, threshold=LEVEL2)
-    cls = d["src"].map(prep.src_class).fillna("brak").to_numpy()
+    cls = d["src"].map(prep.src_class).fillna("brak")
+    day_class = cls[d["main"].to_numpy()].groupby(d.loc[d["main"], "day"].to_numpy()).agg(lambda x: x.mode().iloc[0])
     unknown = unknown_outcome(grid_t, t, horizon_ms=horizon_ms)
     return pd.DataFrame({
         "z1": z1_labels(grid_t, eps1, horizon_ms=horizon_ms), "z1_poziom2": z1_labels(grid_t, eps2, horizon_ms=horizon_ms),
         "z4_30": value_at(grid_t, t, v, 30 * MIN), "z4_60": value_at(grid_t, t, v, 60 * MIN),
         "wynik_nieznany": unknown, "w_epizodzie": in_episode(grid_t, eps1),
-        "po_zmianie_rezimu": regime_change_flag(grid_t, t, cls),
+        "po_zmianie_rezimu": regime_change_flag(grid_t, t, day_class),
     })  # fmt: skip
 
 

@@ -310,15 +310,25 @@ def sensor_start_flag(e: Episode, sensor_change_t: np.ndarray, cgm_t: np.ndarray
     return False
 
 
-def regime_change_flag(grid_t: np.ndarray, cgm_t: np.ndarray, src_class_at: np.ndarray, *, gap_ms: int = 7 * 86_400_000,
-                       days: int = 3) -> np.ndarray:  # fmt: skip
-    """Pierwsze `days` dni po przerwie w danych dłuższej niż 7 dni albo po zmianie klasy sensora (PLAN 2.6, decyzja 3)."""
-    marks = []
+def regime_change_flag(grid_t: np.ndarray, cgm_t: np.ndarray, day_class: pd.Series, *, gap_ms: int = 7 * 86_400_000,
+                       days: int = 3, persist_days: int = 3) -> np.ndarray:  # fmt: skip
+    """Pierwsze `days` dni po przerwie w danych dłuższej niż 7 dni albo po trwałej (co najmniej 3 dni) zmianie klasy głównego
+    źródła CGM doby (PLAN 2.6, decyzja 3). `day_class`: dzień lokalny → klasa głównego źródła; pojedyncze odczyty innego
+    źródła nie przełączają reżimu."""
+    marks: list[int] = []
     if cgm_t.size > 1:
         big = np.flatnonzero(np.diff(cgm_t) > gap_ms)
         marks += cgm_t[big + 1].tolist()
-        change = np.flatnonzero(src_class_at[1:] != src_class_at[:-1])
-        marks += cgm_t[change + 1].tolist()
+    s = day_class.dropna().sort_index()
+    if not s.empty:
+        runs = (s != s.shift()).cumsum()
+        segs = [(g.index[0], g.iloc[0], len(g)) for _, g in s.groupby(runs)]
+        prev = None
+        for day, cls, n in segs:
+            if n >= persist_days:
+                if prev is not None and cls != prev:
+                    marks.append(int(dt.datetime(day.year, day.month, day.day, tzinfo=TZ).timestamp() * 1000))
+                prev = cls
     out = np.zeros(grid_t.size, dtype=bool)
     for m in marks:
         out |= (grid_t >= m) & (grid_t < m + days * 86_400_000)

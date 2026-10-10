@@ -188,3 +188,17 @@ def test_sensor_error_codes_make_a_gap():
     t, v = np.array([r[0] for r in rows]), np.array([r[1] for r in rows])
     (ep,) = l1(t, v)
     assert ep.start_ms == NOON + 20 * MIN_MS  # od 0 min nie da się potwierdzić 15 min bez przerwy dłuższej niż 10 min
+
+
+def test_regime_flag_ignores_single_readings_of_other_source():
+    import datetime as dt
+
+    from ghml.labels import regime_change_flag
+
+    days = [dt.date(2026, 3, 1) + dt.timedelta(days=i) for i in range(12)]
+    cls = pd.Series(["g6"] * 4 + ["inne"] + ["g6"] * 2 + ["g7"] * 5, index=days)  # jeden dzień „inne” to nie zmiana reżimu
+    day0 = int(dt.datetime(2026, 3, 1, tzinfo=TZ).timestamp() * 1000)
+    grid_t = day0 + np.arange(0, 12 * 288) * 5 * MIN_MS
+    flag = regime_change_flag(grid_t, grid_t, cls)
+    flagged_days = sorted({days[int((t - day0) // 86_400_000)] for t in grid_t[flag]})
+    assert flagged_days == [dt.date(2026, 3, 8), dt.date(2026, 3, 9), dt.date(2026, 3, 10)]

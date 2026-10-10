@@ -139,6 +139,8 @@ def loop_features(view: LoopView, now: int, cgm: float) -> dict:
     for k in LOOP_KEYS:
         if k in r and r[k] is not None:
             out[k] = float(r[k])
+    if np.isnan(out["carbs_req"]):
+        out["carbs_req"] = 0.0  # AAPS wysyła carbsReq tylko, gdy węglowodany są potrzebne: przy świeżej decyzji brak to 0
     out["ds_age_min"] = (now - int(r["sug_ts"])) / MIN_MS
     if r.get("bg") is not None and not np.isnan(cgm):
         out["bg_offset"] = cgm - float(r["bg"])

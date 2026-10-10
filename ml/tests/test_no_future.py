@@ -89,7 +89,7 @@ def test_traps_are_really_there():
     assert np.isnan(fb["cgm"]) and fb["cgm_age_min"] >= 25
     dup = FULL.loop[FULL.loop["carbs_req"].notna()].iloc[0]  # duplikat decyzji z `carbsReq`, znany 4 min po zdarzeniu
     ts = int(dup["sug_ts"])
-    assert np.isnan(feats(FULL, ts + 100_000)["carbs_req"])  # decyzja już znana, duplikat jeszcze nie
+    assert feats(FULL, ts + 100_000)["carbs_req"] == 0.0  # decyzja już znana, duplikat z carbsReq jeszcze nie
     assert feats(FULL, int(dup["known"]))["carbs_req"] == 12.0
     assert FULL.tr["dup"].sum() > 0 and FULL.cgm["synthetic"].any()
 
