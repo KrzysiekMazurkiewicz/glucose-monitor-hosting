@@ -57,11 +57,14 @@ def test_nieznany_when_gap_over_15_minutes():
     assert cls({-60: 150, 120: 150}, drop=range(10, 41)) == "nieznany"
 
 
-def test_prawdopodobnie_leczony_only_in_sensitivity():
-    shape = {-60: 150, 0: 110, 20: 72, 35: 120, 60: 140, 120: 150}  # minimum 72, potem wzrost ponad 2 mg/dL/min, bez wpisów
-    assert cls(shape) == "prawie"
+def test_prawdopodobnie_leczony_only_in_sensitivity_8a():
+    shape = {-60: 150, 0: 120, 20: 88, 35: 125, 60: 140, 120: 150}  # minimum 88, potem wzrost ponad 2 mg/dL/min, bez wpisów
+    assert cls(shape) == "falszywy"  # wynik główny bez zmian
     assert cls(shape, treated_class=True) == "prawdopodobnie_leczony"
-    assert cls(shape, treated_class=True, therapy_t=np.array([T + 22 * MIN_MS])) == "prawie"  # był wpis: to nie „po cichu”
+    assert cls(shape, treated_class=True, insulin_t=np.array([T + 15 * MIN_MS])) == "falszywy"  # bolus przed wzrostem
+    assert cls(shape, treated_class=True, insulin_t=np.array([T + 30 * MIN_MS])) == "prawdopodobnie_leczony"  # SMB po początku wzrostu
+    assert cls({-60: 150, 0: 120, 20: 104, 35: 140, 120: 150}, treated_class=True) == "falszywy"  # minimum nie poniżej 100
+    assert cls({-60: 150, 0: 110, 20: 72, 35: 120, 60: 140, 120: 150}, treated_class=True) == "prawie"  # „prawie” ma pierwszeństwo
 
 
 def test_alarm_during_episode_is_not_counted_and_after_end_confirmation_is():
