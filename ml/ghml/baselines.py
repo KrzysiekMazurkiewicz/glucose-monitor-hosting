@@ -234,3 +234,104 @@ def ar2(sgvs: list[tuple[int, float]], now: int, *, bg_target_bottom: float = 80
             event = "low"
     fresh = bool(sgvs) and now - sgvs[-1][0] <= 10 * MIN
     return Ar2Result(pts, loss, level, event, bool(level) and fresh)
+
+
+# =====================================================================================================================
+# Etap 2: punkty odniesienia z sekcji 4 jako wyniki co 5 min (większy wynik = alarm), każdy z jednym pokrętłem (progiem)
+# =====================================================================================================================
+
+def simulate_b0_fast(t: np.ndarray, v: np.ndarray, known: np.ndarray, start: int, end: int, *, rules: dict | None = None,
+                     tick_ms: int = 60_000) -> B0Result:  # fmt: skip
+    """To samo co `simulate_b0` dla reguł `low` i `urgent_low` (zależą tylko od ostatniego odczytu), ale liniowo: ostatni
+    widoczny odczyt w każdym tiku z kumulatywnego maksimum czasu po `known_at`. Zgodność z `simulate_b0` sprawdza test."""
+    rules = rules if rules is not None else {"urgent_low": 54, "low": 70}
+    if set(rules) - {"low", "urgent_low"}:
+        raise ValueError("szybka wersja tylko dla low i urgent_low")
+    t = np.asarray(t, dtype="int64")
+    v = np.asarray(v, dtype=float)
+    known = np.asarray(known, dtype="int64")
+    order = np.lexsort((t, known))
+    kt, tt, vv = known[order], t[order], np.array([float(js_round(x)) for x in v[order]])
+    # najnowszy (po czasie odczytu) widoczny odczyt; przy równym czasie wygrywa wstawiony później (jak Map w buildReadings)
+    best = np.zeros(tt.size, dtype="int64")
+    cur = 0
+    for i in range(tt.size):
+        if tt[i] >= tt[cur]:
+            cur = i
+        best[i] = cur
+    ticks = np.arange(int(start), int(end) + 1, tick_ms, dtype="int64")
+    n_vis = np.searchsorted(kt, ticks, side="right")
+    res = B0Result()
+    state: dict[str, dict] = {}
+    for now, n in zip(ticks.tolist(), n_vis.tolist()):
+        if n == 0:
+            continue
+        b = best[n - 1]
+        last_t, last_v = int(tt[b]), float(vv[b])
+        # odczyty w migawce są z ostatnich 24 h; świeżość 15 min i tak wyklucza starsze
+        fresh = now - last_t <= FRESH_MS and last_t >= now - SNAPSHOT_MS
+        for rule, thr in rules.items():
+            if not fresh:
+                continue  # hold
+            st = state.get(rule)
+            if last_v >= thr + 5:
+                if st is not None:
+                    res.episodes.append((rule, st["since"], now))
+                    del state[rule]
+                continue
+            if last_v >= thr:
+                continue  # hold (histereza)
+            repeat = RULE_DEFAULTS[rule][1]
+            if st is None:
+                state[rule] = {"since": now, "last": now}
+                res.notifications.append((rule, now, last_v, False))
+            elif repeat is not None and now - st["last"] >= repeat * MIN:
+                st["last"] = now
+                res.notifications.append((rule, now, last_v, True))
+    for rule, st in state.items():
+        res.episodes.append((rule, st["since"], None))
+    return res
+
+
+def fast_drop_rate(tt: np.ndarray, vv: np.ndarray, now: int) -> float:
+    """Szybkość spadku jak reguła `fast_drop` w evaluateRule (mg/dL/min): okno 15 min, ≥ 3 odczyty, ≥ 8 min rozpiętości,
+    świeżość 15 min. NaN, gdy reguła dałaby `hold`."""
+    if tt.size == 0 or now - tt[-1] > FRESH_MS:
+        return np.nan
+    w = tt >= now - 15 * MIN
+    if w.sum() < 3:
+        return np.nan
+    t0, v0 = tt[w][0], vv[w][0]
+    minutes = (tt[-1] - t0) / MIN
+    if minutes < 8:
+        return np.nan
+    return float((vv[-1] - v0) / minutes)
+
+
+def ar2_5min(mean_now: float, mean_5ago: float, steps: int = 12) -> np.ndarray:
+    """B4-5min: ta sama rekurencja AR2 (log względem 140) na siatce 5 min, przedłużona do 12 kroków."""
+    if not (mean_now and mean_5ago) or np.isnan(mean_now) or np.isnan(mean_5ago) or mean_now < BG_MIN:
+        return np.full(steps, np.nan)
+    prev, curr = math.log(mean_5ago / BG_REF), math.log(mean_now / BG_REF)
+    out = []
+    for _ in range(steps):
+        prev, curr = curr, AR[0] * prev + AR[1] * curr
+        out.append(max(BG_MIN, min(BG_MAX, BG_REF * math.exp(curr))))
+    return np.array(out)
+
+
+def b5_horizon_min(curves: dict, sug_ts: int, anchor_t: int, now: int, bg_offset: float, *, horizon_ms: int = 30 * MIN, variant: str = "min") -> float:
+    """B5: minimum prognozy AAPS w (now, now + H]. Punkt k krzywej to chwila `anchor_t` + 5k min, gdzie `anchor_t` to ostatni
+    odczyt CGM nie późniejszy niż `suggested.timestamp`; krzywe dopełnione ostatnią wartością; korekta o (surowe sgv − suggested.bg).
+    Wariant `min`: minimum z krzywych IOB, COB i UAM; wariant `uam`: krzywa UAM, a bez niej COB, a bez niej IOB. Bez ZT."""
+    k0 = int((now - anchor_t) // (5 * MIN)) + 1
+    k1 = int((now + horizon_ms - anchor_t) // (5 * MIN))
+    names = ("iob", "cob", "uam") if variant == "min" else next(([c] for c in ("uam", "cob", "iob") if curves.get(c) is not None), [])
+    best = np.inf
+    for c in names:
+        arr = curves.get(c)
+        if arr is None:
+            continue
+        idx = np.clip(np.arange(max(k0, 1), max(k1, k0) + 1), 0, arr.size - 1)
+        best = min(best, float(arr[idx].min()))
+    return best + (bg_offset if not np.isnan(bg_offset) else 0.0) if np.isfinite(best) else np.nan

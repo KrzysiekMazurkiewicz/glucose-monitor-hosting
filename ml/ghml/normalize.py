@@ -479,6 +479,20 @@ def _pred_stats(arr: Any) -> dict[str, float]:
     return {"min30": float(min(pad[1:7])), "min60": float(min(pad[1:13])), "at30": float(pad[6]), "at60": float(pad[12])}
 
 
+CURVE_POINTS = 16  # 75 min krzywej predBGs wystarcza na horyzont 30 min także przy decyzji sprzed 10 min
+
+
+def _curve(arr: Any) -> np.ndarray | None:
+    """Pierwsze 16 punktów krzywej predBGs (co 5 min, punkt 0 = teraz); przycięta krzywa dopełniona ostatnią wartością (PLAN 4, B5)."""
+    if not isinstance(arr, list) or not arr:
+        return None
+    v = [as_number(x) for x in arr[:CURVE_POINTS]]
+    v = [x for x in v if x is not None]
+    if not v:
+        return None
+    return np.array(v + [v[-1]] * (CURVE_POINTS - len(v)), dtype="float32")
+
+
 def normalize_devicestatus(docs, policy: KnownAtPolicy = KnownAtPolicy()) -> tuple[pd.DataFrame, pd.DataFrame]:
     """(pętla, sprzęt). Pętla: dokumenty z `openaps.suggested`, klucz grupy (urządzenie, `suggested.timestamp`) do scalania
     duplikatów w chwili zapytania (asof), żeby pole z późniejszego duplikatu nie było widoczne przed jego `known_at`.
@@ -521,6 +535,8 @@ def normalize_devicestatus(docs, policy: KnownAtPolicy = KnownAtPolicy()) -> tup
         for c in PRED_CURVES:
             for kname, val in _pred_stats(pred.get(c)).items():
                 row[f"pred_{c.lower()}_{kname}"] = val
+            if c != "ZT":
+                row[f"curve_{c.lower()}"] = _curve(pred.get(c))
         loop.append(row)
     lp = pd.DataFrame(loop)
     if not lp.empty:
