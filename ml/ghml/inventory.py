@@ -26,6 +26,7 @@ from ghml import normalize as nz
 from ghml.export import DATA_ROOT, VERSION_KEY, forbidden_pattern, forbidden_terms_from_db, read_env_file
 from ghml.labels import LEVEL1, LEVEL2, episodes_frame, find_episodes
 from ghml.school_calendar import VOIVODESHIPS, month_summary
+from ghml.splits import day_end_ms
 
 MIN = 60_000
 HOUR = 60 * MIN
@@ -38,6 +39,10 @@ IMPORT_MIN_DOCS, IMPORT_MIN_SPAN = 50, DAY  # paczka z czasami zdarzeń rozrzuco
 BACKLOG_MIN_DOCS, BACKLOG_MIN_SPAN = 20, HOUR  # od godziny do doby: zaległa wysyłka (prawdziwe opóźnienie)
 LATE_MONTH_MEDIAN_MIN = 60  # miesiąc z medianą opóźnienia powyżej 1 h (PLAN 2.2 pkt 2)
 CHANGE_PERSIST_DAYS = 3  # zmiana reżimu liczy się, gdy nowa wartość trzyma się co najmniej 3 dni
+# AAPS `configuration.insulin` (InsulinType) → nazwa i szczyt działania w min (TRENING.md 4); Free-Peak: szczyt z ustawienia
+INSULIN_MODELS = {-1: ("nieznany", None), 0: ("Fast-Acting (stary model)", None), 1: ("Fast-Acting Prolonged (stary model)", None),
+                  2: ("Rapid-Acting Oref", 75.0), 3: ("Ultra-Rapid Oref", 55.0), 4: ("Free-Peak Oref", None), 5: ("Lyumjev", 45.0)}  # fmt: skip
+INSULIN_FILL_DAYS = 7  # dni bez `configuration` dziedziczą model z poprzedniego dnia najwyżej przez tydzień
 
 CUT_MIN_CONFIRM_MONTHS, CUT_MIN_CONFIRM_L1, CUT_MIN_DEV_MONTHS = 6, 50, 6
 CUT_FALLBACK_DEV_MONTHS = 4  # mniej rozwojowych dopuszczamy tylko po to, żeby potwierdzenie miało 6 miesięcy
@@ -257,6 +262,13 @@ def _profile_summary(p: Any) -> dict[str, float] | None:
     }
 
 
+def _icfg(doc: dict) -> tuple[float, float]:
+    """(szczyt w min, DIA w h) z `icfg` bolusa (AAPS 4.0+: `insulinPeakTime`, `insulinEndTime` w ms); NaN, gdy brak."""
+    c = doc.get("icfg") if isinstance(doc.get("icfg"), dict) else {}
+    peak, end = nz.as_number(c.get("insulinPeakTime")), nz.as_number(c.get("insulinEndTime"))
+    return (peak / MIN if peak is not None else np.nan, end / HOUR if end is not None else np.nan)
+
+
 def _versions(doc: dict) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
 
@@ -297,7 +309,9 @@ class Loaded:
     schema: dict[str, Schema]
 
 
-def load(person_dir: Path) -> Loaded:
+def load(person_dir: Path, until_ms: int | None = None) -> Loaded:
+    """Wczytanie eksportu; z `until_ms` tylko dokumenty ze zdarzeniem najpóźniej w tej chwili (bez czasu zdarzenia
+    zostają), np. inwentaryzacja samych miesięcy kalibracji osoby 2 (TRENING.md 11)."""
     manifest = json.loads((person_dir / "manifest.json").read_text(encoding="utf-8"))
     schema: dict[str, Schema] = {}
     rows: dict[str, list] = {"entries": [], "treatments": [], "devicestatus": [], "config": [], "profiles": []}
@@ -308,6 +322,8 @@ def load(person_dir: Path) -> Loaded:
         sch = schema[c] = Schema()
         for doc in nz.iter_raw(path):
             t = nz.event_time_ms(doc, c)
+            if until_ms is not None and t is not None and t > until_ms:
+                continue
             k, ksrc = nz.known_at_raw_ms(doc)
             sch.add(doc, month_of(t if t is not None else k))
             g = doc.get("_ghml") or {}
@@ -331,7 +347,7 @@ def load(person_dir: Path) -> Loaded:
                      _str(doc.get("type")), doc.get("isSMB") if isinstance(doc.get("isSMB"), bool) else None,
                      _str(doc.get("reason")), _num(doc.get("duration")), _num(doc.get("percentage")),
                      g.get("enteredBy_class", "brak"), _str(doc.get("app")), v3, "identifier" in doc, "pumpId" in doc,
-                     _str(doc.get("pumpType")), _num(doc.get("utcOffset")), doc.get("isValid") is False, prof)
+                     _str(doc.get("pumpType")), _num(doc.get("utcOffset")), doc.get("isValid") is False, prof, *_icfg(doc))
                 )  # fmt: skip
             elif c == "devicestatus":
                 op = doc.get("openaps") if isinstance(doc.get("openaps"), dict) else None
@@ -359,7 +375,7 @@ def load(person_dir: Path) -> Loaded:
     treatments = pd.DataFrame(
         rows["treatments"],
         columns=["t", "known", "known_src", "event", "insulin", "carbs", "btype", "is_smb", "reason", "duration", "percentage",
-                 "src_class", "app", "v3", "identifier", "pump_id", "pump_type", "utc_offset", "invalid", "profile_json"],
+                 "src_class", "app", "v3", "identifier", "pump_id", "pump_type", "utc_offset", "invalid", "profile_json", "icfg_peak_min", "icfg_dia_h"],
     )  # fmt: skip
     devicestatus = pd.DataFrame(
         rows["devicestatus"],
@@ -396,9 +412,36 @@ class Months:
         return self.days_in(month) < pd.Period(month, "M").days_in_month
 
 
-def cgm_series(entries: pd.DataFrame) -> pd.DataFrame:
+def _cgm_frame(entries: pd.DataFrame) -> pd.DataFrame:
     x = entries[entries["sgv"].notna() & entries["t"].notna()]
-    d = nz.dedup_cgm(pd.DataFrame({"t": x["t"].astype("int64").to_numpy(), "sgv": x["sgv"].to_numpy(), "src": x["src"].to_numpy()}))
+    return pd.DataFrame({"t": x["t"].astype("int64").to_numpy(), "sgv": x["sgv"].to_numpy(), "src": x["src"].to_numpy(),
+                         "known": x["known"].to_numpy(dtype="float64", na_value=np.nan), "src_class": x["src_class"].to_numpy()})  # fmt: skip
+
+
+def cgm_cleaning(entries: pd.DataFrame) -> pd.DataFrame:
+    """Odczyty CGM odrzucone przy czyszczeniu strumienia (TRENING.md 11 J0.2), na miesiąc lokalny: duplikaty (ten sam czas
+    i źródło), reguła A (to samo źródło bliżej niż połowa odstępu sensora od przyjętego) i reguła między źródłami; reszta zostaje."""
+    x = _cgm_frame(entries)
+    if x.empty:
+        return pd.DataFrame(columns=["miesiac", "odczyty", "duplikaty", "regula_a", "miedzy_zrodlami", "zostaje"])
+    d0 = x.sort_values("t", kind="stable").drop_duplicates(["src", "t"], keep="last")
+    order = pd.to_numeric(d0["known"], errors="coerce").fillna(np.inf).to_numpy(dtype=float)
+    d1 = d0[nz.same_source_keep(d0["t"].to_numpy(dtype="int64"), d0["src"].to_numpy(), order, nz.same_source_window_ms(d0["src_class"]))]
+    d2 = nz.dedup_cgm(x)
+
+    def per_month(frame: pd.DataFrame) -> pd.Series:
+        return local_month_series(frame["t"].astype("int64")).value_counts()
+
+    out = pd.DataFrame({"odczyty": per_month(x), "po0": per_month(d0), "po1": per_month(d1), "zostaje": per_month(d2)}).fillna(0).astype(int)
+    out["duplikaty"] = out["odczyty"] - out["po0"]
+    out["regula_a"] = out["po0"] - out["po1"]
+    out["miedzy_zrodlami"] = out["po1"] - out["zostaje"]
+    out.index.name = "miesiac"
+    return out.sort_index().reset_index()[["miesiac", "odczyty", "duplikaty", "regula_a", "miedzy_zrodlami", "zostaje"]]
+
+
+def cgm_series(entries: pd.DataFrame) -> pd.DataFrame:
+    d = nz.dedup_cgm(_cgm_frame(entries))
     cls = entries.drop_duplicates("src").set_index("src")["src_class"]
     d["src_class"] = d["src"].map(cls).fillna("brak")
     d["month"] = local_month_series(d["t"])
@@ -937,7 +980,179 @@ def mode_label(r: pd.Series, loop_share: float) -> str:
     return "mieszany / niejasny"
 
 
-def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None, charts: bool = True) -> tuple[str, dict]:
+# --- kolejne osoby (etap 0 osoby 2): prawdziwość known_at, opóźnienia wobec osoby odniesienia, grupa A/B/C, zestawienie
+
+LIVE_MAX_IMPORT_SHARE, IMPORTED_MIN_SHARE = 0.05, 0.5
+GROUP_WINDOW_DAYS, GROUP_MIN_DAYS = 14, 7
+
+
+def known_at_verdict(frames: dict[str, pd.DataFrame], clusters: dict[str, pd.DataFrame]) -> dict[str, dict[str, Any]]:
+    """Czy czasy wstawienia są prawdziwe: udział dokumentów z paczek importu i z `srvCreated` na kolekcję."""
+    out = {}
+    for c, df in frames.items():
+        n = int(df["known"].notna().sum())
+        cl = clusters[c]
+        imp = int(cl.loc[cl["rodzaj"] == "import", "n"].sum()) if len(cl) else 0
+        share = imp / n if n else float("nan")
+        verdict = ("brak dokumentów" if not n else "prawdziwe (dane na żywo)" if share < LIVE_MAX_IMPORT_SHARE
+                   else "po imporcie" if share >= IMPORTED_MIN_SHARE else "mieszane: część po imporcie")  # fmt: skip
+        out[c] = {"dokumenty": n, "z_importu": imp, "udzial_importu": share, "srvCreated": float((df["known_src"] == "srvCreated").mean()) if n else float("nan"),
+                  "werdykt": verdict}  # fmt: skip
+    return out
+
+
+def delay_vs_reference(frames: dict[str, pd.DataFrame], import_end: int | None, ref_ms: dict[str, Any]) -> list[dict[str, Any]]:
+    """Rozkład opóźnień dokumentów z prawdziwym `known_at` (po ostatnim imporcie albo wszystkich, gdy importu nie było)
+    obok 95. percentyla przyjętego dla osoby odniesienia (`known_at.json`, wariant B z PLAN 2.3)."""
+    rows = []
+    for c, df in frames.items():
+        x = df[df["known"].notna() & df["t"].notna()]
+        if import_end is not None:
+            x = x[x["known"].astype("int64") > import_end]
+        lat = ((x["known"].astype("int64") - x["t"].astype("int64")) / MIN).to_numpy(dtype=float)
+        ref = ref_ms.get(c)
+        ref_min = float(ref) / MIN if ref is not None else float("nan")
+        q = np.percentile(lat, [50, 90, 95, 99]) if lat.size else [float("nan")] * 4
+        rows.append({"kolekcja": c, "n": int(lat.size), "p50": float(q[0]), "p90": float(q[1]), "p95": float(q[2]), "p99": float(q[3]),
+                     "p95_odniesienia": ref_min, "ponad_p95_odniesienia": float((lat > ref_min).mean()) if lat.size and np.isfinite(ref_min) else float("nan"),
+                     "ponad_15min": float((lat > 15).mean()) if lat.size else float("nan")})  # fmt: skip
+    return rows
+
+
+def group_abc(d: pd.DataFrame, L: Loaded, months: Months, window: int = GROUP_WINDOW_DAYS, min_days: int = GROUP_MIN_DAYS) -> pd.DataFrame:
+    """Grupa A/B/C (research/ml-podpowiedzi.md 4) na każdy dzień z ostatnich `window` dni, jak w produkcie: C, gdy decyzje pętli
+    (devicestatus z `openaps.suggested` albo `loop`) były w co najmniej `min_days` dniach; inaczej B, gdy tyle dni miało ręczne
+    wpisy terapii (insulina inna niż SMB albo węglowodany); inaczej A, gdy tyle dni miało odczyty CGM. Miesięcznie: udział dni."""
+    days = pd.date_range(months.first_day, months.last_day, freq="D").date
+    idx = {x: i for i, x in enumerate(days)}
+
+    def flags(ts: pd.Series) -> np.ndarray:
+        f = np.zeros(len(days), dtype=bool)
+        for x in set(local_day_series(ts.astype("int64"))) if len(ts) else ():
+            if x in idx:
+                f[idx[x]] = True
+        return f
+
+    ds, tr = L.devicestatus, L.treatments
+    loop = ds.loc[(ds["openaps"].eq(True) & ds["suggested"].eq(True)) | ds["loop"].eq(True), "t"].dropna() if len(ds) else pd.Series(dtype="int64")
+    ins = pd.to_numeric(tr["insulin"], errors="coerce") if len(tr) else pd.Series(dtype=float)
+    manual_ins = tr.loc[(ins > 0) & ~tr["is_smb"].eq(True), "t"].dropna() if len(tr) else pd.Series(dtype="int64")
+    carbs = tr.loc[pd.to_numeric(tr["carbs"], errors="coerce") > 0, "t"].dropna() if len(tr) else pd.Series(dtype="int64")
+    f_cgm, f_loop, f_ins, f_carbs = flags(d["t"]), flags(loop), flags(manual_ins), flags(carbs)
+    f_ther = f_ins | f_carbs
+
+    def roll(f: np.ndarray) -> np.ndarray:
+        c = np.r_[0, np.cumsum(f)]
+        i = np.arange(len(f))
+        return c[i + 1] - c[np.maximum(i + 1 - window, 0)]
+
+    rl, rt, rc = roll(f_loop), roll(f_ther), roll(f_cgm)
+    grp = np.where(rl >= min_days, "C", np.where(rt >= min_days, "B", np.where(rc >= min_days, "A", "-")))
+    df = pd.DataFrame({"miesiac": [x.strftime("%Y-%m") for x in days], "grupa": grp, "cgm": f_cgm, "petla": f_loop, "insulina_reczna": f_ins, "wegle": f_carbs})
+    out = df.groupby("miesiac").agg(dni=("grupa", "size"), C=("grupa", lambda g: float((g == "C").mean())), B=("grupa", lambda g: float((g == "B").mean())),
+                                    A=("grupa", lambda g: float((g == "A").mean())), brak=("grupa", lambda g: float((g == "-").mean())),
+                                    dni_petla=("petla", "mean"), dni_insulina_reczna=("insulina_reczna", "mean"), dni_wegle=("wegle", "mean"))  # fmt: skip
+    return out.reset_index()
+
+
+def insulin_model(L: Loaded, months: Months) -> dict[str, Any]:
+    """Model insuliny na doby lokalne (TRENING.md 4 i 11 J0.7). Rodzaj i szczyt z `devicestatus.configuration` (`insulin`;
+    przy Free-Peak szczyt z `insulinConfiguration`), DIA z profilu obowiązującego AAPS (`Note` z `profileJson`), a przed
+    pierwszym takim profilem z profilu Nightscouta z okresu danych; `icfg` bolusa (AAPS 4.0+) ma pierwszeństwo w swojej
+    dobie. Zwraca okresy o stałych wartościach, zmiany między nimi i pokrycie."""
+    days = list(pd.date_range(months.first_day, months.last_day, freq="D").date)
+    end_ms = np.array([int(dt.datetime(d.year, d.month, d.day, tzinfo=nz.TZ).timestamp() * 1000) + DAY - 1 for d in days], dtype="int64")
+    model = pd.Series(np.nan, index=days)
+    peak_cfg = pd.Series(np.nan, index=days)
+    cfg = L.config
+    n_cfg = 0
+    if not cfg.empty and "insulin" in cfg:
+        c = cfg[cfg["insulin"].notna() & cfg["t"].notna()]
+        n_cfg = len(c)
+        if n_cfg:
+            day = local_day_series(c["t"].astype("int64")).to_numpy()
+            ids = pd.Series([int(x) if (x := nz.as_number(v)) is not None else -1 for v in c["insulin"]], index=day, dtype=float)
+            model = ids.groupby(level=0).agg(lambda s: s.mode().iloc[0]).reindex(days)
+            pk = [k for k in c.columns if k.startswith("insulinConfiguration.") and "peak" in k.lower()]
+            if pk:
+                peak_cfg = pd.Series([nz.as_number(v) for v in c[pk[0]]], index=day, dtype=float).groupby(level=0).median().reindex(days)
+    known_model = model.notna()
+    model = model.ffill(limit=INSULIN_FILL_DAYS)
+    peak_cfg = peak_cfg.ffill(limit=INSULIN_FILL_DAYS)
+    fixed = pd.Series([INSULIN_MODELS.get(int(m), ("", None))[1] if np.isfinite(m) else None for m in model], index=days, dtype=float)
+    peak = fixed.where(fixed.notna(), peak_cfg)
+
+    def last_at(ev_t: np.ndarray, ev_v: np.ndarray) -> np.ndarray:
+        o = np.argsort(ev_t, kind="stable")
+        i = np.searchsorted(ev_t[o], end_ms, side="right") - 1
+        return np.where(i >= 0, ev_v[o][np.maximum(i, 0)], np.nan) if ev_t.size else np.full(end_ms.size, np.nan)
+
+    tr = L.treatments[L.treatments["t"].notna()] if "t" in L.treatments else L.treatments
+    aaps = [(int(t), float(p["dia"])) for t, p in zip(tr.get("t", []), tr.get("profile_json", [])) if isinstance(p, dict) and np.isfinite(p.get("dia", np.nan))]
+    first_ms = int(end_ms[0]) - DAY + 1
+    ns = ([(int(r.t), float(r.dia)) for r in L.profiles.dropna(subset=["t", "dia"]).itertuples() if int(r.t) >= first_ms - 365 * DAY]
+          if not L.profiles.empty and {"t", "dia"} <= set(L.profiles.columns) else [])  # fmt: skip
+    dia_aaps = last_at(np.array([a for a, _ in aaps], dtype="int64"), np.array([b for _, b in aaps], dtype=float))
+    dia_ns = last_at(np.array([a for a, _ in ns], dtype="int64"), np.array([b for _, b in ns], dtype=float))
+    dia = pd.Series(np.where(np.isfinite(dia_aaps), dia_aaps, dia_ns), index=days)
+    n_icfg = 0
+    if "icfg_dia_h" in tr:
+        ic = tr[tr["icfg_dia_h"].notna() | tr["icfg_peak_min"].notna()]
+        n_icfg = len(ic)
+        if n_icfg:
+            day = local_day_series(ic["t"].astype("int64")).to_numpy()
+            dia = pd.Series(ic["icfg_dia_h"].to_numpy(dtype=float), index=day).groupby(level=0).median().reindex(days).combine_first(dia)
+            peak = pd.Series(ic["icfg_peak_min"].to_numpy(dtype=float), index=day).groupby(level=0).median().reindex(days).combine_first(peak)
+
+    daily = pd.DataFrame({"model_id": model, "szczyt_min": peak, "dia_h": dia})
+    key = daily.apply(lambda r: tuple(None if not np.isfinite(x) else float(x) for x in r), axis=1)
+    periods, changes = [], []
+    for _, g in daily.groupby((key != key.shift()).cumsum(), sort=False):
+        mid, pk_, dh = (None if not np.isfinite(x) else x for x in g.iloc[0])
+        periods.append({"od": g.index[0].isoformat(), "do": g.index[-1].isoformat(), "dni": len(g), "model_id": None if mid is None else int(mid),
+                        "model": INSULIN_MODELS.get(int(mid), ("nieznany", None))[0] if mid is not None else None,
+                        "szczyt_min": pk_, "dia_h": dh})  # fmt: skip
+    known = [p for p in periods if p["model_id"] is not None or p["dia_h"] is not None]
+    for a, b in zip(known, known[1:]):
+        for col, name in (("model", "model"), ("szczyt_min", "szczyt (min)"), ("dia_h", "DIA (h)")):
+            if a[col] is not None and b[col] is not None and a[col] != b[col]:
+                changes.append({"dzien": b["od"], "co": name, "z": a[col], "na": b[col]})
+    return {"okresy": periods, "zmiany": changes, "dni_z_modelem": float(known_model.mean()) if len(days) else float("nan"),
+            "dokumenty_configuration_insulin": n_cfg, "bolusy_z_icfg": n_icfg, "profile_aaps_z_dia": len(aaps)}  # fmt: skip
+
+
+def insulin_text(mi: dict | None) -> str:
+    """Jedna linia do zestawienia osób: ostatni znany model, szczyt i DIA oraz liczba zmian."""
+    ps = [p for p in (mi or {}).get("okresy", []) if p.get("model_id") is not None]
+    if not ps:
+        return "–"
+    p = ps[-1]
+    n = len((mi or {}).get("zmiany", []))
+    return f"{p['model']}, szczyt {fnum(p['szczyt_min'], 0)} min, DIA {fnum(p['dia_h'])} h" + (f" (zmian: {n})" if n else ", bez zmian")
+
+
+def reference_summary(ref_dir: Path) -> dict[str, Any] | None:
+    """Zagregowane liczby osoby odniesienia z jej `inventory.json` i `known_at.json` (bez danych surowych)."""
+    inv_path = ref_dir / "inventory.json"
+    if not inv_path.exists():
+        return None
+    inv = json.loads(inv_path.read_text(encoding="utf-8"))
+    ka_path = ref_dir / "known_at.json"
+    ka = json.loads(ka_path.read_text(encoding="utf-8")) if ka_path.exists() else {}
+    ms = inv.get("miesiace", [])
+    full = [x for x in ms if not x.get("czesciowy")]
+    l1 = sum(x.get("l1", 0) for x in ms)
+    hours = sum((x.get("pokrycie_x") or 0) * (x.get("dni_x") or 0) * 24 for x in ms)
+    src = pd.Series({x["miesiac"]: x.get("zrodlo") for x in ms})
+    return {"osoba": inv.get("osoba"), "okres": inv.get("okres"), "miesiecy": len(ms), "pelnych": len(full), "l1": l1, "l2": sum(x.get("l2", 0) for x in ms),
+            "l1_noc": sum(x.get("l1_noc", 0) for x in ms), "l1_na_miesiac_pelny": float(np.mean([x.get("l1", 0) for x in full])) if full else float("nan"),
+            "l1_na_100h": l1 / hours * 100 if hours else float("nan"), "zrodla": runs_text(src) if len(src) else "–",
+            "importy": inv.get("importy"), "opoznienie_ms": ka.get("opoznienie_ms", {}), "grupa_abc": inv.get("grupa_abc"), "model_insuliny": inv.get("model_insuliny"),
+            "pokrycie_cgm": float(np.mean([x.get("pokrycie_x") or 0 for x in full])) if full else float("nan")}  # fmt: skip
+
+
+def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None, charts: bool = True, reference: Path | None = None,
+                 prefix: str = "inventory", until_day: str | None = None) -> tuple[str, dict]:  # fmt: skip
     m = L.manifest
     d = cgm_series(L.entries)
     if d.empty:
@@ -965,13 +1180,13 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     loop_by_month = dsc.set_index("miesiac")["dni_suggested"] if "dni_suggested" in dsc else pd.Series(np.nan, index=months.names)
 
     if charts:
-        chart_coverage(cov, dsc, out_dir / "inventory-pokrycie.png", cut_month)
-        chart_episodes(per, out_dir / "inventory-epizody.png", cut_month)
+        chart_coverage(cov, dsc, out_dir / f"{prefix}-pokrycie.png", cut_month)
+        chart_episodes(per, out_dir / f"{prefix}-epizody.png", cut_month)
         chart_latency({c: latency_table(df.assign(_wszystkie="wszystkie"), "_wszystkie") for c, df in (("entries", L.entries), ("treatments", L.treatments), ("devicestatus", L.devicestatus))},
-                      months.names, out_dir / "inventory-opoznienia.png")
+                      months.names, out_dir / f"{prefix}-opoznienia.png")
         hol = [(b.start, b.end) for b in __import__("ghml.school_calendar", fromlist=["BREAKS"]).BREAKS
                if b.kind == "wakacje" or (b.kind == "ferie" and (voivodeship is None or voivodeship in b.regions))]  # fmt: skip
-        chart_regimes(daily, out_dir / "inventory-rezim.png", cut_month, hol)
+        chart_regimes(daily, out_dir / f"{prefix}-rezim.png", cut_month, hol)
 
     L1, L2 = ep["l1"], ep["l2"]
     out: list[str] = []
@@ -982,6 +1197,8 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     w(f"Raport etapu 0 według ml/PLAN.md 2.2. Wygenerowany {dt.date.today().isoformat()} z eksportu z {m.get('utworzono_utc', '–')} "
       f"({m['eksport']['zrodlo'].get('opis') or 'opis źródła nie podany'}). Zawiera tylko podsumowania: liczby, rozkłady i miesiące. "
       f"Dni i miesiące w czasie lokalnym Europe/Warsaw.\n")  # fmt: skip
+    if until_day:
+        w(f"**Tylko dane do {until_day} włącznie** (po czasie zdarzenia; późniejsze dokumenty nie są wczytywane ani liczone).\n")
 
     # --- najważniejsze liczby
     imp = {c: cl[cl["rodzaj"] == "import"] for c, cl in clusters.items()}
@@ -1011,14 +1228,20 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     # --- 1. pokrycie
     w("## 1. Pokrycie miesięczne\n")
     w("### CGM\n")
-    w("Pokrycie: odsetek 5-minutowych okien z co najmniej jednym odczytem po deduplikacji (jedno główne źródło na dobę, duplikaty innych "
-      "uploaderów w ±2 min odrzucone). Przerwy: odstępy między kolejnymi odczytami.\n")  # fmt: skip
+    w("Pokrycie: odsetek 5-minutowych okien z co najmniej jednym odczytem po czyszczeniu strumienia (TRENING.md 11 J0.2, aneks B). "
+      "Przerwy: odstępy między kolejnymi odczytami.\n")  # fmt: skip
     w(md_table(
         ["miesiąc", "dni", "pokrycie", "odczyty/dobę", "przerwy >15 min", ">1 h", ">6 h", "najdłuższa (h)", "dni co 1 min", "główne źródło (udział)", "źródeł"],
         [[r.miesiac + (" *" if r.czesciowy else ""), r.dni, fpct(r.pokrycie, 1), fnum(r.odczyty_na_dobe, 0), r.przerwy_15min, r.przerwy_1h, r.przerwy_6h,
           fnum(r.najdluzsza_h), fpct(r.dni_co_1_min), f"{r.zrodlo} ({fpct(r.zrodlo_udzial)})", r.zrodel] for r in cov.itertuples()],
     ))  # fmt: skip
     w("\\* miesiąc częściowy\n")
+    cleaning = cgm_cleaning(L.entries)
+    w("### Czyszczenie odczytów CGM (TRENING.md 11 J0.2)\n")
+    w("Odczyty odrzucone na miesiąc: duplikaty (ten sam czas i źródło), reguła A (to samo źródło bliżej niż połowa odstępu sensora od odczytu "
+      "przyjętego: Dexcom 2,5 min, pozostałe 30 s), reguła między źródłami (poboczne w ±2,5 min od przyjętego albo poza przerwą głównego od 7,5 min).\n")  # fmt: skip
+    w(md_table(["miesiąc", "odczyty", "duplikaty", "reguła A", "między źródłami", "zostaje"],
+               [[r.miesiac, fnum(r.odczyty), fnum(r.duplikaty), fnum(r.regula_a), fnum(r.miedzy_zrodlami), fnum(r.zostaje)] for r in cleaning.itertuples()]))  # fmt: skip
     w("### devicestatus\n")
     w("Odsetek dni miesiąca, w których jest co najmniej jeden dokument z danym polem. „Pętla 5 min”: odsetek 5-minutowych okien z decyzją pętli "
       "(`suggested.timestamp`). UAM, `variable_sens` (Dynamic ISF) i `consoleLog`: odsetek dokumentów z `suggested`.\n")  # fmt: skip
@@ -1046,7 +1269,7 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     w(f"- miesiące z SMB albo bazami tymczasowymi w treatments, ale bez żadnego `suggested` w devicestatus: {', '.join(gaps_ds) or 'brak'}")
     w("")
     if charts:
-        w("![Pokrycie CGM i pętli](inventory-pokrycie.png)\n")
+        w(f"![Pokrycie CGM i pętli]({prefix}-pokrycie.png)\n")
 
     # --- 2. opóźnienia i importy
     w("## 2. Opóźnienia danych i importy\n")
@@ -1079,7 +1302,7 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
                          (", ".join(ins_days[:6]) + (f" (+{len(ins_days) - 6})" if len(ins_days) > 6 else ""))])  # fmt: skip
     w(md_table(["kolekcja", "rodzaj", "paczek", "dokumentów", "czasy zdarzeń", "dni wstawienia"], rows))
     if charts:
-        w("![Opóźnienia](inventory-opoznienia.png)\n")
+        w(f"![Opóźnienia]({prefix}-opoznienia.png)\n")
 
     # --- 3. epizody
     w("## 3. Epizody niskich\n")
@@ -1094,7 +1317,7 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     w(f"Wariant ostrzejszy definicji (odczyt co najmniej 15 min po początku zamiast 3 kolejnych odczytów co 5 min): {fnum(len(ep['l1_strict']))} "
       f"epizodów poziomu 1 zamiast {fnum(len(L1))}.\n")  # fmt: skip
     if charts:
-        w("![Epizody](inventory-epizody.png)\n")
+        w(f"![Epizody]({prefix}-epizody.png)\n")
 
     # --- 4. grupa i tryb
     w("## 4. Grupa i tryb\n")
@@ -1168,7 +1391,7 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
         w(md_table(["dzień", "źródło"] + [k.replace("zmiana_", "") for k in cols],
                    [[r["dzien"], r["zrodlo"]] + [fpct(r[k]) if pd.notna(r[k]) else "" for k in cols] for _, r in pchanges.iterrows()]))  # fmt: skip
     if charts:
-        w("![Reżim](inventory-rezim.png)\n")
+        w(f"![Reżim]({prefix}-rezim.png)\n")
 
     # --- 6. pokrycie wpisów
     w("## 6. Pokrycie wpisów\n")
@@ -1285,6 +1508,76 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
             w("")
 
     # --- aneksy
+    frames = {"entries": L.entries, "treatments": L.treatments, "devicestatus": L.devicestatus}
+    verdict = known_at_verdict(frames, clusters)
+    ref = reference_summary(reference) if reference is not None else None
+    delays = delay_vs_reference(frames, import_end, (ref or {}).get("opoznienie_ms", {}))
+    groups = group_abc(d, L, months)
+    w("## 11. Czy czasy wstawienia (`known_at`) są prawdziwe\n")
+    w(f"Prawdziwe, gdy z paczek importu pochodzi mniej niż {fpct(LIVE_MAX_IMPORT_SHARE)} dokumentów kolekcji; „po imporcie”, gdy co najmniej "
+      f"{fpct(IMPORTED_MIN_SHARE)} (wtedy `known_at` trzeba przyjąć wariantem z PLAN 2.3).\n")  # fmt: skip
+    w(md_table(["kolekcja", "dokumenty", "z paczek importu", "udział importu", "z `srvCreated`", "werdykt"],
+               [[c, fnum(v["dokumenty"]), fnum(v["z_importu"]), fpct(v["udzial_importu"], 1), fpct(v["srvCreated"]), v["werdykt"]] for c, v in verdict.items()]))  # fmt: skip
+    who = (ref or {}).get("osoba") or "osoby odniesienia"
+    w(f"**Opóźnienia dokumentów z prawdziwym `known_at`** ({'po ostatnim imporcie' if import_end is not None else 'wszystkie'}) obok 95. percentyla przyjętego "
+      f"dla {who} (wariant B, `known_at.json`):\n")  # fmt: skip
+    w(md_table(["kolekcja", "dokumenty", "mediana (min)", "p90", "p95", "p99", f"p95 {who}", f"ponad p95 {who}", "ponad 15 min"],
+               [[r["kolekcja"], fnum(r["n"]), fnum(r["p50"]), fnum(r["p90"]), fnum(r["p95"]), fnum(r["p99"]), fnum(r["p95_odniesienia"]),
+                 fpct(r["ponad_p95_odniesienia"], 1), fpct(r["ponad_15min"], 1)] for r in delays]))  # fmt: skip
+    w("## 12. Grupa A/B/C (research/ml-podpowiedzi.md 4)\n")
+    w(f"Grupa na każdy dzień z ostatnich {GROUP_WINDOW_DAYS} dni, jak w produkcie: C (pętla), gdy decyzje pętli były w co najmniej {GROUP_MIN_DAYS} dniach; "
+      f"inaczej B (peny albo pompa bez pętli), gdy tyle dni miało ręczne wpisy terapii (insulina inna niż SMB albo węglowodany); inaczej A (sam sensor), "
+      "gdy tyle dni miało odczyty CGM. Obok: odsetek dni miesiąca z decyzją pętli, z ręczną insuliną i z wpisanymi węglowodanami.\n")  # fmt: skip
+    w(md_table(["miesiąc", "dni", "C", "B", "A", "bez danych", "dni z pętlą", "dni z ręczną insuliną", "dni z węglowodanami"],
+               [[r.miesiac, r.dni, fpct(r.C), fpct(r.B), fpct(r.A), fpct(r.brak), fpct(r.dni_petla), fpct(r.dni_insulina_reczna), fpct(r.dni_wegle)]
+                for r in groups.itertuples()]))  # fmt: skip
+    gsum = {g: float((groups[g] * groups["dni"]).sum() / groups["dni"].sum()) for g in ("C", "B", "A", "brak")} if len(groups) else {}
+    main_group = max(("C", "B", "A"), key=lambda g: gsum.get(g, 0)) if gsum else "–"
+    w(f"Cały okres: C {fpct(gsum.get('C', np.nan))}, B {fpct(gsum.get('B', np.nan))}, A {fpct(gsum.get('A', np.nan))}; główna grupa: **{main_group}**.\n")
+    mi = insulin_model(L, months)
+    w("## 13. Model insuliny\n")
+    w("Rodzaj modelu z `devicestatus.configuration.insulin` (AAPS 3.x wysyła konfigurację mniej więcej co godzinę; przy Free-Peak szczyt z "
+      "`insulinConfiguration`), DIA z profilu obowiązującego AAPS (`Note` z `profileJson`), a przed pierwszym takim profilem z profilu Nightscouta; "
+      "od AAPS 4.0 pierwszeństwo w swojej dobie ma `icfg` przy bolusie. Szczyty modeli AAPS: Rapid-Acting Oref 75 min, Ultra-Rapid Oref 55 min, "
+      f"Lyumjev 45 min, Free-Peak według ustawienia. Dzień bez konfiguracji dziedziczy model najwyżej przez {INSULIN_FILL_DAYS} dni. Zmiana modelu "
+      "albo DIA to zmiana reżimu (TRENING.md 4).\n")  # fmt: skip
+    w(md_table(["od", "do", "dni", "model (`insulin`)", "szczyt (min)", "DIA (h)"],
+               [[p["od"], p["do"], p["dni"], f"{p['model']} ({p['model_id']})" if p["model_id"] is not None else "–", fnum(p["szczyt_min"], 0), fnum(p["dia_h"])]
+                for p in mi["okresy"]]))  # fmt: skip
+    if mi["zmiany"]:
+        w("**Zmiany modelu, szczytu albo DIA:**\n")
+        w(md_table(["dzień", "co", "z", "na"], [[z["dzien"], z["co"], z["z"] if isinstance(z["z"], str) else fnum(z["z"]),
+                                                 z["na"] if isinstance(z["na"], str) else fnum(z["na"])] for z in mi["zmiany"]]))  # fmt: skip
+    else:
+        w("**Zmiany modelu, szczytu albo DIA:** brak.\n")
+    w(f"Dni z `configuration.insulin`: {fpct(mi['dni_z_modelem'])} (dokumentów {fnum(mi['dokumenty_configuration_insulin'])}); profili AAPS z DIA: "
+      f"{fnum(mi['profile_aaps_z_dia'])}; bolusów z `icfg`: {fnum(mi['bolusy_z_icfg'])}.\n")  # fmt: skip
+    if ref is not None:
+        w(f"## 14. Zestawienie z {who}\n")
+        w(f"Z zagregowanych plików {who} (`inventory.json`, `known_at.json`); dane surowe obu osób nie są łączone.\n")
+        hours = float((cov["pokrycie"] * cov["dni"] * 24).sum())
+        full_l1 = per.loc[~per["czesciowy"].astype(bool), "l1"]
+        me = {"okres": f"{months.first_day} – {months.last_day}", "miesiecy": f"{len(months.names)} (pełnych {len(full_months)})", "l1": len(L1), "l2": len(L2),
+              "noc": fpct(int(L1["night"].astype(bool).sum()) / max(1, len(L1))), "na_miesiac": fnum(float(full_l1.mean()) if len(full_l1) else np.nan),
+              "na_100h": fnum(len(L1) / hours * 100 if hours else np.nan, 2), "zrodla": runs_text(cov.set_index("miesiac")["zrodlo"]),
+              "petla": f"grupa {main_group} (C {fpct(gsum.get('C', np.nan))})", "pokrycie": fpct(float(cov.loc[~cov["czesciowy"].astype(bool), "pokrycie"].mean())),
+              "import": "; ".join(f"{c}: {v['werdykt']}" for c, v in verdict.items())}  # fmt: skip
+        rg = ref.get("grupa_abc")
+        ref_loop = (f"grupa {rg.get('glowna')} (C {fpct(rg.get('udzialy', {}).get('C', np.nan))})" if isinstance(rg, dict)
+                    else "pętla AAPS przez cały okres (PLAN 2.2; brak grup w jej inventory.json)")  # fmt: skip
+        ref_imp = ref.get("importy") or {}
+        rows = [["okres CGM", me["okres"], f"{ref['okres'][0]} – {ref['okres'][1]}" if ref.get("okres") else "–"],
+                ["miesiące", me["miesiecy"], f"{ref['miesiecy']} (pełnych {ref['pelnych']})"],
+                ["pokrycie CGM (pełne miesiące)", me["pokrycie"], fpct(ref["pokrycie_cgm"])],
+                ["epizody poziomu 1 / 2", f"{me['l1']} / {me['l2']}", f"{ref['l1']} / {ref['l2']}"],
+                ["epizody poziomu 1 na pełny miesiąc", me["na_miesiac"], fnum(ref["l1_na_miesiac_pelny"])],
+                ["epizody poziomu 1 na 100 h CGM", me["na_100h"], fnum(ref["l1_na_100h"], 2)],
+                ["udział nocnych (poziom 1)", me["noc"], fpct(ref["l1_noc"] / max(1, ref["l1"]))],
+                ["sensor (główne źródło)", me["zrodla"], ref["zrodla"]],
+                ["pętla", me["petla"], ref_loop],
+                ["model insuliny", insulin_text(mi), insulin_text(ref.get("model_insuliny"))],
+                ["czasy wstawienia", me["import"], "; ".join(f"{c}: {'import' if n else 'bez importu'}" for c, n in ref_imp.items()) or "–"]]  # fmt: skip
+        w(md_table(["", person, who], rows))
     w("## Aneks A. Struktura dokumentów (pola i typy, bez wartości)\n")
     for cname, sch in L.schema.items():
         rows, hidden = sch.rows()
@@ -1295,8 +1588,10 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     w("## Aneks B. Definicje i parametry\n")
     w("- Odczyty CGM jak `buildReadings` w backendzie: `type` = `sgv` albo brak pola, wartości 20–600 mg/dL (39/40 „LOW” zostają), bez `isValid: false`; "
       "czas z `date`, a bez niego z `dateString`.")
-    w("- Deduplikacja: ten sam czas i to samo urządzenie raz; główne źródło doby to urządzenie z największą liczbą odczytów; odczyt innego urządzenia "
-      "w ±2 min od przyjętego odrzucony, poza tym wypełnia lukę.")
+    w("- Deduplikacja (TRENING.md 11 J0.2): ten sam czas i to samo urządzenie raz; główne źródło doby to urządzenie z największą liczbą odczytów i "
+      "zostaje w całości; odczyt innego urządzenia zostaje tylko w przerwie głównego od 7,5 min (brak co najmniej jednego odczytu) i dalej niż ±2,5 min "
+      "od odczytu już przyjętego. Wcześniej reguła A: odczyt tego samego urządzenia bliżej niż połowa odstępu sensora (Dexcom 2,5 min, pozostałe "
+      "30 s) od odczytu już przyjętego odpada, zostaje wcześniejszy (w kolejności czasu „wiadomo od”).")
     w("- Epizod (poziom 1 < 70, poziom 2 < 54 mg/dL): początek przy pierwszym odczycie poniżej progu, po którym odczyty zostają poniżej przez co najmniej "
       "15 min bez przerwy dłuższej niż 10 min; każdy odczyt reprezentuje swój nominalny odstęp (przy co 5 min wystarczą 3 kolejne odczyty); przy danych "
       "co 1 min co najmniej 12 z 15 minut ma odczyt. Koniec: pierwszy odczyt na poziomie progu, po którym tak samo zostają 15 min. Przerwa dłuższa niż "
@@ -1335,6 +1630,13 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
         "opoznienie_dostarczenia_min": delivery,
         "koniec_importu": dt.datetime.fromtimestamp(import_end / 1000, nz.TZ).isoformat() if import_end else None,
         "po_imporcie": native,
+        "known_at_werdykt": verdict,
+        "opoznienia_wzgledem_odniesienia": delays,
+        "grupa_abc": {"glowna": main_group, "udzialy": gsum, "miesiace": groups.to_dict("records")},
+        "model_insuliny": mi,
+        "czyszczenie_cgm": cleaning.to_dict("records"),
+        "do_dnia": until_day,
+        "odniesienie": (ref or {}).get("osoba"),
     }
     return "\n".join(out) + "\n", summary
 
@@ -1346,11 +1648,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--wojewodztwo", choices=VOIVODESHIPS, help="do ferii zimowych; bez niego raport pokazuje każdą turę")
     ap.add_argument("--zrodlo-env", type=Path, help="plik z GHML_SOURCE_DB do kontroli, że raport nie zawiera subdomeny")
     ap.add_argument("--bez-wykresow", action="store_true")
+    ap.add_argument("--porownaj-z", help="pseudonim osoby odniesienia (jej inventory.json i known_at.json, bez danych surowych)")
+    ap.add_argument("--do-dnia", help="tylko dane do tego dnia włącznie (RRRR-MM-DD, Europe/Warsaw, po czasie zdarzenia); wynik do inventory-do-<dzień>.*")
     args = ap.parse_args(argv)
 
     person_dir = args.dane / args.osoba
-    L = load(person_dir)
-    md, summary = build_report(args.osoba, L, person_dir, args.wojewodztwo, charts=not args.bez_wykresow)
+    until = day_end_ms(args.do_dnia) if args.do_dnia else None
+    prefix = f"inventory-do-{args.do_dnia}" if args.do_dnia else "inventory"
+    L = load(person_dir, until)
+    md, summary = build_report(args.osoba, L, person_dir, args.wojewodztwo, charts=not args.bez_wykresow,
+                               reference=(args.dane / args.porownaj_z) if args.porownaj_z else None, prefix=prefix, until_day=args.do_dnia)  # fmt: skip
     env_path = args.zrodlo_env or (args.dane / "_lokalne" / f"{args.osoba}.env")
     if env_path.exists():
         env = read_env_file(env_path)
@@ -1361,10 +1668,10 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("raport zawiera zakazane słowo (subdomenę albo imię); nic nie zapisano")
     else:
         print("UWAGA: brak pliku z nazwą bazy źródłowej, raport nie został sprawdzony pod kątem subdomeny")
-    (person_dir / "inventory.md").write_text(md, encoding="utf-8")
-    (person_dir / "inventory.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=str) + "\n", encoding="utf-8")
+    (person_dir / f"{prefix}.md").write_text(md, encoding="utf-8")
+    (person_dir / f"{prefix}.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=str) + "\n", encoding="utf-8")
     e = summary["epizody"]
-    print(f"Gotowe: {person_dir / 'inventory.md'} (okres {summary['okres'][0]} – {summary['okres'][1]}, epizody poziomu 1: {e['l1']}, poziomu 2: {e['l2']})")
+    print(f"Gotowe: {person_dir / (prefix + '.md')} (okres {summary['okres'][0]} – {summary['okres'][1]}, epizody poziomu 1: {e['l1']}, poziomu 2: {e['l2']})")
     return 0
 
 

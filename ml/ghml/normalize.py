@@ -7,6 +7,7 @@ i devicestatus oraz strefy czasowe dochodzą w etapie 1 (ml/PLAN.md 2.3).
 
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import json
 import math
@@ -26,7 +27,11 @@ from dateutil import parser as dateutil_parser
 TZ = ZoneInfo("Europe/Warsaw")
 MIN_MS = 60_000
 CGM_MIN, CGM_MAX = 20, 600  # granice jak w buildReadings (włącznie); 39/40 („LOW”) zostają, czyli liczą się jako poniżej 54
-DEDUP_WINDOW_MS = 2 * MIN_MS  # odczyt innego uploadera w ±2 min od przyjętego to duplikat (PLAN 2.3)
+# czyszczenie strumienia CGM dla modeli (TRENING.md 11 J0.2): etykiety, inwentaryzacja i cechy (asof.py); B0 działa na surowych
+SAME_SOURCE_WINDOW_MS = 150_000  # reguła A, sensory co 5 min (Dexcom): odczyt tego samego źródła bliżej niż 2,5 min od przyjętego odpada
+SAME_SOURCE_WINDOW_1MIN_MS = 30_000  # reguła A dla pozostałych (Libre co 1 min, klasa nieznana): połowa odstępu 1 min
+SECONDARY_WINDOW_MS = 150_000  # między źródłami: odczyt innego źródła w ±2,5 min od przyjętego to duplikat
+MAIN_GAP_FILL_MS = 450_000  # poboczne dopełniają tylko przerwy głównego od 7,5 min = 1,5 odstępu (brak co najmniej jednego odczytu)
 NIGHT_START_H, NIGHT_END_H = 22, 7  # noc 22:00–07:00 jak godziny ciszy (PLAN 2.5)
 
 # kolejność pól czasu zdarzenia; entries i treatments dokładnie jak entryTime / treatmentTime w backendzie
@@ -195,18 +200,72 @@ def _near(sorted_ref: np.ndarray, t: np.ndarray, window_ms: int) -> np.ndarray:
     return ((i < sorted_ref.size) & (right <= window_ms)) | ((i > 0) & (left <= window_ms))
 
 
-def dedup_cgm(df: pd.DataFrame, window_ms: int = DEDUP_WINDOW_MS) -> pd.DataFrame:
-    """Jedno główne źródło na dobę lokalną, duplikaty innych uploaderów w ±2 min odrzucone (PLAN 2.3).
+def _in_main_gap(main_t: np.ndarray, t: np.ndarray, gap_ms: int) -> np.ndarray:
+    """Dla każdego czasu z `t`: czy leży w przerwie głównego źródła trwającej co najmniej `gap_ms` (między sąsiednimi
+    odczytami głównego, przed pierwszym albo po ostatnim)."""
+    if main_t.size == 0:
+        return np.ones(t.shape, dtype=bool)
+    i = np.searchsorted(main_t, t, side="right")
+    prev = main_t[np.maximum(i - 1, 0)]
+    nxt = main_t[np.minimum(i, main_t.size - 1)]
+    return (i == 0) | (i == main_t.size) | (nxt - prev >= gap_ms)
 
-    Wejście: kolumny `t` (ms), `sgv`, `src` (skrót urządzenia albo "brak"). Ten sam czas z tego samego źródła: zostaje
-    ostatni dokument, jak Map w buildReadings. Główne źródło doby ma najwięcej odczytów; odczyt innego źródła zostaje tylko
-    wtedy, gdy w ±2 min nie ma odczytu już przyjętego (wypełnia lukę). Wyjście posortowane po `t`, z kolumnami `main`
-    (odczyt głównego źródła) i `day` (data lokalna).
+
+_FIVE_MIN_SENSOR = re.compile(r"(?:^|/)dexcom")
+
+
+def same_source_window_ms(src_class) -> np.ndarray:
+    """Próg reguły A dla każdego odczytu: połowa nominalnego odstępu sensora z klasy źródła (`_ghml.device_class`).
+    Dexcom (co 5 min): 2,5 min; pozostałe, w tym Libre co 1 min i klasa nieznana: 30 s, żeby reguła nie przerzedzała
+    źródeł co 1 min."""
+    cls = pd.Series(np.asarray(src_class, dtype=object)).fillna("").astype(str)
+    return np.where(cls.str.contains(_FIVE_MIN_SENSOR).to_numpy(), SAME_SOURCE_WINDOW_MS, SAME_SOURCE_WINDOW_1MIN_MS).astype("int64")
+
+
+def same_source_keep(t: np.ndarray, src: np.ndarray, order: np.ndarray | None = None, window_ms=SAME_SOURCE_WINDOW_1MIN_MS) -> np.ndarray:
+    """Reguła A (TRENING.md 11 J0.2): w obrębie jednego źródła odczyt bliżej niż `window_ms` (liczba albo próg na odczyt,
+    zob. `same_source_window_ms`) od odczytu już przyjętego odpada, zostaje wcześniejszy. Odczyty rozpatrujemy w kolejności
+    `order` (czas „wiadomo od”; bez niego czas zdarzenia), przy remisie wcześniejszy w czasie, a decyzja jest ostateczna.
+    Zależy więc tylko od odczytów znanych wcześniej: reguła jest przyczynowa i daje ten sam strumień w cechach (asof.py)
+    i w etykietach. Ten sam czas: zostaje pierwszy."""
+    t = np.asarray(t, dtype="int64")
+    src = np.asarray(src).astype(str)
+    w = np.broadcast_to(np.asarray(window_ms, dtype="int64"), t.shape)
+    keep = np.zeros(t.size, dtype=bool)
+    o = t if order is None else np.asarray(order, dtype=float)
+    for s in np.unique(src):
+        idx = np.flatnonzero(src == s)
+        idx = idx[np.lexsort((t[idx], o[idx]))]
+        acc: list[int] = []  # czasy przyjętych, rosnąco
+        for i in idx.tolist():
+            ti, wi = int(t[i]), int(w[i])
+            j = bisect.bisect_left(acc, ti)
+            if (j < len(acc) and acc[j] - ti < wi) or (j > 0 and ti - acc[j - 1] < wi):
+                continue
+            acc.insert(j, ti)
+            keep[i] = True
+    return keep
+
+
+def dedup_cgm(df: pd.DataFrame, window_ms: int = SECONDARY_WINDOW_MS, gap_ms: int = MAIN_GAP_FILL_MS) -> pd.DataFrame:
+    """Strumień CGM dla modeli: czyszczenie według TRENING.md 11 J0.2 (PLAN 2.3), jedno główne źródło na dobę lokalną.
+
+    Wejście: kolumny `t` (ms), `sgv`, `src` (skrót urządzenia albo "brak"), opcjonalnie `known` (czas „wiadomo od”)
+    i `src_class` (klasa źródła; bez niej próg reguły A to 30 s). Ten sam czas z tego samego źródła: zostaje ostatni
+    dokument, jak Map w buildReadings. Potem reguła A w obrębie źródła (`same_source_keep`, w kolejności `known`, próg
+    z klasy sensora: Dexcom 2,5 min, reszta 30 s). Główne źródło doby ma najwięcej odczytów i zostaje w całości. Odczyt
+    źródła pobocznego zostaje tylko wtedy, gdy leży w przerwie głównego trwającej co najmniej 7,5 min (brakuje co
+    najmniej jednego odczytu co 5 min) i w ±2,5 min nie ma odczytu już przyjętego; dosłowne „ponad 10 min” pomijałoby
+    pojedyncze braki (598–600 s), a ich łaty z drugiego uploadera zmieniłyby etykiety osoby 1. Wyjście posortowane po
+    `t`, z kolumnami `main` (odczyt głównego źródła) i `day` (data lokalna).
     """
-    cols = ["t", "sgv", "src"]
+    cols = ["t", "sgv", "src"] + [c for c in ("known", "src_class") if c in df]
     if df.empty:
         return pd.DataFrame({c: pd.Series(dtype=df[c].dtype) for c in cols} | {"main": pd.Series(dtype=bool), "day": pd.Series(dtype=object)})
     d = df[cols].sort_values("t", kind="stable").drop_duplicates(["src", "t"], keep="last").copy()
+    order = pd.to_numeric(d["known"], errors="coerce").fillna(np.inf).to_numpy(dtype=float) if "known" in d else None
+    win = same_source_window_ms(d["src_class"]) if "src_class" in d else SAME_SOURCE_WINDOW_1MIN_MS
+    d = d[same_source_keep(d["t"].to_numpy(dtype="int64"), d["src"].to_numpy(), order, win)].copy()
     d["day"] = local_times(d["t"]).date
     counts = d.groupby(["day", "src"]).size().rename("n").reset_index()
     counts = counts.sort_values(["day", "n", "src"], ascending=[True, False, True])
@@ -214,12 +273,13 @@ def dedup_cgm(df: pd.DataFrame, window_ms: int = DEDUP_WINDOW_MS) -> pd.DataFram
     d["main"] = d["src"].to_numpy() == d["day"].map(main_src).to_numpy()
 
     kept = [d[d["main"]]]
-    accepted = np.sort(d.loc[d["main"], "t"].to_numpy(dtype="int64"))
+    main_t = np.sort(d.loc[d["main"], "t"].to_numpy(dtype="int64"))
+    accepted = main_t
     others = d[~d["main"]]
     for src in others.groupby("src").size().sort_values(ascending=False, kind="stable").index:
         g = others[others["src"] == src]
         tt = g["t"].to_numpy(dtype="int64")
-        keep = ~_near(accepted, tt, window_ms)
+        keep = _in_main_gap(main_t, tt, gap_ms) & ~_near(accepted, tt, window_ms)
         if keep.any():
             kept.append(g[keep])
             accepted = np.sort(np.concatenate([accepted, tt[keep]]))

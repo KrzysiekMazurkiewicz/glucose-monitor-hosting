@@ -3,6 +3,7 @@ odcięcie w build.py po czasie zdarzenia. Tylko dane syntetyczne."""
 
 import copy
 import datetime as dt
+import json
 
 import numpy as np
 import pytest
@@ -33,6 +34,81 @@ def test_config_v4_keys():
     sk = CFG["skalowanie_tcn"]
     assert sk == {"cgm": [140, 50], "d5": [0, 5], "iob": [0, 3], "cob": [0, 40], "iob_activity": [0, 0.02],
                   "target_bg": [100, 20], "basal_rel": [1, 1], "smb_krok": [0, 0.5], "carbs_krok": [0, 20]}
+
+
+CFG2 = load_config("osoba-testowa-2")
+S2 = Split.from_config(CFG2)
+
+
+def test_config_second_person_j0():
+    """osoba-testowa-2 (TRENING.md 11 J0.1): kalibracja VIII 2025 – III 2026 z fałdami kalibracyjnymi, potwierdzenie
+    wsteczne 1.04–9.10.2026, prospektywne od 10.10.2026; bez fałdów strojenia, czystych i opisowych."""
+    p = CFG2["podzial"]
+    assert "rozwojowe" not in p and not {"faldy_strojenia", "faldy_czyste", "faldy_opisowe"} & set(p)
+    assert S2.dev == ("2025-08", "2026-03") and S2.data_end_ms == day_end_ms("2026-03-31")
+    assert S2.folds == ("2025-11", "2025-12", "2026-01", "2026-02", "2026-03") and {S2.fold_level(f) for f in S2.folds} == {"kalibracyjne"}
+    assert (S2.retro_from_ms, S2.retro_to_ms) == (day_start_ms("2026-04-01"), day_end_ms("2026-10-09"))
+    assert S2.confirm_from_ms == S.confirm_from_ms == ms(2026, 10, 10) and S2.partially_seen == ()
+    assert CFG2["zmiany_rezimu"] == ["2026-08-12", "2026-10-04"] and CFG2["kalendarz_szkolny"]["wlaczony"] is True
+    assert CFG2["skalowanie_tcn"] == CFG["skalowanie_tcn"] and CFG2["known_at"]["percentyl"] == 95
+
+
+def test_second_person_assign_boundaries():
+    t = np.array([ms(2025, 7, 31, 23, 55), ms(2026, 3, 31, 23, 55), ms(2026, 4, 1), ms(2026, 6, 15, 12), ms(2026, 10, 9, 23, 55), ms(2026, 10, 10)])
+    assert S2.assign(t).tolist() == ["", "rozwojowe", "potwierdzenie_wsteczne", "potwierdzenie_wsteczne", "potwierdzenie_wsteczne", "potwierdzenie"]
+
+
+def test_second_person_april_row_in_no_fold_mask():
+    """Wiersz z kwietnia 2026 osoby 2 (i nic później) nie trafia do żadnej maski uczenia, oceny ani walidacji wewnętrznej."""
+    g = grid(ms(2025, 8, 6), ms(2026, 10, 9, 23, 55))
+    later = g >= ms(2026, 4, 1)
+    april = later & (g < ms(2026, 5, 1))
+    days = sorted({dt.datetime.fromtimestamp(x / 1000, TZ).date() for x in g[::288]})
+    masks = S2.fold_masks(g)
+    assert [f for f, _, _ in masks] == list(S2.folds) and april.any()
+    for f, train, ev in masks:
+        assert train.any() and ev.any() and not (train & later).any() and not (ev & later).any(), f
+        tr_in, val_in = S2.inner_validation_masks(g, f, days)
+        assert not (tr_in & later).any() and not (val_in & later).any(), f
+    assert (S2.assign(g[april]) == "potwierdzenie_wsteczne").all()
+
+
+def test_second_person_split_validation():
+    for key, value in ((("potwierdzenie_wsteczne", "od_dnia"), "2026-04-02"), (("potwierdzenie", "od_dnia"), "2026-10-11"),
+                       (("potwierdzenie_wsteczne", "do_dnia"), "2026-03-30")):  # fmt: skip
+        bad = copy.deepcopy(CFG2)
+        bad["podzial"][key[0]][key[1]] = value
+        with pytest.raises(ValueError):
+            Split.from_config(bad)
+    bad = copy.deepcopy(CFG2)
+    bad["podzial"]["rozwojowe"] = ["2025-08", "2026-10"]  # albo `rozwojowe`, albo `kalibracja`
+    with pytest.raises(ValueError):
+        Split.from_config(bad)
+
+
+def test_build_refuses_retro_part_without_tag(monkeypatch, tmp_path):
+    from ghml import build as b
+
+    monkeypatch.setattr(b, "tag_exists", lambda tag: False)
+    with pytest.raises(SystemExit):
+        b.build("osoba-testowa-2", tmp_path, retro=True)
+    with pytest.raises(SystemExit):
+        b.main(["--osoba", "osoba-testowa-2", "--dane", str(tmp_path), "--potwierdzenie-wsteczne"])
+    assert not list(tmp_path.iterdir())
+
+
+def test_raw_until_drops_documents_after_the_end(tmp_path):
+    """Dokumenty ze zdarzeniem po końcu części (u osoby 2: po 31.03.2026) nie wchodzą do żadnego obliczenia w build.py."""
+    from ghml import build as b
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    end = S2.data_end_ms
+    (raw / "entries.jsonl").write_text("\n".join(json.dumps({"type": "sgv", "sgv": 100, "date": x}) for x in (end - 300_000, end, end + 1)) + "\n")
+    (raw / "treatments.jsonl").write_text(json.dumps({"eventType": "Note", "created_at": "2026-04-01T08:00:00Z"}) + "\n")
+    (raw / "devicestatus.jsonl").write_text("")
+    r = b.raw_until(tmp_path, end)
+    assert [d["date"] for d in r["entries"]] == [end - 300_000, end] and r["treatments"] == [] and r["devicestatus"] == []
 
 
 def test_data_end_is_end_of_day_warsaw():

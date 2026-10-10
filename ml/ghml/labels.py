@@ -328,11 +328,12 @@ def sensor_start_flag(e: Episode, sensor_change_t: np.ndarray, cgm_t: np.ndarray
 
 
 def regime_change_flag(grid_t: np.ndarray, cgm_t: np.ndarray, day_class: pd.Series, *, gap_ms: int = 7 * 86_400_000,
-                       days: int = 3, persist_days: int = 3) -> np.ndarray:  # fmt: skip
+                       days: int = 3, persist_days: int = 3, extra_ms=()) -> np.ndarray:  # fmt: skip
     """Pierwsze `days` dni po przerwie w danych dłuższej niż 7 dni albo po trwałej (co najmniej 3 dni) zmianie klasy głównego
-    źródła CGM doby (PLAN 2.6, decyzja 3). `day_class`: dzień lokalny → klasa głównego źródła; pojedyncze odczyty innego
-    źródła nie przełączają reżimu."""
-    marks: list[int] = []
+    źródła CGM doby (PLAN 2.6, decyzja 3), a także od chwil z `extra_ms` (zmiany reżimu wpisane w konfiguracji, np. wersja
+    AAPS; TRENING.md 11 J0.2). `day_class`: dzień lokalny → klasa głównego źródła; pojedyncze odczyty innego źródła nie
+    przełączają reżimu."""
+    marks: list[int] = [int(m) for m in extra_ms]
     if cgm_t.size > 1:
         big = np.flatnonzero(np.diff(cgm_t) > gap_ms)
         marks += cgm_t[big + 1].tolist()

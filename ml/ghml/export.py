@@ -582,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
     db_name = args.baza or args.osoba
     out_dir = args.dane / args.osoba
     source: dict[str, Any] = {
-        "rodzaj": "lokalna kopia Mongo odtworzona z nocnej kopii (mongorestore)",
+        "rodzaj": "lokalna kopia Mongo odtworzona z archiwum mongodump (mongorestore); skąd archiwum: opis",
         "baza": REMOVED if pz.has_forbidden(db_name) else db_name,
         "opis": REMOVED if pz.has_forbidden(args.opis_zrodla) else args.opis_zrodla,
     }

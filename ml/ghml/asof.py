@@ -1,9 +1,10 @@
 """Wartości w chwili t (ml/PLAN.md 2.4): złączenie wstecz po `known_at`, nigdy „najbliższy”.
 
 Siatka 5-minutowa tylko indeksuje chwile t; zdarzeń nie przesuwa. W chwili t widać wyłącznie dokumenty z `known_at` ≤ t,
-każdy ze swoim czasem zdarzenia. Duplikaty z różnych uploaderów (±2 min) rozstrzygamy przyczynowo: odczyt odpada, gdy
-istnieje sprzeczny odczyt znany wcześniej (a ten jest widoczny zawsze, gdy widoczny jest odrzucany), więc wynik w chwili t
-nie zależy od dokumentów, które dotrą później (test 1 z PLAN 9). Etykiety liczymy osobno, na pełnych danych (labels.py).
+każdy ze swoim czasem zdarzenia. Nadmiarowe odczyty CGM czyścimy przyczynowo, tymi samymi regułami co etykiety (TRENING.md
+11 J0.2): w obrębie źródła reguła A (normalize.same_source_keep), między źródłami odczyt odpada, gdy w ±2,5 min jest
+sprzeczny odczyt znany wcześniej (a ten jest widoczny zawsze, gdy widoczny jest odrzucany). Wynik w chwili t nie zależy
+więc od dokumentów, które dotrą później (test 1 z PLAN 9). Etykiety liczymy osobno, na pełnych danych (labels.py).
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from ghml.normalize import DEDUP_WINDOW_MS, MIN_MS
+from ghml.normalize import MIN_MS, SAME_SOURCE_WINDOW_1MIN_MS, SECONDARY_WINDOW_MS, same_source_keep, same_source_window_ms
 
 GRID_MS = 5 * MIN_MS
 CGM_MAX_AGE_MS = 10 * MIN_MS  # odczyt starszy niż 10 min to brak dla cech (B0 ma własne 15 min, baselines.py)
@@ -26,9 +27,20 @@ def grid(start_ms: int, end_ms: int, step_ms: int = GRID_MS) -> np.ndarray:
     return np.arange(first, int(end_ms) + 1, step_ms, dtype="int64")
 
 
-def causal_suppressed(t: np.ndarray, src: np.ndarray, known: np.ndarray, window_ms: int = DEDUP_WINDOW_MS) -> np.ndarray:
-    """Maska odczytów odrzuconych jako duplikaty: w ±2 min jest odczyt innego źródła (albo tego samego źródła z tym samym
-    czasem) znany wcześniej; remis rozstrzyga nazwa źródła, potem czas. Wejście posortowane po `t`."""
+def causal_suppressed(t: np.ndarray, src: np.ndarray, known: np.ndarray, window_ms: int = SECONDARY_WINDOW_MS,
+                      same_window_ms=SAME_SOURCE_WINDOW_1MIN_MS) -> np.ndarray:  # fmt: skip
+    """Maska odczytów odrzuconych dla cech (TRENING.md 11 J0.2, przyczynowo). Najpierw reguła A w obrębie źródła, w
+    kolejności „znany wcześniej” (ta sama funkcja co w etykietach). Potem między źródłami, wśród odczytów, które ją
+    przeszły: odczyt odpada, gdy w ±2,5 min jest odczyt innego źródła znany wcześniej; remis rozstrzyga nazwa źródła,
+    potem czas. Dopełniania tylko przerw głównego źródła od 7,5 min tu nie ma: główne źródło doby zależy od całej doby,
+    czyli od przyszłości. Wejście posortowane po `t`."""
+    out = ~same_source_keep(t, src, known, same_window_ms)
+    idx = np.flatnonzero(~out)
+    out[idx[_cross_source_suppressed(t[idx], src[idx], known[idx], window_ms)]] = True
+    return out
+
+
+def _cross_source_suppressed(t: np.ndarray, src: np.ndarray, known: np.ndarray, window_ms: int) -> np.ndarray:
     n = t.size
     out = np.zeros(n, dtype=bool)
     if n < 2:
@@ -43,7 +55,7 @@ def causal_suppressed(t: np.ndarray, src: np.ndarray, known: np.ndarray, window_
         if not close.any():
             break
         a, b = np.arange(n - off), np.arange(off, n)
-        conflict = close & ((src[:-off] != src[off:]) | (dt == 0))
+        conflict = close & (src[:-off] != src[off:])
         a, b = a[conflict], b[conflict]
         out[b[rank[a] < rank[b]]] = True
         out[a[rank[b] < rank[a]]] = True
@@ -66,7 +78,8 @@ class CgmView:
         t = d["t"].to_numpy(dtype="int64")
         src = d["src"].astype(str).to_numpy()
         known = d["known"].to_numpy(dtype="int64")
-        keep = ~causal_suppressed(t, src, known)
+        win = same_source_window_ms(d["src_class"].to_numpy()) if "src_class" in d else SAME_SOURCE_WINDOW_1MIN_MS
+        keep = ~causal_suppressed(t, src, known, same_window_ms=win)
         return cls(t[keep], d["sgv"].to_numpy(dtype=float)[keep], known[keep], src[keep])
 
     def window(self, now: int, lookback_ms: int) -> tuple[np.ndarray, np.ndarray]:

@@ -204,6 +204,21 @@ def test_regime_flag_ignores_single_readings_of_other_source():
     assert flagged_days == [dt.date(2026, 3, 8), dt.date(2026, 3, 9), dt.date(2026, 3, 10)]
 
 
+def test_regime_flag_days_from_config():
+    """Zmiany reżimu z konfiguracji (`zmiany_rezimu`, np. wersja AAPS) oznaczają 3 dni od początku dnia, jak wykryte z danych."""
+    import datetime as dt
+
+    from ghml.labels import regime_change_flag
+    from ghml.splits import day_start_ms
+
+    day0 = day_start_ms("2026-10-01")
+    grid_t = day0 + np.arange(0, 8 * 288) * 5 * MIN_MS
+    flag = regime_change_flag(grid_t, grid_t, pd.Series(dtype=object), extra_ms=[day_start_ms("2026-10-04")])
+    flagged_days = sorted({dt.datetime.fromtimestamp(t / 1000, TZ).date() for t in grid_t[flag]})
+    assert flagged_days == [dt.date(2026, 10, 4), dt.date(2026, 10, 5), dt.date(2026, 10, 6)]
+    assert not regime_change_flag(grid_t, grid_t, pd.Series(dtype=object)).any()
+
+
 def test_night_labels_censored_episode_does_not_last_forever():
     import datetime as dt
 
