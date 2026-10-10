@@ -8,7 +8,7 @@ import { SAMPLE_FAMILY, sampleWeek } from '@/mock/sample';
 import { useSession } from '@/state/session';
 import { MedicalNotice, PersonCard } from '@/ui/glucose';
 import { Screen } from '@/ui/layout';
-import { Chip, Txt } from '@/ui/primitives';
+import { Chip, Notice, Txt } from '@/ui/primitives';
 import { radius, useTheme } from '@/ui/theme';
 
 /** E05 Dziś (właściciel) i Dziś opiekuna: baner alarmu, karty osób, dyżur */
@@ -16,9 +16,11 @@ export function TodayScreen({ caregiver }: { caregiver?: boolean }) {
   const t = useTheme();
   const { t: tr, time, ago } = useFormat();
   const now = useNow();
-  const people = usePeople().data ?? [];
+  const peopleQ = usePeople();
+  const people = peopleQ.data ?? [];
   const alarm = useActiveAlarm().data;
-  const { alarm: alarmState, alarmActedAt } = useSession();
+  const { alarm: alarmState, alarmActedAt, source } = useSession();
+  const live = source === 'live';
   const shifts = currentShifts(now, sampleWeek);
   const myNext = caregiver ? nextShiftOf(SAMPLE_FAMILY.caregiverName, now, sampleWeek) : null;
   const alarmPerson = alarm ? people.find((p) => p.id === alarm.personId) : undefined;
@@ -47,7 +49,18 @@ export function TodayScreen({ caregiver }: { caregiver?: boolean }) {
           </Pressable>
         ) : null}
       </View>
-      <Chip label={tr('demo.badge')} bg={t.surface2} fg={t.muted} style={{ marginLeft: 4 }} />
+      {!live ? <Chip label={tr('demo.badge')} bg={t.surface2} fg={t.muted} style={{ marginLeft: 4 }} /> : <Notice tone="warning">{tr('live.noAlarmsShort')}</Notice>}
+      {live && peopleQ.isLoading ? (
+        <Txt size={15} color={t.muted} style={{ marginHorizontal: 4 }}>
+          {tr('live.loading')}
+        </Txt>
+      ) : null}
+      {live && peopleQ.error ? <Notice tone="warning">{tr('live.loadError')}</Notice> : null}
+      {live && !peopleQ.isLoading && !peopleQ.error && people.length === 0 ? (
+        <Txt size={15} color={t.muted} style={{ marginHorizontal: 4 }}>
+          {tr('live.noPeople')}
+        </Txt>
+      ) : null}
 
       {alarm && alarmPerson ? (
         <Pressable
@@ -59,24 +72,30 @@ export function TodayScreen({ caregiver }: { caregiver?: boolean }) {
             alignItems: 'center',
             borderRadius: radius.lg,
             padding: 14,
-            backgroundColor: alarmState === 'open' ? t.alarm : t.surface2,
+            backgroundColor: live || alarmState === 'open' ? t.alarm : t.surface2,
             opacity: pressed ? 0.85 : 1,
           })}
         >
-          {alarmState === 'open' ? <TriangleAlert size={24} color="#ffffff" /> : alarmState === 'acked' ? <Check size={24} color={t.success} /> : <Clock size={24} color={t.warning} />}
+          {live || alarmState === 'open' ? <TriangleAlert size={24} color="#ffffff" /> : alarmState === 'acked' ? <Check size={24} color={t.success} /> : <Clock size={24} color={t.warning} />}
           <View style={{ flex: 1 }}>
-            <Txt size={16} weight="extrabold" color={alarmState === 'open' ? '#ffffff' : t.text}>
+            <Txt size={16} weight="extrabold" color={live || alarmState === 'open' ? '#ffffff' : t.text}>
               {tr('today.alarmTitle', { person: alarmPerson.name, rule: tr(`rule.${alarm.rule}`).toLowerCase() })}
             </Txt>
-            <Txt size={14} color={alarmState === 'open' ? '#ffffff' : t.muted}>
-              {alarmState === 'open'
+            <Txt size={14} color={live || alarmState === 'open' ? '#ffffff' : t.muted}>
+              {live
+                ? alarm.ackedBy
+                  ? tr('today.alarmAckedBy', { time: time(alarm.since), who: alarm.ackedBy })
+                  : alarm.dutyName
+                    ? tr('today.alarmOpen', { time: time(alarm.since), who: alarm.dutyName })
+                    : tr('today.alarmSince', { time: time(alarm.since) })
+                : alarmState === 'open'
                 ? tr('today.alarmOpen', { time: time(alarm.since), who: alarm.dutyName })
                 : alarmState === 'acked'
                   ? tr('today.alarmAcked', { ago: ago(alarmActedAt ?? now, now) })
                   : tr('today.alarmSnoozed', { time: time((alarmActedAt ?? now) + 15 * 60_000) })}
             </Txt>
           </View>
-          {alarmState === 'open' ? (
+          {live || alarmState === 'open' ? (
             <View style={{ backgroundColor: '#ffffff', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 }}>
               <Txt size={14} weight="extrabold" color={t.alarm}>
                 {tr('today.open')}

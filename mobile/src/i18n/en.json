@@ -67,7 +67,8 @@
     "haveCode": "I have a code from my family",
     "forUsers": "An app for GlucareHub users.",
     "terms": "Terms",
-    "privacy": "Privacy"
+    "privacy": "Privacy",
+    "sessionLost": "This phone was signed out and does not get alarms. Sign in again."
   },
   "login": {
     "title": "Sign in",
@@ -86,7 +87,20 @@
     "codeSent": "We sent a code to {{email}}. Check your spam folder too.",
     "code": "E-mail code",
     "resend": "Send a new code",
-    "noAccount": "No account? The app works with an account created in the GlucareHub panel."
+    "noAccount": "No account? The app works with an account created in the GlucareHub panel.",
+    "busy": "Signing in…",
+    "codeSoon": "Signing in with an e-mail code comes in the next version. You can change the password in the web panel.",
+    "demo": "Preview (sample data)",
+    "server": "Server: {{url}}",
+    "error": {
+      "invalid_credentials": "Wrong e-mail or password.",
+      "email_not_verified": "Confirm your e-mail address first – the link is in the message from GlucareHub.",
+      "network": "No connection to the server ({{url}}). Check the internet connection.",
+      "device_limit_reached": "There are already 10 phones signed in to this account. Sign one of them out.",
+      "rate_limited": "Too many attempts. Try again in a few minutes.",
+      "validation_error": "Check the e-mail and password.",
+      "generic": "Could not sign in ({{code}}). Try again."
+    }
   },
   "pair": {
     "title": "Code from your family",
@@ -108,16 +122,28 @@
     "statusOk": "Ready",
     "statusBad": "Needs fixing",
     "statusWarn": "Attention",
-    "notif": { "title": "Notifications", "ok": "On for GlucareHub." },
-    "dnd": { "title": "Overrides Do Not Disturb", "ok": "The “Critical alarm” channel is allowed." },
-    "fsi": { "title": "Full-screen alarm", "ok": "The alarm opens on a locked phone too." },
+    "notif": {
+      "title": "Notifications",
+      "ok": "On for GlucareHub."
+    },
+    "dnd": {
+      "title": "Overrides Do Not Disturb",
+      "ok": "The “Critical alarm” channel is allowed."
+    },
+    "fsi": {
+      "title": "Full-screen alarm",
+      "ok": "The alarm opens on a locked phone too."
+    },
     "battery": {
       "title": "Battery saving",
       "bad": "Samsung may put the app to sleep and delay alarms.",
       "ok": "GlucareHub is in “Never sleeping apps”.",
       "fix": "Open battery settings"
     },
-    "sms": { "title": "Emergency SMS", "ok": "Without internet the alarm comes by SMS to {{phone}}." },
+    "sms": {
+      "title": "Emergency SMS",
+      "ok": "Without internet the alarm comes by SMS to {{phone}}."
+    },
     "test": {
       "title": "Test alarm",
       "never": "No test on this phone yet.",
@@ -135,7 +161,9 @@
     "alarmAcked": "You are on it · {{ago}}",
     "alarmSnoozed": "Snoozed until {{time}}",
     "open": "Open",
-    "loop": "{{app}} loop · {{ago}}"
+    "loop": "{{app}} loop · {{ago}}",
+    "alarmAckedBy": "Since {{time}} · {{who}} is on it",
+    "alarmSince": "Since {{time}}"
   },
   "person": {
     "per5": "{{d}} {{unit}} per 5 min",
@@ -155,7 +183,8 @@
     "pump": "Pump",
     "phone": "Uploader phone",
     "battery": "battery {{n}} %",
-    "tir": "14 days: in range {{tir}} % · GMI {{gmi}} % · below 70: {{low}} %"
+    "tir": "14 days: in range {{tir}} % · GMI {{gmi}} % · below 70: {{low}} %",
+    "sensorDayOnly": "day {{n}}"
   },
   "alarm": {
     "critical": "CRITICAL ALARM",
@@ -171,7 +200,8 @@
     "ackedText": "The others were told you are on it. Repeats pause for 30 min and come back if glucose stays very low.",
     "snoozedTitle": "Snoozed until {{time}}",
     "snoozedText": "The alarm comes back at {{time}} if glucose stays very low.",
-    "backToday": "Back to Today"
+    "backToday": "Back to Today",
+    "close": "Close"
   },
   "alerts": {
     "title": "Alarms",
@@ -183,10 +213,15 @@
     "statusAcked": "You are on it (since {{time}}). The others know.",
     "statusSnoozed": "Snoozed until {{time}} – comes back if glucose stays very low.",
     "ack": "On it",
-    "timeline": "Who got the alarm and when ›"
+    "timeline": "Who got the alarm and when ›",
+    "ackedBy": "{{who}}: On it",
+    "liveAcked": "{{who}} is on it.",
+    "liveOpen": "Nobody has pressed “On it” yet.",
+    "none": "No alarms.",
+    "valueAt": "Start: {{v}}"
   },
   "timeline": {
-    "start": "Start: {{v}} mg/dl {{arrow}}",
+    "start": "Start: {{v}} {{arrow}}",
     "startSub": "Very low glucose goes to everyone at once.",
     "push": "Push → {{who}}",
     "dutySuffix": " (on call)",
@@ -201,10 +236,21 @@
     "ackSub": "From {{device}} · repeats paused for 30 min",
     "snooze": "{{who}}: Snooze 15 min",
     "snoozeSub": "From {{device}}",
-    "end": "Alarm over: {{v}} mg/dl {{arrow}}",
+    "end": "Alarm over: {{v}} {{arrow}}",
     "endSub": "Everyone's notification changed to “Alarm over”.",
     "legendDelivered": "delivered to the phone",
-    "legendFallback": "not confirmed → emergency SMS"
+    "legendFallback": "not confirmed → emergency SMS",
+    "delivery": "{{channel}} → {{who}}",
+    "failed": "Failed",
+    "legendFailed": "could not be sent",
+    "startNoValue": "Alarm started",
+    "state": {
+      "delivered": "Receipt confirmed",
+      "sent": "Sent",
+      "failed": "Could not be sent",
+      "skipped": "Not sent (unverified channel, no device or limit)"
+    },
+    "notSent": "This alarm did not go out to anyone, e.g. the recipients' channels are not confirmed yet. Check the recipients in the web panel."
   },
   "shifts": {
     "title": "On call",
@@ -214,17 +260,20 @@
     "next": "Next: {{who}} ({{from}}–{{to}})",
     "swap": "Swap today",
     "undoSwap": "Undo the swap",
-    "day": "Day 07–19",
-    "night": "Night 19–07",
+    "day": "Day {{from}}–{{to}}",
+    "night": "Night {{from}}–{{to}}",
     "swappedMark": "(swap)",
     "escalation": "If the person on call does not respond within {{n}} min, the alarm goes to everyone.",
     "always": "Very low glucose and missing data always go to everyone.",
-    "report": "The night report at 07:00 goes to the person on call.",
+    "report": "The night report at {{time}} goes to the person on call.",
     "editWeb": "You set the rota in the web panel; in the app from version 1.1.",
     "sheetTitle": "Swap one shift",
     "thisSlot": "This shift: {{from}}–{{to}}",
     "who": "Who takes over",
-    "doSwap": "Swap"
+    "doSwap": "Swap",
+    "nobody": "nobody",
+    "notInPlan": "On-call shifts are not available in this person's plan.",
+    "off": "On-call shifts are off: alarms go to all recipients. Turn them on in the web panel."
   },
   "care": {
     "dutyNow": "On call now:",
@@ -308,6 +357,26 @@
     "deleteConfirmLabel": "Type DELETE to confirm",
     "deleteWord": "DELETE",
     "deleteButton": "Delete the account",
-    "version": "Version {{v}} · sample data"
+    "version": "Version {{v}} · sample data",
+    "versionLive": "Version {{v}} · server {{server}}"
+  },
+  "live": {
+    "ackSoon": "“On it” from the app comes in the next version. For now use the button in Telegram, in the browser notification or in the alarm e-mail.",
+    "deleteWeb": "In this version you delete the account in the web panel, in the account settings.",
+    "loadError": "Could not load data from the server. We will try again shortly.",
+    "loading": "Loading…",
+    "noPeople": "There are no persons on the account yet. Add them in the web panel.",
+    "pairDemo": "Connecting a caregiver phone to the server comes in the next version. For now the code opens the caregiver preview.",
+    "pairingSoon": "Caregiver phones (code and QR) come in the next version. Below are the alarm recipients from the panel and their channels.",
+    "swapWeb": "For now you swap a shift in the web panel.",
+    "unreachable": "This person's Nightscout is not responding – showing the last known data.",
+    "noAlarmsYet": "This phone does not get GlucareHub alarms yet: notifications come in the next app version. Below is an example of this list. Until then alarms go as before: Telegram, SMS, e-mail and browser push.",
+    "noAlarmsShort": "This version of the app does not ring for alarms yet. Alarms go as before: Telegram, SMS, e-mail and browser push."
+  },
+  "channel": {
+    "push": "Push",
+    "sms": "SMS",
+    "email": "E-mail",
+    "telegram": "Telegram"
   }
 }

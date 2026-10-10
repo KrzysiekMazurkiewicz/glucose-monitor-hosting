@@ -1,54 +1,82 @@
 import { View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
-import { useActiveAlarm, useAlarmHistory, useNow, usePeople } from '@/data/hooks';
-import { arrowOf } from '@/domain/glucose';
+import { isRule, personName, timelineFrom } from '@/api/map';
+import { useActiveAlarm, useAlarmHistory, useAlertHistoryItem, useNow, usePeople } from '@/data/hooks';
+import { arrowOf, fmtValue, unitLabel, type Units } from '@/domain/glucose';
 import { activeTimeline, pastTimeline, type TimelineEvent } from '@/domain/timeline';
 import { useFormat } from '@/i18n/format';
 import { SAMPLE_DEVICES } from '@/mock/sample';
 import { useSession } from '@/state/session';
 import { Screen, ScreenTitle, TopBar } from '@/ui/layout';
-import { Card, Chip, Txt } from '@/ui/primitives';
+import { Card, Chip, Notice, Txt } from '@/ui/primitives';
 import { useTheme, type Theme } from '@/ui/theme';
 
 /** E09 Oś czasu alarmu: kto dostał alarm, na jaki telefon, czy doręczony, kto kliknął, SMS awaryjny */
 export default function TimelineScreen() {
   const t = useTheme();
-  const { t: tr, time } = useFormat();
+  const { t: tr, time, locale } = useFormat();
   const { id } = useLocalSearchParams<{ id: string }>();
   const now = useNow(15_000);
   const alarm = useActiveAlarm().data;
   const people = usePeople().data ?? [];
   const history = useAlarmHistory().data;
-  const { alarm: state, alarmActedAt } = useSession();
+  const liveItem = useAlertHistoryItem(id);
+  const { alarm: state, alarmActedAt, source } = useSession();
+  const live = source === 'live';
 
   let title = '';
   let events: TimelineEvent[] = [];
-  if (alarm && id === alarm.id) {
+  let units: Units = 'mg/dl';
+  let urgent = false;
+  if (live) {
+    // live: the episode from GET /v1/me/alerts – start, every delivery (recipient × channel) and every click
+    const item = liveItem.data;
+    if (item) {
+      const person = people.find((p) => p.id === item.subscriptionId);
+      units = person?.units ?? 'mg/dl';
+      urgent = item.rule === 'urgent_low';
+      title = `${person?.name ?? personName(item.subdomain)} · ${isRule(item.rule) ? tr(`rule.${item.rule}`) : ''}`;
+      events = timelineFrom(item);
+    }
+  } else if (alarm && id === alarm.id) {
     const person = people.find((p) => p.id === alarm.personId);
     const last = person?.readings[person.readings.length - 1];
+    units = person?.units ?? 'mg/dl';
+    urgent = alarm.rule === 'urgent_low';
     title = `${person?.name ?? ''} · ${tr(`rule.${alarm.rule}`)}`;
     const action = state === 'open' || alarmActedAt == null ? null : { kind: state === 'acked' ? ('ack' as const) : ('snooze' as const), at: alarmActedAt };
     events = activeTimeline(alarm, last?.[1] ?? 0, person ? arrowOf(person.readings) : '', now, { name: 'Anna', device: SAMPLE_DEVICES.Anna! }, action, SAMPLE_DEVICES);
   } else {
     const item = [...(history?.today ?? []), ...(history?.yesterday ?? [])].find((h) => h.id === id);
     if (item) {
+      urgent = item.rule === 'urgent_low';
       title = `${item.personName} · ${tr(`rule.${item.rule}`)}`;
       events = pastTimeline(item);
     }
   }
+  const fmt = (mgdl: number) => `${fmtValue(mgdl, units, locale)} ${unitLabel(units)}`;
+  const wentNowhere = live && liveItem.data?.status === 'skipped' && !liveItem.data.deliveries?.length;
+  const startSub = urgent ? tr('timeline.startSub') : '';
 
   return (
     <Screen>
       <TopBar title={tr('alerts.title')} fallback="/alerts" />
       <ScreenTitle>{title}</ScreenTitle>
-      <Card style={{ paddingBottom: 4 }}>
-        {events.map((e, i) => (
-          <Row key={`${e.kind}-${i}`} event={e} last={i === events.length - 1} label={describe(e, tr)} t={t} time={time(e.at)} />
-        ))}
-      </Card>
+      {live && !liveItem.data ? (
+        <Txt size={15} color={t.muted} style={{ marginHorizontal: 4 }}>
+          {liveItem.isLoading ? tr('live.loading') : tr('live.loadError')}
+        </Txt>
+      ) : (
+        <Card style={{ paddingBottom: 4 }}>
+          {events.map((e, i) => (
+            <Row key={`${e.kind}-${i}`} event={e} last={i === events.length - 1} label={describe(e, tr, fmt, startSub)} t={t} time={time(e.at)} />
+          ))}
+        </Card>
+      )}
+      {wentNowhere ? <Notice tone="warning">{tr('timeline.notSent')}</Notice> : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, marginHorizontal: 4 }}>
         <Legend color={t.success} label={tr('timeline.legendDelivered')} />
-        <Legend color={t.warning} label={tr('timeline.legendFallback')} />
+        {live ? <Legend color={t.danger} label={tr('timeline.legendFailed')} /> : <Legend color={t.warning} label={tr('timeline.legendFallback')} />}
       </View>
     </Screen>
   );
@@ -56,31 +84,42 @@ export default function TimelineScreen() {
 
 type Tr = (key: string, opts?: Record<string, unknown>) => string;
 
-function describe(e: TimelineEvent, tr: Tr): { title: string; sub: string; pill?: { text: string; ok: boolean } } {
+function describe(e: TimelineEvent, tr: Tr, fmt: (mgdl: number) => string, startSub: string): { title: string; sub: string; pill?: { text: string; tone: 'ok' | 'warn' | 'bad' } } {
   switch (e.kind) {
     case 'start':
-      return { title: tr('timeline.start', { v: e.value, arrow: e.arrow }), sub: tr('timeline.startSub') };
+      return { title: e.value == null ? tr('timeline.startNoValue') : tr('timeline.start', { v: fmt(e.value), arrow: e.arrow }).trim(), sub: startSub };
     case 'push':
       return {
         title: tr('timeline.push', { who: e.who + (e.duty ? tr('timeline.dutySuffix') : '') }),
         sub: e.device,
-        pill: e.delivered ? { text: tr('timeline.delivered'), ok: true } : { text: tr('timeline.noConfirm'), ok: false },
+        pill: e.delivered ? { text: tr('timeline.delivered'), tone: 'ok' } : { text: tr('timeline.noConfirm'), tone: 'warn' },
       };
     case 'smsPlanned':
       return { title: tr('timeline.smsPlanned', { who: e.who }), sub: tr('timeline.smsPlannedSub') };
     case 'sms':
-      return { title: tr('timeline.sms', { who: e.who }), sub: tr('timeline.smsSub', { phone: e.phone }), pill: { text: tr('timeline.sent'), ok: true } };
+      return { title: tr('timeline.sms', { who: e.who }), sub: tr('timeline.smsSub', { phone: e.phone }), pill: { text: tr('timeline.sent'), tone: 'ok' } };
     case 'ack':
       return { title: tr('timeline.ack', { who: e.who }), sub: tr('timeline.ackSub', { device: e.device }) };
     case 'snooze':
       return { title: tr('timeline.snooze', { who: e.who }), sub: tr('timeline.snoozeSub', { device: e.device }) };
     case 'end':
-      return { title: tr('timeline.end', { v: e.value, arrow: e.arrow }), sub: tr('timeline.endSub') };
+      return { title: tr('timeline.end', { v: fmt(e.value), arrow: e.arrow }), sub: tr('timeline.endSub') };
+    case 'delivery':
+      return {
+        title: tr('timeline.delivery', { channel: tr(`channel.${e.channel}`), who: e.who }),
+        sub: tr(`timeline.state.${e.state}`),
+        pill: e.state === 'delivered' ? { text: tr('timeline.delivered'), tone: 'ok' } : e.state === 'failed' ? { text: tr('timeline.failed'), tone: 'bad' } : undefined,
+      };
   }
 }
 
+function dotOf(e: TimelineEvent, t: Theme): string {
+  if (e.kind === 'delivery') return e.state === 'delivered' ? t.success : e.state === 'failed' ? t.danger : e.state === 'skipped' ? t.muted : t.primary;
+  return { start: t.alarm, push: t.primary, smsPlanned: t.warning, sms: t.warning, ack: t.success, snooze: t.warning, end: t.success }[e.kind];
+}
+
 function Row({ event, last, label, t, time }: { event: TimelineEvent; last: boolean; label: ReturnType<typeof describe>; t: Theme; time: string }) {
-  const dot = { start: t.alarm, push: t.primary, smsPlanned: t.warning, sms: t.warning, ack: t.success, snooze: t.warning, end: t.success }[event.kind];
+  const dot = dotOf(event, t);
   return (
     <View style={{ flexDirection: 'row', gap: 10 }} accessible>
       <Txt size={14} weight="bold" color={t.muted} style={{ width: 46 }}>
@@ -94,14 +133,16 @@ function Row({ event, last, label, t, time }: { event: TimelineEvent; last: bool
         <Txt size={15} weight="bold">
           {label.title}
         </Txt>
-        <Txt size={13} color={t.muted}>
-          {label.sub}
-        </Txt>
+        {label.sub ? (
+          <Txt size={13} color={t.muted}>
+            {label.sub}
+          </Txt>
+        ) : null}
         {label.pill ? (
           <Chip
             label={label.pill.text}
-            bg={label.pill.ok ? t.successSoft : t.warningSoft}
-            fg={label.pill.ok ? t.success : t.warning}
+            bg={{ ok: t.successSoft, warn: t.warningSoft, bad: t.dangerSoft }[label.pill.tone]}
+            fg={{ ok: t.success, warn: t.warning, bad: t.dangerText }[label.pill.tone]}
             style={{ marginTop: 6 }}
           />
         ) : null}

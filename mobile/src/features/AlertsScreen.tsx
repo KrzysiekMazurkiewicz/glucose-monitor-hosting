@@ -2,6 +2,7 @@ import { Pressable, View } from 'react-native';
 import { router } from 'expo-router';
 import { Smartphone } from 'lucide-react-native';
 import { useActiveAlarm, useAlarmHistory, useNow, usePeople } from '@/data/hooks';
+import { fmtValue, unitLabel } from '@/domain/glucose';
 import type { AlarmHistoryItem, Person } from '@/domain/people';
 import { useFormat } from '@/i18n/format';
 import { useSession } from '@/state/session';
@@ -18,7 +19,8 @@ export function AlertsScreen() {
   const alarm = useActiveAlarm().data;
   const people = usePeople().data ?? [];
   const history = useAlarmHistory().data;
-  const { alarm: state, alarmActedAt, ack, snooze, undo } = useSession();
+  const { alarm: state, alarmActedAt, ack, snooze, undo, source } = useSession();
+  const live = source === 'live';
   const person = alarm ? people.find((p) => p.id === alarm.personId) : undefined;
 
   return (
@@ -50,17 +52,25 @@ export function AlertsScreen() {
       {alarm && person ? (
         <>
           <SectionLabel>{tr('alerts.now')}</SectionLabel>
-          <Card style={{ borderWidth: 2, borderColor: state === 'open' ? t.alarm : t.border, gap: 10 }}>
+          <Card style={{ borderWidth: 2, borderColor: live || state === 'open' ? t.alarm : t.border, gap: 10 }}>
             <ActiveHeader personName={person.name} rule={tr(`rule.${alarm.rule}`)} />
             <ActiveValue person={person} now={now} since={time(alarm.since)} />
             <Txt size={15} color={t.textSoft}>
-              {state === 'open'
-                ? tr('alerts.statusOpen', { who: alarm.dutyName })
-                : state === 'acked'
-                  ? tr('alerts.statusAcked', { time: time(alarmActedAt ?? now) })
-                  : tr('alerts.statusSnoozed', { time: time((alarmActedAt ?? now) + 15 * 60_000) })}
+              {live
+                ? alarm.ackedBy
+                  ? tr('alerts.liveAcked', { who: alarm.ackedBy })
+                  : tr('alerts.liveOpen')
+                : state === 'open'
+                  ? tr('alerts.statusOpen', { who: alarm.dutyName })
+                  : state === 'acked'
+                    ? tr('alerts.statusAcked', { time: time(alarmActedAt ?? now) })
+                    : tr('alerts.statusSnoozed', { time: time((alarmActedAt ?? now) + 15 * 60_000) })}
             </Txt>
-            {state === 'open' ? (
+            {live ? (
+              <Txt size={14} color={t.muted}>
+                {tr('live.ackSoon')}
+              </Txt>
+            ) : state === 'open' ? (
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <Button label={tr('alerts.ack')} variant="danger" size="md" onPress={ack} style={{ flex: 1 }} />
                 <Button label={tr('alarm.snooze')} variant="secondary" size="md" onPress={snooze} style={{ flex: 1 }} />
@@ -80,9 +90,9 @@ export function AlertsScreen() {
       {history ? (
         <>
           <SectionLabel>{tr('alerts.today')}</SectionLabel>
-          <HistoryCard items={history.today} />
+          <HistoryCard items={history.today} people={people} />
           <SectionLabel>{tr('alerts.yesterday')}</SectionLabel>
-          <HistoryCard items={history.yesterday} />
+          <HistoryCard items={history.yesterday} people={people} />
         </>
       ) : null}
     </Screen>
@@ -121,8 +131,26 @@ function ActiveValue({ person, now, since }: { person: Person; now: number; sinc
   );
 }
 
-function HistoryCard({ items }: { items: AlarmHistoryItem[] }) {
-  const { t: tr, time } = useFormat();
+function HistoryCard({ items, people }: { items: AlarmHistoryItem[]; people: Person[] }) {
+  const t = useTheme();
+  const { t: tr, time, locale } = useFormat();
+  // live rows: value at the start (in the person's unit) and who pressed "On it"; sample rows carry a ready line
+  const subtitleOf = (h: AlarmHistoryItem) => {
+    if (h.outcome) return h.outcome;
+    const units = people.find((p) => p.id === h.personId)?.units ?? 'mg/dl';
+    const parts = [
+      h.value != null ? tr('alerts.valueAt', { v: `${fmtValue(h.value, units, locale)} ${unitLabel(units)}` }) : null,
+      h.ackedBy ? tr('alerts.ackedBy', { who: h.ackedBy }) : null,
+    ];
+    return parts.filter(Boolean).join(' · ') || undefined;
+  };
+  if (items.length === 0) {
+    return (
+      <Txt size={14} color={t.muted} style={{ marginHorizontal: 4 }}>
+        {tr('alerts.none')}
+      </Txt>
+    );
+  }
   return (
     <Card style={{ paddingVertical: 2 }}>
       {items.map((h, i) => (
@@ -130,7 +158,7 @@ function HistoryCard({ items }: { items: AlarmHistoryItem[] }) {
           key={h.id}
           first={i === 0}
           title={`${time(h.at)}  ${h.personName} · ${tr(`rule.${h.rule}`)}`}
-          subtitle={h.outcome}
+          subtitle={subtitleOf(h)}
           onPress={() => router.push({ pathname: '/timeline/[id]', params: { id: h.id } })}
         />
       ))}

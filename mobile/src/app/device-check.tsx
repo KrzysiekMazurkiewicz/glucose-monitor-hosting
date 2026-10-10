@@ -28,7 +28,7 @@ export default function DeviceCheck() {
   const t = useTheme();
   const { t: tr } = useTranslation();
   const { time } = useFormat();
-  const { mode } = useSession();
+  const { mode, source } = useSession();
   const { onboarding } = useLocalSearchParams<{ onboarding?: string }>();
   const [batteryFixed, setBatteryFixed] = useState(false);
   const [testSentAt, setTestSentAt] = useState<number | null>(null);
@@ -54,6 +54,7 @@ export default function DeviceCheck() {
     <Screen>
       {onboarding ? <View style={{ height: 8 }} /> : <TopBar fallback="/more" />}
       <ScreenTitle sub={tr('check.ready', { ready, total: items.length })}>{tr('check.title')}</ScreenTitle>
+      {source === 'live' ? <Notice tone="warning">{tr('live.noAlarmsYet')}</Notice> : null}
       <Card style={{ paddingVertical: 4 }}>
         {items.map((it, i) => (
           <View

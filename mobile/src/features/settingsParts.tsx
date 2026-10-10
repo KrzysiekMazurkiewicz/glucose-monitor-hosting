@@ -1,8 +1,10 @@
 import { Switch, View } from 'react-native';
 import Constants from 'expo-constants';
 import { useTranslation } from 'react-i18next';
+import { API_URL } from '@/api/client';
 import type { Language } from '@/i18n';
 import { useAppearance, type Appearance } from '@/state/appearance';
+import { useSession } from '@/state/session';
 import { Segmented, Txt } from '@/ui/primitives';
 import { useTheme } from '@/ui/theme';
 
@@ -77,9 +79,12 @@ export function AppearancePicker() {
 export function VersionLine() {
   const t = useTheme();
   const { t: tr } = useTranslation();
+  const { source } = useSession();
   return (
     <Txt size={13} color={t.muted} style={{ textAlign: 'center' }}>
-      {tr('settings.version', { v: Constants.expoConfig?.version ?? '0.1.0' })}
+      {source === 'live'
+        ? tr('settings.versionLive', { v: Constants.expoConfig?.version ?? '0.1.0', server: API_URL })
+        : tr('settings.version', { v: Constants.expoConfig?.version ?? '0.1.0' })}
     </Txt>
   );
 }

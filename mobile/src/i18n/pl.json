@@ -67,7 +67,8 @@
     "haveCode": "Mam kod od rodziny",
     "forUsers": "Aplikacja dla użytkowników GlucareHub.",
     "terms": "Regulamin",
-    "privacy": "Prywatność"
+    "privacy": "Prywatność",
+    "sessionLost": "Ten telefon został wylogowany i nie dostaje alarmów. Zaloguj się ponownie."
   },
   "login": {
     "title": "Zaloguj się",
@@ -86,7 +87,20 @@
     "codeSent": "Wysłaliśmy kod na {{email}}. Sprawdź też folder spam.",
     "code": "Kod z e-maila",
     "resend": "Wyślij nowy kod",
-    "noAccount": "Nie masz konta? Aplikacja działa z kontem założonym w panelu GlucareHub."
+    "noAccount": "Nie masz konta? Aplikacja działa z kontem założonym w panelu GlucareHub.",
+    "busy": "Loguję…",
+    "codeSoon": "Logowanie kodem z e-maila dojdzie w kolejnej wersji. Hasło zmienisz w panelu WWW.",
+    "demo": "Wersja pokazowa (dane przykładowe)",
+    "server": "Serwer: {{url}}",
+    "error": {
+      "invalid_credentials": "Zły e-mail albo hasło.",
+      "email_not_verified": "Najpierw potwierdź adres e-mail – link jest w wiadomości od GlucareHub.",
+      "network": "Brak połączenia z serwerem ({{url}}). Sprawdź internet.",
+      "device_limit_reached": "Na koncie jest już 10 zalogowanych telefonów. Wyloguj jeden z nich.",
+      "rate_limited": "Za dużo prób. Spróbuj ponownie za kilka minut.",
+      "validation_error": "Sprawdź e-mail i hasło.",
+      "generic": "Nie udało się zalogować ({{code}}). Spróbuj ponownie."
+    }
   },
   "pair": {
     "title": "Kod od rodziny",
@@ -108,16 +122,28 @@
     "statusOk": "Gotowe",
     "statusBad": "Do poprawy",
     "statusWarn": "Uwaga",
-    "notif": { "title": "Powiadomienia", "ok": "Włączone dla GlucareHub." },
-    "dnd": { "title": "Przebija „Nie przeszkadzać”", "ok": "Kanał „Alarm krytyczny” ma pozwolenie." },
-    "fsi": { "title": "Pełny ekran alarmu", "ok": "Alarm otworzy się także na zablokowanym telefonie." },
+    "notif": {
+      "title": "Powiadomienia",
+      "ok": "Włączone dla GlucareHub."
+    },
+    "dnd": {
+      "title": "Przebija „Nie przeszkadzać”",
+      "ok": "Kanał „Alarm krytyczny” ma pozwolenie."
+    },
+    "fsi": {
+      "title": "Pełny ekran alarmu",
+      "ok": "Alarm otworzy się także na zablokowanym telefonie."
+    },
     "battery": {
       "title": "Oszczędzanie baterii",
       "bad": "Samsung może usypiać aplikację i opóźniać alarmy.",
       "ok": "GlucareHub jest w „Aplikacjach nigdy nieusypianych”.",
       "fix": "Otwórz ustawienia baterii"
     },
-    "sms": { "title": "SMS awaryjny", "ok": "Bez internetu alarm przyjdzie SMS-em na {{phone}}." },
+    "sms": {
+      "title": "SMS awaryjny",
+      "ok": "Bez internetu alarm przyjdzie SMS-em na {{phone}}."
+    },
     "test": {
       "title": "Alarm testowy",
       "never": "Jeszcze nie było testu na tym telefonie.",
@@ -135,7 +161,9 @@
     "alarmAcked": "Zajmujesz się tym · {{ago}}",
     "alarmSnoozed": "Odłożone do {{time}}",
     "open": "Otwórz",
-    "loop": "Pętla {{app}} · {{ago}}"
+    "loop": "Pętla {{app}} · {{ago}}",
+    "alarmAckedBy": "Od {{time}} · {{who}} się tym zajmuje",
+    "alarmSince": "Od {{time}}"
   },
   "person": {
     "per5": "{{d}} {{unit}} na 5 min",
@@ -155,7 +183,8 @@
     "pump": "Pompa",
     "phone": "Telefon z danymi",
     "battery": "bateria {{n}} %",
-    "tir": "14 dni: w zakresie {{tir}} % · GMI {{gmi}} % · poniżej 70: {{low}} %"
+    "tir": "14 dni: w zakresie {{tir}} % · GMI {{gmi}} % · poniżej 70: {{low}} %",
+    "sensorDayOnly": "{{n}}. dzień"
   },
   "alarm": {
     "critical": "ALARM KRYTYCZNY",
@@ -171,7 +200,8 @@
     "ackedText": "Pozostali dostali wiadomość, że się tym zajmujesz. Powtórzenia wstrzymane na 30 min – wrócą, jeśli cukier dalej będzie bardzo niski.",
     "snoozedTitle": "Odłożone do {{time}}",
     "snoozedText": "Alarm wróci o {{time}}, jeśli cukier dalej będzie bardzo niski.",
-    "backToday": "Wróć do Dziś"
+    "backToday": "Wróć do Dziś",
+    "close": "Zamknij"
   },
   "alerts": {
     "title": "Alarmy",
@@ -183,10 +213,15 @@
     "statusAcked": "Ty się tym zajmujesz (od {{time}}). Pozostali już wiedzą.",
     "statusSnoozed": "Odłożone do {{time}} – wróci, jeśli cukier dalej będzie bardzo niski.",
     "ack": "Zajmuję się",
-    "timeline": "Kto dostał alarm i kiedy ›"
+    "timeline": "Kto dostał alarm i kiedy ›",
+    "ackedBy": "{{who}}: Zajmuję się",
+    "liveAcked": "{{who}} się tym zajmuje.",
+    "liveOpen": "Nikt jeszcze nie kliknął „Zajmuję się”.",
+    "none": "Brak alarmów.",
+    "valueAt": "Start: {{v}}"
   },
   "timeline": {
-    "start": "Start: {{v}} mg/dl {{arrow}}",
+    "start": "Start: {{v}} {{arrow}}",
     "startSub": "Bardzo niski cukier idzie od razu do wszystkich.",
     "push": "Push → {{who}}",
     "dutySuffix": " (dyżur)",
@@ -201,10 +236,21 @@
     "ackSub": "Z telefonu {{device}} · powtórzenia wstrzymane na 30 min",
     "snooze": "{{who}}: Odłóż 15 min",
     "snoozeSub": "Z telefonu {{device}}",
-    "end": "Koniec alarmu: {{v}} mg/dl {{arrow}}",
+    "end": "Koniec alarmu: {{v}} {{arrow}}",
     "endSub": "Powiadomienia u wszystkich zmieniły się na „Koniec alarmu”.",
     "legendDelivered": "doręczone na telefon",
-    "legendFallback": "bez potwierdzenia → SMS awaryjny"
+    "legendFallback": "bez potwierdzenia → SMS awaryjny",
+    "delivery": "{{channel}} → {{who}}",
+    "failed": "Błąd",
+    "legendFailed": "nie udało się wysłać",
+    "startNoValue": "Start alarmu",
+    "state": {
+      "delivered": "Odbiór potwierdzony",
+      "sent": "Wysłane",
+      "failed": "Nie udało się wysłać",
+      "skipped": "Nie wysłane (kanał niepotwierdzony, brak telefonu albo limit)"
+    },
+    "notSent": "Ten alarm do nikogo nie wyszedł, np. kanały odbiorców nie są jeszcze potwierdzone. Sprawdź odbiorców w panelu WWW."
   },
   "shifts": {
     "title": "Dyżury",
@@ -214,17 +260,20 @@
     "next": "Potem: {{who}} ({{from}}–{{to}})",
     "swap": "Zamień się dziś",
     "undoSwap": "Cofnij zamianę",
-    "day": "Dzień 07–19",
-    "night": "Noc 19–07",
+    "day": "Dzień {{from}}–{{to}}",
+    "night": "Noc {{from}}–{{to}}",
     "swappedMark": "(zam.)",
     "escalation": "Bez reakcji osoby z dyżuru po {{n}} min alarm idzie do wszystkich.",
     "always": "Bardzo niski cukier i brak danych idą zawsze do wszystkich.",
-    "report": "Raport z nocy o 07:00 dostaje osoba z dyżuru.",
+    "report": "Raport z nocy o {{time}} dostaje osoba z dyżuru.",
     "editWeb": "Grafik ustawiasz w panelu WWW, w aplikacji od wersji 1.1.",
     "sheetTitle": "Zamiana na jeden dyżur",
     "thisSlot": "Ten dyżur: {{from}}–{{to}}",
     "who": "Kto przejmuje",
-    "doSwap": "Zamień"
+    "doSwap": "Zamień",
+    "nobody": "nikt",
+    "notInPlan": "Dyżury nie są dostępne w planie tej osoby.",
+    "off": "Dyżury są wyłączone: alarmy idą do wszystkich odbiorców. Włączysz je w panelu WWW."
   },
   "care": {
     "dutyNow": "Dyżur teraz:",
@@ -308,6 +357,26 @@
     "deleteConfirmLabel": "Wpisz USUŃ, żeby potwierdzić",
     "deleteWord": "USUŃ",
     "deleteButton": "Usuń konto",
-    "version": "Wersja {{v}} · dane przykładowe"
+    "version": "Wersja {{v}} · dane przykładowe",
+    "versionLive": "Wersja {{v}} · serwer {{server}}"
+  },
+  "live": {
+    "ackSoon": "„Zajmuję się” z aplikacji dojdzie w kolejnej wersji. Na razie użyj przycisku w Telegramie, w powiadomieniu przeglądarki albo w e-mailu z alarmem.",
+    "deleteWeb": "W tej wersji konto usuniesz w panelu WWW, w ustawieniach konta.",
+    "loadError": "Nie udało się pobrać danych z serwera. Spróbujemy ponownie za chwilę.",
+    "loading": "Pobieram dane…",
+    "noPeople": "Na koncie nie ma jeszcze osób. Dodasz je w panelu WWW.",
+    "pairDemo": "Łączenie telefonu opiekuna z serwerem dojdzie w kolejnej wersji. Teraz kod otwiera wersję pokazową opiekuna.",
+    "pairingSoon": "Telefony opiekunów (kod i QR) dojdą w kolejnej wersji. Poniżej odbiorcy alarmów z panelu i ich kanały.",
+    "swapWeb": "Zamianę dyżuru zrobisz na razie w panelu WWW.",
+    "unreachable": "Nightscout tej osoby nie odpowiada – pokazujemy ostatnie znane dane.",
+    "noAlarmsYet": "Ten telefon jeszcze nie dostaje alarmów z GlucareHub: powiadomienia dojdą w kolejnej wersji aplikacji. Poniżej przykład, jak będzie wyglądać ta lista. Do tego czasu alarmy idą jak dotąd: Telegram, SMS, e-mail i push w przeglądarce.",
+    "noAlarmsShort": "Ta wersja aplikacji jeszcze nie dzwoni przy alarmach. Alarmy idą jak dotąd: Telegram, SMS, e-mail i push w przeglądarce."
+  },
+  "channel": {
+    "push": "Push",
+    "sms": "SMS",
+    "email": "E-mail",
+    "telegram": "Telegram"
   }
 }

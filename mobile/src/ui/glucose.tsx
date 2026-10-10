@@ -203,6 +203,11 @@ export function PersonCard({ person, now, onPress, showLoop }: { person: Person;
           {tr('glucose.noNewData', { ago: v.ago })}
         </Txt>
       ) : null}
+      {person.unreachable ? (
+        <Txt size={14} weight="bold" color={t.warning}>
+          {tr('live.unreachable')}
+        </Txt>
+      ) : null}
       <Sparkline person={person} now={now} />
       {showLoop && person.loop ? (
         <View style={{ flexDirection: 'row', gap: 14, flexWrap: 'wrap' }}>

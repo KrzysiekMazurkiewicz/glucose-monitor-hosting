@@ -3,13 +3,14 @@ import { View } from 'react-native';
 import { router } from 'expo-router';
 import { Check } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
+import { apiConfigured } from '@/api/client';
 import { formatPairCode, isCompletePairCode } from '@/domain/pairing';
 import { SAMPLE_FAMILY } from '@/mock/sample';
 import { usePeople } from '@/data/hooks';
 import { useSession } from '@/state/session';
 import { Field } from '@/ui/field';
 import { Screen, ScreenTitle, TopBar } from '@/ui/layout';
-import { Button, Card, Chip, Txt } from '@/ui/primitives';
+import { Button, Card, Chip, Notice, Txt } from '@/ui/primitives';
 import { radius, useTheme } from '@/ui/theme';
 
 /** E03 Opiekun: kod albo QR od właściciela; potwierdzenie rodziny i osób przed połączeniem */
@@ -79,6 +80,7 @@ export default function Pair() {
     <Screen contentStyle={{ flexGrow: 1 }}>
       <TopBar fallback="/" />
       <ScreenTitle sub={tr('pair.lead')}>{tr('pair.title')}</ScreenTitle>
+      {apiConfigured ? <Notice tone="info">{tr('live.pairDemo')}</Notice> : null}
       <View
         accessible
         accessibilityLabel={tr('pair.cameraSoon')}

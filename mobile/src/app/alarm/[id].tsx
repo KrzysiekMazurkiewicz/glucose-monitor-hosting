@@ -17,12 +17,13 @@ export default function AlarmScreen() {
   const people = usePeople().data ?? [];
   const person = alarm ? people.find((p) => p.id === alarm.personId) : undefined;
   const now = useNow(15_000);
-  const { alarm: state } = useSession();
+  const { alarm: state, source } = useSession();
   if (!alarm || !person) return null;
-  return state === 'open' ? <Ringing alarm={alarm} person={person} now={now} /> : <Handled alarm={alarm} person={person} now={now} />;
+  // na żywo stan alarmu jest na serwerze: „Zajmuję się” z aplikacji przyjdzie z B7, do tego czasu ekran pokazuje alarm bez przycisków akcji
+  return source === 'live' || state === 'open' ? <Ringing alarm={alarm} person={person} now={now} live={source === 'live'} /> : <Handled alarm={alarm} person={person} now={now} />;
 }
 
-function Ringing({ alarm, person, now }: { alarm: ActiveAlarm; person: Person; now: number }) {
+function Ringing({ alarm, person, now, live }: { alarm: ActiveAlarm; person: Person; now: number; live: boolean }) {
   const { t: tr, time } = useFormat();
   const { ack, snooze } = useSession();
   const v = useReadingView(person, now);
@@ -58,19 +59,37 @@ function Ringing({ alarm, person, now }: { alarm: ActiveAlarm; person: Person; n
         </Txt>
         <View style={{ marginTop: 22, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 18, padding: 14, gap: 8 }}>
           <Txt size={16} color="#ffffff">
-            {tr('alarm.since', { time: time(alarm.since) })}
+            {live ? tr('today.alarmSince', { time: time(alarm.since) }) : tr('alarm.since', { time: time(alarm.since) })}
           </Txt>
-          <Txt size={16} color="#ffffff">
-            {tr('alarm.dutyNoReaction', { who: alarm.dutyName })}
-          </Txt>
-          <Txt size={16} color="#ffffff">
-            {tr('alarm.alsoGot', { who: alarm.alsoNotified.join(', ') })}
-          </Txt>
+          {alarm.ackedBy ? (
+            <Txt size={16} color="#ffffff">
+              {tr('alerts.liveAcked', { who: alarm.ackedBy })}
+            </Txt>
+          ) : alarm.dutyName ? (
+            <Txt size={16} color="#ffffff">
+              {tr('alarm.dutyNoReaction', { who: alarm.dutyName })}
+            </Txt>
+          ) : null}
+          {alarm.alsoNotified.length ? (
+            <Txt size={16} color="#ffffff">
+              {tr('alarm.alsoGot', { who: alarm.alsoNotified.join(', ') })}
+            </Txt>
+          ) : null}
         </View>
         <View style={{ marginTop: 'auto', gap: 10 }}>
-          <Button label={tr('alarm.ack')} variant="onAlarm" size="xl" onPress={ack} />
+          {live ? (
+            <Txt size={15} color="#ffffff" style={{ backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 14, padding: 12 }}>
+              {tr('live.ackSoon')}
+            </Txt>
+          ) : (
+            <Button label={tr('alarm.ack')} variant="onAlarm" size="xl" onPress={ack} />
+          )}
           <View style={{ flexDirection: 'row', gap: 10 }}>
-            <Button label={tr('alarm.snooze')} variant="onAlarmOutline" size="md" onPress={snooze} style={{ flex: 1 }} />
+            {live ? (
+              <Button label={tr('alarm.close')} variant="onAlarmOutline" size="md" onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))} style={{ flex: 1 }} />
+            ) : (
+              <Button label={tr('alarm.snooze')} variant="onAlarmOutline" size="md" onPress={snooze} style={{ flex: 1 }} />
+            )}
             <Button
               label={tr('alarm.chart')}
               variant="onAlarmOutline"

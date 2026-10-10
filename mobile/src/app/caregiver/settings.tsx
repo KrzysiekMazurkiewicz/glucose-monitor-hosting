@@ -81,7 +81,7 @@ export default function CaregiverSettings() {
           variant="danger"
           onPress={() => {
             setSheet(false);
-            signOut();
+            void signOut();
             router.replace('/');
           }}
         />

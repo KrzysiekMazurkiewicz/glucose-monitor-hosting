@@ -9,13 +9,15 @@ import type { ActiveAlarm, AlarmHistoryItem } from './people';
 export const SMS_FALLBACK_MS = 3 * 60_000;
 
 export type TimelineEvent =
-  | { kind: 'start'; at: number; value: number; arrow: string }
+  | { kind: 'start'; at: number; value: number | null; arrow: string }
   | { kind: 'push'; at: number; who: string; device: string; duty: boolean; delivered: boolean }
   | { kind: 'smsPlanned'; at: number; who: string }
   | { kind: 'sms'; at: number; who: string; phone: string }
   | { kind: 'ack'; at: number; who: string; device: string }
   | { kind: 'snooze'; at: number; who: string; device: string }
-  | { kind: 'end'; at: number; value: number; arrow: string };
+  | { kind: 'end'; at: number; value: number; arrow: string }
+  /** live data: one delivery of the alarm (recipient × channel) with what the server knows about it */
+  | { kind: 'delivery'; at: number; who: string; channel: 'push' | 'sms' | 'email' | 'telegram'; state: 'delivered' | 'sent' | 'failed' | 'skipped' };
 
 /** the running alarm as of `now`: pushes, the emergency SMS (planned or sent) and this phone's action */
 export function activeTimeline(

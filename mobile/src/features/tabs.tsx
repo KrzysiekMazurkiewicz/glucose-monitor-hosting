@@ -1,6 +1,7 @@
 import { Tabs } from 'expo-router';
 import { Bell, CalendarDays, Droplet, Ellipsis, SlidersHorizontal } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
+import { useActiveAlarm } from '@/data/hooks';
 import { useSession } from '@/state/session';
 import { font, useTheme } from '@/ui/theme';
 
@@ -8,7 +9,9 @@ import { font, useTheme } from '@/ui/theme';
 export function AppTabs({ caregiver }: { caregiver?: boolean }) {
   const t = useTheme();
   const { t: tr } = useTranslation();
-  const { alarm } = useSession();
+  const { alarm, source } = useSession();
+  const active = useActiveAlarm().data;
+  const badge = source === 'live' ? !!active && !active.ackedBy : alarm === 'open';
   return (
     <Tabs
       screenOptions={{
@@ -29,7 +32,7 @@ export function AppTabs({ caregiver }: { caregiver?: boolean }) {
         options={{
           title: tr('tabs.alerts'),
           tabBarIcon: ({ color, size }) => <Bell color={color} size={size} />,
-          tabBarBadge: alarm === 'open' ? 1 : undefined,
+          tabBarBadge: badge ? 1 : undefined,
           tabBarBadgeStyle: { backgroundColor: t.alarm, color: '#ffffff', fontFamily: font.extrabold },
         }}
       />

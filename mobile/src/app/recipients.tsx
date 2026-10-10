@@ -2,12 +2,12 @@ import { useMemo, useState } from 'react';
 import { Share, View } from 'react-native';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { Share2, Smartphone } from 'lucide-react-native';
-import { usePeople } from '@/data/hooks';
+import { usePeople, useRecipients } from '@/data/hooks';
 import type { Recipient } from '@/domain/people';
 import { useFormat } from '@/i18n/format';
-import { sampleRecipients } from '@/mock/sample';
+import { useSession } from '@/state/session';
 import { BottomSheet, Screen, ScreenTitle, TopBar } from '@/ui/layout';
-import { Button, Card, Chip, Txt } from '@/ui/primitives';
+import { Button, Card, Chip, Notice, Txt } from '@/ui/primitives';
 import { useTheme } from '@/ui/theme';
 
 const SAMPLE_CODE = 'K7XR-48PD-Q2';
@@ -17,12 +17,16 @@ export default function Recipients() {
   const t = useTheme();
   const { t: tr } = useFormat();
   const people = usePeople().data ?? [];
+  const recipients = useRecipients().data ?? [];
+  // live: telefony opiekunów i kod parowania przyjdą z B8; do tego czasu tylko lista odbiorców i ich kanały
+  const live = useSession().source === 'live';
   const [sheetFor, setSheetFor] = useState<Recipient | null>(null);
   return (
     <Screen>
       <TopBar title={tr('more.title')} fallback="/more" />
       <ScreenTitle sub={tr('recipients.lead')}>{tr('recipients.title')}</ScreenTitle>
-      {sampleRecipients.map((r) => (
+      {live ? <Notice tone="info">{tr('live.pairingSoon')}</Notice> : null}
+      {recipients.map((r) => (
         <Card key={r.id} style={{ gap: 10 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
             <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: t.primarySoft, alignItems: 'center', justifyContent: 'center' }}>
@@ -34,18 +38,20 @@ export default function Recipients() {
               <Txt size={16} weight="extrabold">
                 {r.isOwner ? tr('recipients.you', { name: r.name }) : r.name}
               </Txt>
-              <Txt size={13} color={t.muted}>
-                {r.role}
-              </Txt>
+              {r.role ? (
+                <Txt size={13} color={t.muted}>
+                  {r.role}
+                </Txt>
+              ) : null}
             </View>
           </View>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
             {r.appDevice ? <Chip label={tr('recipients.app', { device: r.appDevice })} bg={t.primarySoft} fg={t.scheme === 'dark' ? t.textSoft : '#0a5a4f'} /> : null}
             {r.sms ? <Chip label={tr('recipients.sms')} bg={t.surface2} fg={t.textSoft} /> : null}
             {r.email ? <Chip label={tr('recipients.email')} bg={t.surface2} fg={t.textSoft} /> : null}
-            {!r.appDevice ? <Chip label={tr('recipients.noApp')} bg={t.warningSoft} fg={t.warning} /> : null}
+            {!r.appDevice && !live ? <Chip label={tr('recipients.noApp')} bg={t.warningSoft} fg={t.warning} /> : null}
           </View>
-          {!r.appDevice ? (
+          {!r.appDevice && !live ? (
             <Button label={tr('recipients.addPhone')} variant="secondary" size="md" icon={<Smartphone size={18} color={t.primary} />} onPress={() => setSheetFor(r)} />
           ) : null}
         </Card>

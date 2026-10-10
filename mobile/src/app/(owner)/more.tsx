@@ -31,16 +31,20 @@ export default function More() {
       <Card style={{ paddingVertical: 2 }}>
         <ListRow first title={tr('more.thisPhone')} icon={<Smartphone size={22} color={t.primary} />} onPress={() => router.push('/device-check')} />
         <ListRow title={tr('more.settings')} icon={<Globe size={22} color={t.primary} />} onPress={() => router.push('/settings')} />
-        <View style={{ borderTopWidth: 1, borderTopColor: t.divider, paddingVertical: 12, gap: 2 }}>
-          <Txt size={15} weight="bold">
-            {tr('more.plans')}
-          </Txt>
-          {people.map((p) => (
-            <Txt key={p.id} size={14} color={t.muted}>
-              {tr('more.planLine', { person: p.name, plan: p.plan.name, date: date(p.plan.until) })}
+        {people.some((p) => p.plan) ? (
+          <View style={{ borderTopWidth: 1, borderTopColor: t.divider, paddingVertical: 12, gap: 2 }}>
+            <Txt size={15} weight="bold">
+              {tr('more.plans')}
             </Txt>
-          ))}
-        </View>
+            {people.map((p) =>
+              p.plan ? (
+                <Txt key={p.id} size={14} color={t.muted}>
+                  {tr('more.planLine', { person: p.name, plan: p.plan.name, date: date(p.plan.until) })}
+                </Txt>
+              ) : null,
+            )}
+          </View>
+        ) : null}
       </Card>
       <Button
         label={tr('more.fullPanel')}

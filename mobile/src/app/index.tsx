@@ -1,18 +1,19 @@
 import { Linking, Pressable, View } from 'react-native';
 import { Redirect, router } from 'expo-router';
-import { Droplet, QrCode } from 'lucide-react-native';
+import { Droplet, QrCode, TriangleAlert } from 'lucide-react-native';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
 import { useSession } from '@/state/session';
 import { Screen } from '@/ui/layout';
-import { Button, Card, Chip, Txt } from '@/ui/primitives';
+import { Button, Card, Chip, Notice, Txt } from '@/ui/primitives';
 import { radius, useTheme } from '@/ui/theme';
 
 /** E01 Powitanie: konto właściciela albo kod od rodziny (opiekun). Bez zakładania konta i bez cennika. */
 export default function Welcome() {
   const t = useTheme();
   const { t: tr } = useTranslation();
-  const { mode } = useSession();
+  const { mode, ready, sessionLost } = useSession();
+  if (!ready) return null;
   if (mode === 'owner') return <Redirect href="/today" />;
   if (mode === 'caregiver') return <Redirect href="/caregiver" />;
   return (
@@ -26,6 +27,13 @@ export default function Welcome() {
         </Txt>
       </View>
 
+      {sessionLost ? (
+        <View style={{ marginTop: 20 }}>
+          <Notice tone="danger" icon={<TriangleAlert size={20} color={t.dangerText} />}>
+            {tr('welcome.sessionLost')}
+          </Notice>
+        </View>
+      ) : null}
       <Txt size={32} weight="extrabold" style={{ lineHeight: 38, marginTop: 28, letterSpacing: -0.5 }} accessibilityRole="header">
         {tr('welcome.title')}
       </Txt>

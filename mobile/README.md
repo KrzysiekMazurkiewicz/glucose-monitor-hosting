@@ -6,16 +6,22 @@ Decyzje właściciela z 10.10.2026:
 - najpierw **tylko Android**, testy na Samsungu, iOS na razie odłożony;
 - budowanie lokalnie na Macu.
 
-## Stan (A1)
+## Stan (A1 + A2)
 
 React Native 0.86 + Expo SDK 57, Expo Router, TypeScript.
 
-Ekrany pierwszej wersji działają na **danych przykładowych**, bez serwera:
+Ekrany pierwszej wersji:
 - powitanie, logowanie, kod od rodziny, „Czy ten telefon Cię obudzi?”;
 - Dziś, Osoba (wykres), ekran alarmu, Alarmy, oś czasu, Dyżury, Więcej, Odbiorcy i telefony, Ustawienia;
-- tryb opiekuna.
+- tryb opiekuna (na razie tylko dane przykładowe; parowanie z serwerem przyjdzie z B8).
 
-Połączenie z API dojdzie w A2, powiadomienia w A4.
+**A2: prawdziwe dane.** Wersja zbudowana z `EXPO_PUBLIC_API_URL` loguje się kontem właściciela (sesja telefonu z backendu B3a, PR #191):
+- czyta osoby, cukier, wykres, pętlę i sprzęt (`GET /v1/me/glucose`, co 60 s);
+- czyta alarmy, historię z doręczeniami i dyżury (`GET /v1/me/alerts`, `GET /v1/me/shifts`) oraz dane telefonu (`GET /v1/app/device`);
+- tokeny trzyma w Keystore (`expo-secure-store`);
+- gdy serwer wyloguje telefon, pokazuje czerwony baner na ekranie powitania.
+
+„Zajmuję się” z aplikacji, zamiana dyżuru, parowanie opiekunów i powiadomienia przyjdą z B6–B8 (A4–A8). Do tego czasu te ekrany na prawdziwych danych są tylko do odczytu. Przycisk „Wersja pokazowa” zostaje, a wersja bez `EXPO_PUBLIC_API_URL` działa jak w A1, tylko na danych przykładowych.
 
 ## Wymagania
 
@@ -33,6 +39,31 @@ npx expo prebuild -p android        # katalog android/ (generowany, nie w repo)
 cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
 # APK: android/app/build/outputs/apk/release/app-release.apk (podpisany kluczem debug – tylko do testów)
 ```
+
+## Z lokalnym backendem (Mac)
+
+Backend w trybie atrap (`backend/README.md`, tryb A). Nightscout jest udawany, co minutę dochodzi nowy odczyt.
+
+```sh
+cd backend
+npm run dev:pg                       # osobny terminal; baza na porcie 54329
+export DATABASE_URL=postgres://glucohost:glucohost@localhost:54329/glucohost
+export JWT_SECRET=$(openssl rand -base64 48) ENCRYPTION_KEY=$(openssl rand -base64 32)
+export NODE_ENV=development CORS_ORIGIN=http://localhost:5173 APP_URL=http://localhost:5173
+npm run dev:api:fake                 # http://localhost:3000, słucha też w sieci domowej
+```
+
+Aplikacja pod ten serwer. `GH_ALLOW_HTTP=1` pozwala wersji testowej na zwykłe HTTP; wersje dla testerów i sklepu tego nie ustawiają.
+
+```sh
+cd mobile
+export EXPO_PUBLIC_API_URL=http://<IP Maca w sieci domowej>:3000 GH_ALLOW_HTTP=1   # emulator: także http://10.0.2.2:3000
+npx expo prebuild -p android --no-install
+rm -rf android/app/build/generated/assets "$TMPDIR"/metro-*    # adres serwera jest wpisywany w kod przy budowaniu
+cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+```
+
+Konto testowe zakładasz w panelu WWW albo przez API: `POST /v1/signup`, kod z e-maila z logu serwera (`dev mail (not sent)`), `POST /v1/checkout` z planem `trial`. Telefon i Mac muszą być w tej samej sieci Wi-Fi.
 
 ## Instalacja na Samsungu
 

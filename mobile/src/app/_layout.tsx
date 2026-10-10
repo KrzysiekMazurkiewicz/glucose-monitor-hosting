@@ -1,6 +1,6 @@
 import '@/i18n';
 import { useEffect } from 'react';
-import { Stack } from 'expo-router';
+import { router, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -14,7 +14,7 @@ import {
   useFonts,
 } from '@expo-google-fonts/plus-jakarta-sans';
 import { AppearanceProvider } from '@/state/appearance';
-import { SessionProvider } from '@/state/session';
+import { SessionProvider, useSession } from '@/state/session';
 import { useTheme } from '@/ui/theme';
 
 void SplashScreen.preventAutoHideAsync();
@@ -48,6 +48,10 @@ export default function RootLayout() {
 
 function Navigation() {
   const t = useTheme();
+  const { sessionLost } = useSession();
+  useEffect(() => {
+    if (sessionLost) router.replace('/');
+  }, [sessionLost]);
   return (
     <>
       <StatusBar style={t.scheme === 'dark' ? 'light' : 'dark'} />

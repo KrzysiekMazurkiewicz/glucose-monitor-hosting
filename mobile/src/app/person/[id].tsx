@@ -100,10 +100,20 @@ function PersonBody({ person, now }: { person: Person; now: number }) {
 
       {owner && person.device ? (
         <Card style={{ flexDirection: 'row', flexWrap: 'wrap', rowGap: 12 }}>
-          <Stat label={tr('person.sensor')} value={tr('person.sensorDay', { n: person.device.sensorDay, of: person.device.sensorDays })} half />
-          {person.device.siteDay > 0 ? <Stat label={tr('person.site')} value={tr('person.siteDay', { n: person.device.siteDay })} half /> : null}
-          {person.device.pumpBattery > 0 ? <Stat label={tr('person.pump')} value={tr('person.battery', { n: person.device.pumpBattery })} half /> : null}
-          <Stat label={tr('person.phone')} value={tr('person.battery', { n: person.device.phoneBattery })} half />
+          {person.device.sensorDay != null ? (
+            <Stat
+              label={tr('person.sensor')}
+              value={
+                person.device.sensorDays != null
+                  ? tr('person.sensorDay', { n: person.device.sensorDay, of: person.device.sensorDays })
+                  : tr('person.sensorDayOnly', { n: person.device.sensorDay })
+              }
+              half
+            />
+          ) : null}
+          {person.device.siteDay != null && person.device.siteDay > 0 ? <Stat label={tr('person.site')} value={tr('person.siteDay', { n: person.device.siteDay })} half /> : null}
+          {person.device.pumpBattery != null && person.device.pumpBattery > 0 ? <Stat label={tr('person.pump')} value={tr('person.battery', { n: person.device.pumpBattery })} half /> : null}
+          {person.device.phoneBattery != null ? <Stat label={tr('person.phone')} value={tr('person.battery', { n: person.device.phoneBattery })} half /> : null}
         </Card>
       ) : null}
 

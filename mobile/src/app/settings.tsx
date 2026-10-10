@@ -16,11 +16,12 @@ export default function Settings() {
   const t = useTheme();
   const { t: tr, ago } = useFormat();
   const now = useNow();
-  const { signOut } = useSession();
+  const { signOut, source } = useSession();
+  const live = source === 'live';
   const phones = usePhones().data ?? [];
   const people = usePeople().data ?? [];
   const [lock, setLock] = useState(false);
-  const [live, setLive] = useState(true);
+  const [lockScreen, setLockScreen] = useState(true);
   const [revoked, setRevoked] = useState<string[]>([]);
   const [sheet, setSheet] = useState<'logout' | 'delete' | null>(null);
   const [confirmWord, setConfirmWord] = useState('');
@@ -34,7 +35,7 @@ export default function Settings() {
         <LanguagePicker label={tr('settings.language')} />
         <AppearancePicker />
         <SwitchRow title={tr('settings.lock')} hint={tr('settings.lockHint')} value={lock} onChange={setLock} />
-        <SwitchRow title={tr('settings.liveLock')} hint={tr('settings.liveLockHint')} value={live} onChange={setLive} />
+        <SwitchRow title={tr('settings.liveLock')} hint={tr('settings.liveLockHint')} value={lockScreen} onChange={setLockScreen} />
       </Card>
 
       <SectionLabel>{tr('settings.phones')}</SectionLabel>
@@ -51,7 +52,7 @@ export default function Settings() {
                   {`${p.role === 'caregiver' ? tr('settings.caregiver') : tr('settings.owner')} · ${p.thisPhone ? tr('settings.activeNow') : ago(p.lastSeen, now)}`}
                 </Txt>
               </View>
-              {!p.thisPhone ? <Button label={tr('settings.revoke')} variant="secondary" size="sm" onPress={() => setRevoked((r) => [...r, p.id])} /> : null}
+              {!p.thisPhone && !live ? <Button label={tr('settings.revoke')} variant="secondary" size="sm" onPress={() => setRevoked((r) => [...r, p.id])} /> : null}
             </View>
           ))}
       </Card>
@@ -69,8 +70,7 @@ export default function Settings() {
           variant="danger"
           onPress={() => {
             setSheet(null);
-            signOut();
-            router.replace('/');
+            void signOut().then(() => router.replace('/'));
           }}
         />
         <Button label={tr('settings.stay')} variant="ghost" size="md" onPress={() => setSheet(null)} />
@@ -86,9 +86,15 @@ export default function Settings() {
         title={tr('settings.deleteTitle')}
       >
         <Txt size={15}>{tr('settings.deleteText', { persons: people.map((p) => p.name).join(', ') })}</Txt>
-        <Field label={tr('settings.deleteConfirmLabel')} value={confirmWord} onChangeText={setConfirmWord} autoCapitalize="characters" />
-        {deleteDemo ? <Notice tone="info">{tr('demo.deleteNote')}</Notice> : null}
-        <Button label={tr('settings.deleteButton')} variant="danger" disabled={confirmWord.trim() !== tr('settings.deleteWord')} onPress={() => setDeleteDemo(true)} />
+        {live ? (
+          <Notice tone="info">{tr('live.deleteWeb')}</Notice>
+        ) : (
+          <>
+            <Field label={tr('settings.deleteConfirmLabel')} value={confirmWord} onChangeText={setConfirmWord} autoCapitalize="characters" />
+            {deleteDemo ? <Notice tone="info">{tr('demo.deleteNote')}</Notice> : null}
+            <Button label={tr('settings.deleteButton')} variant="danger" disabled={confirmWord.trim() !== tr('settings.deleteWord')} onPress={() => setDeleteDemo(true)} />
+          </>
+        )}
       </BottomSheet>
     </Screen>
   );
