@@ -18,7 +18,7 @@ import { registerAapsAdminRoutes, registerAapsPublicRoutes, registerAapsRoutes }
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerAdminBackupRoutes } from './routes/admin-backups.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
-import { registerAppRoutes } from './routes/app.js';
+import { registerAppLiveRoutes, registerAppRoutes } from './routes/app.js';
 import { screenGate } from './screen-gate.js';
 import { getMe } from '../services/customer.js';
 import { budgetKey, budgetMax, budgetWindow, RateLimitMetrics, type RateBudgets, type SessionCheck } from './rate-budgets.js';
@@ -179,6 +179,7 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
   });
   await registerPublicRoutes(app, ctx);
   await registerAuthRoutes(app, ctx, requireValidSession);
+  await registerAppLiveRoutes(app, ctx);
   await registerWebhookRoutes(app, ctx);
   await registerAapsPublicRoutes(app, ctx);
   await app.register(async (s) => {

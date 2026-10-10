@@ -16,6 +16,16 @@ export const MGDL_PER_MMOL = 18.01559;
 
 export const isGlucoseUnit = (v: unknown): v is GlucoseUnit => v === 'mg/dl' || v === 'mmol';
 
+/**
+ * Jednostka wyświetlania osoby z ustawień jej instancji (`instanceSettings.units`, starsze wiersze: `settings.units`); wszystko inne = mg/dL.
+ * Jedno miejsce tej reguły (zapadka no-hardcoded-units: kolejne pliki przechodzą na tę funkcję).
+ */
+export function personUnits(settings: unknown): GlucoseUnit {
+  const s = settings as { instanceSettings?: { units?: unknown } | null; units?: unknown } | null | undefined;
+  const u = s?.instanceSettings?.units ?? s?.units;
+  return u === 'mmol' ? 'mmol' : 'mg/dl';
+}
+
 /** Digits after the decimal point of a displayed value: mg/dL whole numbers, mmol/L one digit. */
 export const displayFractionDigits = (units: GlucoseUnit): 0 | 1 => (units === 'mmol' ? 1 : 0);
 

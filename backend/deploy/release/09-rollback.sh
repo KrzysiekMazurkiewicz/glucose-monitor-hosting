@@ -37,6 +37,7 @@ ZGODNOSC_MIGRACJI='
 061_instance_reconcile_failures.sql zgodna stary kod nie czyta ani nie zapisuje reconcile_failures i reconcile_failed_at; sweep starego kodu znowu dokłada rec-sweep-<id>-<minuta>; po powrocie na nowy kod licznik liczy dalej, a udany reconcile go zeruje
 068_share_pin_escalation.sql zgodna stary kod nie czyta nowych kolumn; linki z 6-cyfrowym PIN-em zapisane przez nowy kod są dla niego nieotwieralne (przyjmuje tylko 4 cyfry, więc każda próba to zły PIN, link jest zamknięty a nie otwarty), zablokowany link wraca do zwykłych 5 prób na 15 min, a oczekujący w kolejce mail share_pin_blocked wyjdzie jako wiadomość bez treści (sam temat z nazwą marki); właściciel odwołuje taki link i tworzy nowy
 069_app_devices.sql zgodna nowa tabela; stary kod jej nie czyta i nie zna tras /v1/app/*, więc w czasie cofnięcia aplikacja na telefonie nie pobierze danych ani nie odświeży sesji (404 i 401 unauthorized), ale nie traci logowania; po powrocie telefony działają dalej bez ponownego logowania
+070_app_live_token.sql zgodna kolumny NULL; stary kod ich nie czyta i nie zna GET /v1/app/live, więc w czasie cofnięcia stałe powiadomienie i widżet telefonu pokazują brak połączenia, a aplikacja działa; po powrocie podgląd wraca sam bez ponownego włączania
 '
 
 # Kroki ręczne przed cofnięciem: ten sam warunek w SELECT (zapisz id) i w UPDATE; po powrocie na nowy kod włączasz dokładnie zapisane id.

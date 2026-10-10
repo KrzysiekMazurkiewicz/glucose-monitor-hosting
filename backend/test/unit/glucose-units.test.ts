@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { GLUCOSE_UNITS, MGDL_PER_MMOL, displayFractionDigits, fromDisplay, isGlucoseUnit, toDisplay } from '../../src/domain/glucose-units.js';
+import { GLUCOSE_UNITS, MGDL_PER_MMOL, displayFractionDigits, fromDisplay, isGlucoseUnit, personUnits, toDisplay } from '../../src/domain/glucose-units.js';
 import { buildUnitVectors, formatUnitVectors } from '../helpers/unit-vectors.js';
 
 const VECTORS = new URL('../../../qa/contract/vectors/units.json', import.meta.url);
@@ -109,5 +109,17 @@ describe('shared vectors (qa/contract/vectors/units.json)', () => {
     expect(v.fromDisplay.mgdl).toHaveLength(434);
     expect(v.thresholds).toEqual({ 'mg/dl': { veryLow: 54, low: 70, high: 180, veryHigh: 250 }, mmol: { veryLow: 3, low: 3.9, high: 10, veryHigh: 13.9 } });
     expect(v.toDisplay.mmol[100 - v.toDisplay.mgdlFrom]).toBe(5.6);
+  });
+});
+
+describe('personUnits', () => {
+  it('jednostka osoby z ustawień instancji, potem ze starszego pola; wszystko inne to mg/dL', () => {
+    expect(personUnits({ instanceSettings: { units: 'mmol' } })).toBe('mmol');
+    expect(personUnits({ instanceSettings: { units: 'mg/dl' }, units: 'mmol' })).toBe('mg/dl');
+    expect(personUnits({ units: 'mmol' })).toBe('mmol');
+    expect(personUnits({ instanceSettings: null, units: 'mmol' })).toBe('mmol');
+    expect(personUnits({ instanceSettings: { units: 'MMOL' } })).toBe('mg/dl');
+    expect(personUnits(null)).toBe('mg/dl');
+    expect(personUnits(undefined)).toBe('mg/dl');
   });
 });

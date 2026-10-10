@@ -66,9 +66,12 @@ services:
       MONGO_ADMIN_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-mongoadmin}:${MONGO_INITDB_ROOT_PASSWORD}@mongo:27017/?authSource=admin
       MONGO_INTERNAL_HOST: mongo:27017
       TRAEFIK_DYNAMIC_DIR: /etc/traefik/dynamic
+      # push do telefonów z aplikacją (Firebase, A9): klucz konta usługi wgrywa właściciel; brak pliku = bez pushy, start bez zmian (docs/DEPLOY.md)
+      FCM_SERVICE_ACCOUNT_FILE: /run/fcm/fcm-service-account.json
     volumes:
       - ./traefik/dynamic:/etc/traefik/dynamic   # zapis plików routingu; katalog musi być zapisywalny dla uid 1000 (user node): chown 1000 traefik/dynamic
       - ${BACKUP_HOST_DIR:-./host-backup}/state:/backup/state:ro   # manifest kopii: alarm „kopia nieaktualna” (BACKUP_ALERT_EMAIL)
+      - ${FCM_KEY_DIR:-../../../fcm}:/run/fcm:ro   # katalog klucza Firebase (na QNAP-ie /share/Container/glucohost-staging/fcm, 700, plik 600, uid 1000)
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
