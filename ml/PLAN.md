@@ -104,6 +104,7 @@ Raport zawiera:
   | dni z epizodem (ostrożnie, bootstrap blokami dobowymi) | 117 | 8,2 / 11,6 / 14,2 | 2,6 / 3,9 / 5,2 |
 
   Margines +5 min jest wykrywalny łącznie i w dzień; w nocy tylko przy SD do około 14 min.
+- **Zmiana 10.10.2026 (sekcja 7):** maj–październik przeszły do rozwojowych. Tabela wyżej opisuje teraz moc potwierdzenia na danych od 10.10.2026 przy podobnej liczbie epizodów (około 200, czyli około marca–kwietnia 2027).
 - Pkt 9, B0-rodzina: do czasu podania rzeczywistej konfiguracji domyślne ustawienia GlucareHub (`low` 70, `urgent_low` 54, bez trybów, `fast_drop` wyłączony). Rzeczywiste ustawienia właściciel może podać przed etapem 5. Do 2.10.2026 osoba miała alarmy aplikacji Dexcom G7 i AAPS, nie GlucareHub (sekcja 11).
 
 ### 2.3 Czyszczenie i czas „wiadomo od” (`known_at`)
@@ -173,13 +174,15 @@ Przykład dla 14 miesięcy (m1 to najstarszy). Rzeczywiste cięcie ustala inwent
 
 **Sezonowość, rozstrzygnięta teraz, bez furtki po fakcie:** wynik potwierdzenia jest główny, a raportujemy go także osobno dla miesięcy szkolnych i wakacji. Jeśli dane obejmują lato 2025, cecha „wakacje” ma przykłady w uczeniu.
 
-**Podział dla osoba-testowa-1 (zatwierdzony 10.10.2026):**
+**Podział dla osoba-testowa-1 (zatwierdzony 10.10.2026, zmieniony tego samego dnia po eksperymentach pobocznych, 12 pkt 14):**
 
-| Część | Miesiące | Uwagi |
+| Część | Okres | Uwagi |
 |---|---|---|
-| Rozwojowe | sierpień 2025 – kwiecień 2026 | bez danych 4.01 – 13.03.2026; styczeń i luty 2026 nie liczą się do podziału |
-| ↳ fałdy zewnętrzne | listopad 2025, grudzień 2025, marzec 2026, kwiecień 2026 | uczenie na wszystkich wcześniejszych danych, przerwa 1 dzień |
-| Potwierdzenie | maj – październik 2026 | raz, w etapie 5, okno przesuwne co miesiąc |
+| Rozwojowe | 6.08.2025 – 9.10.2026 | bez danych 4.01 – 13.03.2026; styczeń i luty 2026 nie liczą się do podziału |
+| ↳ fałdy zewnętrzne | XI i XII 2025, III–IX 2026, X 2026 (1–9.10) | uczenie na wszystkich wcześniejszych danych, przerwa 1 dzień |
+| Potwierdzenie | dane od 10.10.2026, prospektywnie | po zamrożeniu (7.1), w trybie cichym, z prawdziwym `known_at` (sekcja 7) |
+
+Pierwotnie potwierdzeniem był maj–październik 2026. Właściciel obejrzał te miesiące w eksperymentach pobocznych (6.1), więc przeszły do rozwojowych.
 
 - Reguła progu i fałdy używają „ostatnich 90 dni z danymi” zamiast 3 poprzednich miesięcy kalendarzowych: dni bez danych się nie liczą, więc przerwa nie skraca okna kalibracji.
 - **Reguła progu w etapie 2 (decyzja 10.10.2026):** próg fałdu ustawiamy na wynikach poza próbą z dni okna kalibracji, dla których takie wyniki istnieją. Dla pierwszego fałdu (listopad) wcześniejszych nie ma, więc wyniki daje fałd wewnętrzny: uczenie na sierpniu–wrześniu (z przerwą 1 dnia), przewidywanie października. Model fałdu przewiduje też dni bez własnego fałdu aż do następnego (np. 1–3.01.2026 przewiduje model grudniowy). Punkty odniesienia bez uczenia kalibrujemy na tych samych dniach co modele, żeby porównanie było przy tym samym koszcie. Progi osobne dla dnia i nocy.
@@ -306,6 +309,13 @@ Karta v0 odpowiada wstępnie na P1, P2 i P6, zanim zainwestujemy w tor 2.
   - odsetek ostrzeżonych przy budżecie i różnica wobec najlepszej darmowej polityki;
   - B0-próg 80, 85 i 90 mg/dL jako stałe punkty.
 - Gluformer i GlucoFM: tylko odniesienie badawcze, w karcie najwyżej opisowo (6.1).
+- **Po zmianie podziału (12 pkt 14)** karta v0 liczy się na fałdach XI–X i dostaje TCN v2 właściciela.
+  - Cechy TCN v2 przez `known_at`; testy 1 i 2 obejmują jego okno.
+  - Ocena na dwa sposoby, przy tym samym koszcie, obok B3-ULS, B0-próg 80 i 85 oraz B5:
+    - (a) definicje planu: ostrzeżone co najmniej 15 min wcześniej, wyraźnie fałszywe, budżety dzień i noc;
+    - (b) definicje właściciela: wykryte przy dowolnym wyprzedzeniu w ciągu 60 min, fałszywe na dobę.
+  - Rozkład wyprzedzenia.
+  - Porównanie sposobów ustawiania progu: wyższy z dwóch fałdów, okno 90 dni, okno 30 dni, próg dostrajany codziennie.
 
 ## 6. Tor 2: ćwiczenie różnych sposobów uczenia
 
@@ -339,31 +349,43 @@ Na końcu toru 2: 2–3 najlepsze konfiguracje przechodzą pełną symulację al
 
 ### 6.1 Eksperymenty poboczne właściciela (eksploracyjne, 10.10.2026)
 
-Właściciel policzył poza planem cztery modele. Wyniki są eksploracyjne: nie wchodzą do decyzji z 3.3 i nie zastępują fałdów z 2.6. Liczby przepisane bez zmian, w kolejności z wiadomości właściciela:
+Właściciel policzył poza planem kilka modeli we własnym skrypcie. Wyniki są eksploracyjne: nie wchodzą do decyzji z 3.3 i nie zastępują fałdów z 2.6.
 
-| Model | Liczby |
-|---|---|
-| LightGBM | 16,9 / 25,6 / 72% / 0,7 / 1 z 5 |
-| Gluformer dostrojony | 18,4 / 29,0 / 93% / 0,6 / 5 z 5 |
-| GlucoFM + LightGBM | 17,1 / 26,0 / 76% / 0,7 / 1 z 5 |
-| TCN z insuliną i posiłkami | 18,0 / 27,2 / 97% / 1,3 / 5 z 5 |
+- **Okna, podział czasowy:**
+  - fałd A: uczenie do 30.06.2026, ocena na lipcu 2026;
+  - fałd B: uczenie do 31.07.2026, walidacja 1.08–18.09.2026, test 19.09–10.10.2026.
+- **`known_at`:** nie wiadomo. Skrypt prawdopodobnie liczy `ins_1h` i `carb_2h` po czasie zdarzenia, czyli widzi wpisy przed ich wpisaniem.
+- **Kolumny:**
+  - MAE prognozy na +30 i +60 min (mg/dL);
+  - wykryte niskie: alarm w dowolnej chwili do 30 albo 60 min przed początkiem epizodu, bez minimalnego wyprzedzenia;
+  - fałszywe alarmy na dobę;
+  - nocne niskie wykryte z 5.
 
-Według właściciela TCN ostrzega około 15 min przed niskim, Gluformer 5–10 min.
+| Model | MAE +30 / +60 | Wykryte niskie | Fałszywe na dobę | Noc |
+|---|---|---|---|---|
+| LightGBM | 16,9 / 25,6 | 72% | 0,7 | 1 z 5 |
+| Gluformer dostrojony | 18,4 / 29,0 | 93% | 0,6 | 5 z 5 |
+| GlucoFM + LightGBM | 17,1 / 26,0 | 76% | 0,7 | 1 z 5 |
+| TCN z insuliną i posiłkami (v1) | 18,0 / 27,2 | 97% | 1,3 | 5 z 5 |
 
-- **Liczone na miesiącach:** nie podano.
-- **Podział (czasowy czy losowy):** nie podano.
-- **Wpisy z `known_at`:** nie podano.
+**TCN v2 właściciela:**
+- Konfiguracja: 48 kanałów, dylatacje 1-2-4-8, okno 4 h, dropout 0,1, lr 1e-3, osobna głowica niskiego z `pos_weight` 3, Huber na zmianie cukru, średnia z 3 ziaren.
+- Próg: wyższy z progów dwóch fałdów przy celu 0,6 fałszywych na dobę.
+- Wynik na teście 19.09–10.10.2026: wykryte 90% (30 min) i 93% (60 min) przy 0,83 i 0,54 fałszywych na dobę; mediana wyprzedzenia 10 min.
+- Na walidacji: 75% i 77% przy 0,57 i 0,55.
+- Pliki w `ml/data/osoba-testowa-1/zewnetrzne/tcn_v2/`. Wag `.pt` nie ładujemy zwykłym `torch.load`; odtworzenie w ghml uczy sieć od nowa z tej konfiguracji (sekcja 5).
 
-Te trzy pola uzupełnia właściciel. Od nich zależą dwie rzeczy:
-- Jeśli liczono choćby na części maja–października 2026, te miesiące nie są już nietknięte i nie mogą służyć do potwierdzenia. Wtedy obowiązuje propozycja zmiany z sekcji 7.
-- Jeśli podział był losowy albo wpisy nie miały `known_at`, liczby są zawyżone: sąsiednie chwile trafiają do uczenia i oceny, a wpisy są widoczne przed wpisaniem. Wtedy nie da się ich porównać z kartą v0.
+**Konsekwencje:**
+- Maj–październik 2026 zostały obejrzane, więc nie mogą być potwierdzeniem. Obowiązuje zmiana 7–8 (sekcja 7, zatwierdzona 10.10.2026).
+- Wykrycie „w dowolnej chwili do 60 min przed” liczy także alarmy na kilka minut przed początkiem. Plan wymaga co najmniej 15 min (3.2). Dlatego karta v0 pokazuje obie definicje obok siebie.
+- Bez `known_at` liczby mogą być zawyżone, bo wpisy są widoczne przed wpisaniem.
 
 **Licencje (decyzja właściciela 10.10.2026):** Gluformer i GlucoFM mają licencje niekomercyjne. Służą tylko jako odniesienie badawcze. Nie mogą trafić do produktu ani do zamrożonej konfiguracji (7.1).
 
 ## 7. Zamrożenie, potwierdzenie, karta przewagi
 
 1. **Zamrożenie.** Commit z tagiem: konfiguracja zwycięzcy, lista cech, reguła progu, punkty pracy, definicje, tabela podziałów, skrót danych. Od tej chwili nic się nie zmienia.
-2. **Potwierdzenie (raz):** okno przesuwne po miesiącach potwierdzenia dla P_model i P_darmowa, wynik według 3.3.
+2. **Potwierdzenie (raz):** P_model i P_darmowa na danych potwierdzenia, wynik według 3.3. U osoba-testowa-1 to dane od 10.10.2026 w trybie cichym (zmiana niżej).
 3. **Karta przewagi v1** (jedna strona):
    - tabela: B0-70 (opisowo), B0-rodzina, P_darmowa, P_model;
    - przedziały niepewności;
@@ -373,17 +395,25 @@ Te trzy pola uzupełnia właściciel. Od nich zależą dwie rzeczy:
    - opis po ludzku. Format, **nie wynik**: „Na N epizodów niskich: dziś alarm odezwał się dopiero przy spadku. Z modelem X z nich było ostrzeżonych średnio Y min wcześniej (po odjęciu opóźnienia dostarczenia), kosztem Z dodatkowych alarmów na tydzień w nocy”.
    - Bez wniosków o grupach A i B.
 
-**Propozycja zmiany 7–8 (do zatwierdzenia).** Obowiązuje tylko wtedy, gdy eksperymenty poboczne z 6.1 objęły choćby część maja–października 2026. W przeciwnym razie 7 i 8 zostają bez zmian.
-1. **Maj–październik 2026 przestaje być potwierdzeniem.** Te miesiące dochodzą do rozwojowych jako kolejne fałdy (wynik nadal orientacyjny). Zysk: więcej danych z G7 do uczenia i oceny.
-2. **Nowe potwierdzenie: dane od 10.10.2026.** Od dziś nikt ich nie ogląda: nie wchodzą do eksportów ani do eksperymentów (także pobocznych). Po zamrożeniu (7.1) zamrożony model liczy na nich raz, jak na produkcji. Od uruchomienia trybu cichego (8) liczy także na żywo.
-3. **Ile czekać.** W danych przypada 33–38 epizodów poziomu 1 na miesiąc (130 w czterech miesiącach fałdów, 201 od maja do 10 października 2026). Moc z 2.2 (około 200 epizodów) przyjdzie więc po 5–6 miesiącach, około marca–kwietnia 2027.
+**Zmiana 7–8 (zatwierdzona przez właściciela 10.10.2026).** Maj–październik 2026 zostały obejrzane w eksperymentach pobocznych (6.1), więc:
+1. **Maj – 9 października 2026 to miesiące rozwojowe** (fałdy V–X, wynik orientacyjny). Zysk: więcej danych z G7 do uczenia i oceny.
+2. **Potwierdzenie: tylko dane od 10.10.2026,** prospektywnie, w trybie cichym, z prawdziwym `known_at`.
+   - Nikt ich nie ogląda przed zamrożeniem (7.1): nie wchodzą do eksportów ani do eksperymentów, także pobocznych.
+   - Zamrożony model liczy na nich na żywo.
+3. **Ile czekać.** W danych przypada 33–38 epizodów poziomu 1 na miesiąc. Moc z 2.2 (około 200 epizodów) przyjdzie więc po 5–6 miesiącach, około marca–kwietnia 2027.
    - Ocena co 25 nowych epizodów z granicami sekwencyjnymi z 3.3.
    - Decyzja końcowa przy około 200 epizodach, chyba że wcześniej zostanie przekroczona granica sekwencyjna.
-4. **Co zyskujemy.** Dane od 10.10.2026 mają prawdziwe `known_at` (czasy wstawienia). Od 2.10.2026 alarmy daje GlucareHub, więc B0-rodzina i reakcje rodziny w potwierdzeniu są prawdziwe, nie symulowane.
+4. **Co zyskujemy.** Prawdziwe `known_at` (czasy wstawienia). Od 2.10.2026 alarmy daje GlucareHub, więc B0-rodzina i reakcje rodziny w potwierdzeniu są prawdziwe, nie symulowane.
 5. **Sekcja 8 łączy się z etapem 5:** tryb cichy jest jednocześnie potwierdzeniem. Kryteria z 3.3 bez zmian.
    - Wynik „przewaga” wymaga danych od 10.10.2026.
    - Karta v1 opisuje maj–październik 2026 tylko jako miesiące rozwojowe.
-6. **Sekcja 10:** etap 5 to „zamrożenie i potwierdzenie na danych od 10.10.2026”, etap 6 bez zmian.
+6. **W trybie cichym liczą się obok siebie** (po akceptacji etapu 2):
+   - zamrożony zwycięzca;
+   - TCN v2 właściciela;
+   - B3-ULS;
+   - LightGBM.
+
+   Zapisujemy prognozy i alarmy, bez wysyłania czegokolwiek.
 
 ## 8. Po potwierdzeniu: tryb cichy (etap 6)
 
@@ -450,8 +480,8 @@ ml/
 | 2 | tor 1: symulacja alarmów, punkty odniesienia, logistyczna i LightGBM | karta przewagi v0 (dzień, noc), ryzyko nocy | — |
 | 3 | tor 2: T1–T10 (T11 opcjonalnie) | najlepsza konfiguracja, wnioski P3–P5 | — |
 | 4 | pełna symulacja alarmów dla 2–3 kandydatów na fałdach, wybór, przegląd przypadków | zwycięzca | — |
-| 5 | zamrożenie (commit z tagiem) i jednorazowe potwierdzenie | karta przewagi v1 i jeden z trzech wyników | — |
-| 6 | tryb cichy na produkcji | ocena co 25 epizodów | — |
+| 5 | zamrożenie (commit z tagiem) i jednorazowe potwierdzenie; u osoba-testowa-1 na danych od 10.10.2026 w trybie cichym (sekcja 7) | karta przewagi v1 i jeden z trzech wyników | — |
+| 6 | tryb cichy na produkcji (dalej) i pilotaż | ocena co 25 epizodów | — |
 
 ## 11. Ograniczenia przy jednej osobie
 
@@ -482,6 +512,10 @@ ml/
 
 13. **Po eksperymentach pobocznych (10.10.2026):** karta v0 z wierszem TCN z insuliną i posiłkami i z porównaniem wszystkich polityk przy tych samych budżetach (sekcja 5). Gluformer i GlucoFM tylko jako odniesienie badawcze, nigdy w produkcie (6.1).
 
-Otwarte:
-- gdzie liczymy sieci w torze 2 (tylko QNAP czy także Colab; w Colabie dane trafiłyby do Google);
-- miesiące, podział i `known_at` eksperymentów pobocznych (6.1); od odpowiedzi zależy propozycja zmiany 7–8 (sekcja 7).
+14. **Po odpowiedzi o eksperymentach pobocznych (10.10.2026):**
+    - Maj–październik 2026 obejrzane, więc przechodzą do rozwojowych (fałdy V–X, dane do 9.10.2026).
+    - Potwierdzenie na danych od 10.10.2026: prospektywnie, w trybie cichym, z prawdziwym `known_at` (zmiana 7–8 w sekcji 7).
+    - Karta v0 na fałdach XI–X z TCN v2 właściciela, dwiema definicjami oceny i porównaniem sposobów ustawiania progu (sekcja 5).
+    - Potem, po akceptacji właściciela: tor 2 (strojenie TCN pod cel planu, tylko wewnątrz fałdów) i tryb cichy (7 pkt 6).
+
+Otwarte: gdzie liczymy sieci w torze 2 (tylko QNAP czy także Colab; w Colabie dane trafiłyby do Google).

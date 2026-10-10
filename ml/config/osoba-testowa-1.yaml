@@ -9,9 +9,12 @@ known_at:
   czulosc_treatments_min: [15, 30]
   offline: {udzial_godzin: [0.01, 0.02], opoznienie_min: [15, 60]}
 podzial:
-  rozwojowe: ["2025-08", "2026-04"]
-  faldy: ["2025-11", "2025-12", "2026-03", "2026-04"]
-  potwierdzenie: ["2026-05", "2026-10"]
+  # zmiana 10.10.2026 (PLAN 7, 12 pkt 14): maj–październik obejrzane w eksperymentach pobocznych, więc są rozwojowe;
+  # potwierdzenie tylko na danych od 10.10.2026, prospektywnie, w trybie cichym
+  rozwojowe: ["2025-08", "2026-10"]
+  koniec_rozwojowych: "2026-10-10"   # wyłącznie: dane od 10.10.2026 00:00 (Europe/Warsaw) nie wchodzą do rozwojowych
+  faldy: ["2025-11", "2025-12", "2026-03", "2026-04", "2026-05", "2026-06", "2026-07", "2026-08", "2026-09", "2026-10"]
+  potwierdzenie_od: "2026-10-10"
   przerwa_dni: 1
   okno_progu_dni_z_danymi: 90
   pelny_miesiac_pokrycie: 0.5
