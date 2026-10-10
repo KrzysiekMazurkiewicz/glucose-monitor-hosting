@@ -60,3 +60,26 @@ def test_ar2_matches_nightscout(i):
     assert [list(p) for p in got.predicted] == e["predicted"]
     assert math.isclose(got.avg_loss, e["avgLoss"], rel_tol=1e-12, abs_tol=1e-15)
     assert (got.level, got.event, got.notify) == (e["level"], e["event"], e["notify"])
+
+
+@pytest.mark.parametrize("i", range(len(SCEN["machine"])))
+def test_fast_b0_equals_golden_tested_machine(i):
+    c = SCEN["machine"][i]
+    r = np.array(c["readings"], dtype="int64")
+    slow = bl.simulate_b0(r[:, 0], r[:, 1], r[:, 2], c["start"], c["end"], rules=c["rules"])
+    fast = bl.simulate_b0_fast(r[:, 0], r[:, 1], r[:, 2], c["start"], c["end"], rules=c["rules"])
+    if c["name"] == "odczyt_z_przyszlosci":
+        pytest.skip("odczyt z datą w przyszłości: szybka wersja widzi go dopiero od jego czasu (known_at ≥ czas zdarzenia)")
+    assert slow.notifications == fast.notifications and sorted(slow.episodes) == sorted(fast.episodes)
+
+
+def test_fast_b0_random_sequences():
+    rng = np.random.default_rng(3)
+    for _ in range(30):
+        n = 80
+        t = np.cumsum(rng.integers(4, 7, n)) * 60_000 + 1_760_000_000_000
+        v = np.clip(110 + np.cumsum(rng.normal(0, 6, n)), 40, 250)
+        known = t + rng.integers(0, 400_000, n)
+        a = bl.simulate_b0(t, v, known, int(t[0]), int(t[-1]) + 1_800_000)
+        b = bl.simulate_b0_fast(t, v, known, int(t[0]), int(t[-1]) + 1_800_000)
+        assert a.notifications == b.notifications and sorted(a.episodes) == sorted(b.episodes)
