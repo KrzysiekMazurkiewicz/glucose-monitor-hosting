@@ -52,6 +52,15 @@ def make_docs(seed: int = 7) -> dict[str, list[dict]]:
                                "duration": 60, "created_at": iso(t)})  # fmt: skip
         if i == 105:
             treatments.append({"_id": oid(t + 20 * MIN_MS, next(n)), "eventType": "Carb Correction", "carbs": 15, "created_at": iso(t)})
+        if i in (150, 300):  # profil obowiązujący z AAPS; drugi wysłany 3 h po zmianie
+            sens, ic, b = (50, 10, 0.8) if i == 150 else (40, 8, 1.1)
+            prof = {"units": "mg/dl", "dia": 9, "timezone": "Europe/Warsaw",
+                    "sens": [{"time": "00:00", "timeAsSeconds": 0, "value": sens}, {"time": "12:00", "timeAsSeconds": 43200, "value": sens + 5}],
+                    "carbratio": [{"time": "00:00", "timeAsSeconds": 0, "value": ic}],
+                    "basal": [{"time": "00:00", "timeAsSeconds": 0, "value": b}, {"time": "06:00", "timeAsSeconds": 21600, "value": b + 0.2}],
+                    "target_low": [{"time": "00:00", "timeAsSeconds": 0, "value": 100}], "target_high": [{"time": "00:00", "timeAsSeconds": 0, "value": 100}]}  # fmt: skip
+            treatments.append({"_id": oid(t + (3 * HOUR if i == 300 else 30_000), next(n)), "eventType": "Note", "date": t, "created_at": iso(t),
+                               "profileJson": __import__("json").dumps(prof), "originalPercentage": 100})  # fmt: skip
         sug = {"timestamp": iso(t + 20_000), "bg": round(v), "eventualBG": round(v) - 10, "IOB": 1.1, "COB": 5, "sensitivityRatio": 1.0,
                "predBGs": {"IOB": [round(v) - k for k in range(13)], "UAM": [round(v) - 2 * k for k in range(8)]}}  # fmt: skip
         dk = t + 40_000 if i >= 12 * 12 else IMPORT[0] + 600 + i
