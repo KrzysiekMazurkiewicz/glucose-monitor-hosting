@@ -1,0 +1,34 @@
+import { Platform } from 'react-native';
+import { requireOptionalNativeModule } from 'expo';
+
+/*
+ * Natywny moduł podglądu cukru na Androidzie (stałe powiadomienie, liczba w pasku stanu, widżet): android/src/main/java/expo/modules/glucoselive.
+ * Na innych platformach i w testach Jest modułu nie ma – wtedy `liveNative` jest null, a aplikacja ten podgląd pomija.
+ */
+
+export interface LiveNativeStatus {
+  enabled: boolean;
+  /** null, `offline` (serwer nie odpowiada) albo `signed_out` (serwer odrzucił token podglądu) */
+  lastError: string | null;
+  fetchedAt: number;
+  pushAt: number;
+  notificationsAllowed: boolean;
+  batteryUnrestricted: boolean;
+  widgets: number;
+  /** wersja zbudowana z Firebase (google-services.json) */
+  pushAvailable: boolean;
+}
+
+export interface LiveNative {
+  start(apiUrl: string, token: string, strings: string, locale: string): Promise<void>;
+  updateStrings(strings: string, locale: string): Promise<void>;
+  refresh(): Promise<void>;
+  stop(): Promise<void>;
+  status(): LiveNativeStatus;
+  requestBatteryExemption(): boolean;
+  openAppSettings(): boolean;
+  requestPinWidget(): boolean;
+  getPushToken(): Promise<string | null>;
+}
+
+export const liveNative: LiveNative | null = Platform.OS === 'android' ? requireOptionalNativeModule<LiveNative>('GlucoseLive') : null;

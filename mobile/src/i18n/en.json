@@ -378,5 +378,33 @@
     "sms": "SMS",
     "email": "E-mail",
     "telegram": "Telegram"
+  },
+  "liveView": {
+    "section": "GLUCOSE ON THE LOCK SCREEN AND WIDGET",
+    "channelName": "Live glucose",
+    "channelDescription": "Persistent notification with your family's glucose on the lock screen and in the status bar.",
+    "noNewData": "no new data for {{n}} min",
+    "noReadings": "no readings",
+    "offline": "No connection to the server",
+    "signedOut": "Phone signed out – open GlucareHub to see glucose again",
+    "widgetOff": "Turn on “Glucose on the lock screen” in the app",
+    "per5": "per 5 min",
+    "ackedBy": "{{who}} is on it",
+    "notifications": "Notifications",
+    "notificationsOn": "on",
+    "notificationsOff": "off – without them there is no glucose on the lock screen",
+    "allow": "Allow",
+    "battery": "Battery optimisation",
+    "batteryOff": "off for GlucareHub",
+    "batteryOn": "on – the phone may put the glucose view and later the alarms to sleep",
+    "batteryFix": "Turn off battery optimisation",
+    "widget": "Add the widget to the home screen",
+    "widgetHint": "Long-press an empty spot on the home screen › Widgets › GlucareHub.",
+    "lastRefresh": "Last refresh: {{time}}",
+    "pushOn": "Refresh: right after each reading (push).",
+    "pushOff": "Refresh: every minute. Faster server push comes once Firebase is connected.",
+    "errorOffline": "The server is not responding – the lock screen shows the last reading.",
+    "errorSignedOut": "The server signed this phone out – sign in again to turn the view on.",
+    "enableFailed": "Could not turn on the view ({{code}})."
   }
 }
