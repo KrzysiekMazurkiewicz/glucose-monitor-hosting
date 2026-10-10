@@ -56,7 +56,7 @@ describe('Powiadomienia: phones with the app', () => {
     expect(within(row).getByTestId('alerts-phone-push')).toHaveTextContent('✓ dochodzi, ostatni 4 min temu');
     expect(within(row).getByTestId('alerts-phone-notif')).toHaveTextContent('✓ włączone');
     expect(within(row).getByTestId('alerts-phone-battery')).toHaveTextContent('! oszczędzanie włączone: Android może usypiać aplikację');
-    expect(within(row).getByTestId('alerts-phone-pause')).toHaveTextContent('! włączone: po kilku miesiącach bez otwierania Android wstrzyma aplikację');
+    expect(within(row).getByTestId('alerts-phone-pause')).toHaveTextContent('! włączone: Android może wstrzymać aplikację');
     expect(within(row).getByTestId('alerts-phone-widget')).toHaveTextContent('✓ na ekranie głównym');
     expect(within(row).getByTestId('alerts-phone-test')).toBeEnabled();
   });
