@@ -3,7 +3,7 @@ import { normalizeIP } from '@fastify/rate-limit';
 import type { FastifyRequest } from 'fastify';
 import type { Redis } from 'ioredis';
 import { pathOnly } from './logging.js';
-import { SESSION_COOKIE, parseCookies } from './session.js';
+import { SESSION_COOKIE, appBearerToken, parseCookies } from './session.js';
 
 /**
  * Budżety limitu żądań (P4). Jeden licznik per IP (120/min) blokował zalogowanego użytkownika po kilkunastu stronach panelu
@@ -48,6 +48,9 @@ export interface SessionCheck {
 /** Token sesji z nagłówka Authorization (Bearer, tylko przy SESSION_BEARER_ENABLED) albo z cookie gh_session; null = brak sesji. Podpisu nie sprawdza. */
 export function sessionTokenOf(req: Pick<FastifyRequest, 'headers'>, check: Pick<SessionCheck, 'bearerEnabled'>): string | null {
   const authz = req.headers.authorization;
+  // token telefonu z aplikacją (`gha1.`) liczy się zawsze, jak w resolvePrincipal; podpis sprawdza `signed` (app.ts)
+  const app = appBearerToken(authz);
+  if (app) return app;
   if (check.bearerEnabled && typeof authz === 'string' && /^bearer\s+\S+/i.test(authz)) return authz.replace(/^bearer\s+/i, '').trim();
   const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
   return token && token.length > 0 ? token : null;

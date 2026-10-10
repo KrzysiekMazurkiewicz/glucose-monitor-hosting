@@ -7,6 +7,7 @@ import { registerProblemHandlers } from './problem.js';
 import { createApiLogger, genReqId, pathOnly, registerAccessLog } from './logging.js';
 import { registerClientIpHeader } from './client-ip.js';
 import { sessionTokenSigned, type Principal } from '../services/auth.js';
+import { APP_ACCESS_PREFIX, appAccessSigned } from '../services/app-auth.js';
 import { resolvePrincipal } from './session.js';
 import { ProblemError } from '../services/errors.js';
 import { runReadyChecks, type ReadyCheck } from './readiness.js';
@@ -17,6 +18,7 @@ import { registerAapsAdminRoutes, registerAapsPublicRoutes, registerAapsRoutes }
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerAdminBackupRoutes } from './routes/admin-backups.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
+import { registerAppRoutes } from './routes/app.js';
 import { screenGate } from './screen-gate.js';
 import { getMe } from '../services/customer.js';
 import { budgetKey, budgetMax, budgetWindow, RateLimitMetrics, type RateBudgets, type SessionCheck } from './rate-budgets.js';
@@ -79,7 +81,10 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
     anonMax: rl.max, anonWindow: rl.window, readMax: rl.readMax, writeMax: rl.writeMax, publicIpMax: rl.publicIpMax, budgetWindow: rl.budgetWindow,
   };
   // klucz sesji tylko dla tokenu z tego samego źródła co resolvePrincipal i z podpisem tego serwera (AUD-011); każdy inny liczy się per IP
-  const sessions: SessionCheck = { bearerEnabled: ctx.config.sessionBearerEnabled, signed: (token) => sessionTokenSigned(ctx, token) };
+  const sessions: SessionCheck = {
+    bearerEnabled: ctx.config.sessionBearerEnabled,
+    signed: (token) => (token.startsWith(APP_ACCESS_PREFIX) ? appAccessSigned(ctx, token) : sessionTokenSigned(ctx, token)),
+  };
   await app.register(rateLimit, {
     global: true,
     keyGenerator: (req: FastifyRequest) => budgetKey(req, sessions),
@@ -147,6 +152,11 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
   const requireValidSession = async (req: FastifyRequest) => {
     req.principal = await resolvePrincipal(ctx, req);
   };
+  // trasy telefonu z aplikacją mobilną (plan-mobile.md, B3a): tylko token `gha1.`; sesja przeglądarki dostaje 403
+  const requireApp = async (req: FastifyRequest) => {
+    req.principal = await resolvePrincipal(ctx, req);
+    if (req.principal.via !== 'app') throw new ProblemError(403, 'app_session_required', 'This route is for the mobile app');
+  };
   const requireAdmin = async (req: FastifyRequest) => {
     req.principal = await resolvePrincipal(ctx, req);
     if (req.principal.role !== 'admin' || !req.principal.otp) throw new ProblemError(403, 'admin_2fa_required', 'Admin session with 2FA required');
@@ -181,6 +191,10 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
     s.addHook('preHandler', screenGate(ctx));
     await registerMeRoutes(s, ctx);
     await registerAapsRoutes(s, ctx);
+  });
+  await app.register(async (s) => {
+    s.addHook('preHandler', requireApp);
+    await registerAppRoutes(s, ctx);
   });
   await app.register(async (s) => {
     s.addHook('preHandler', requireAdmin);

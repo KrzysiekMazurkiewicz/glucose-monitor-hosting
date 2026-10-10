@@ -54,6 +54,26 @@ export const signupBody = z.object({
 }).strict();
 
 export const loginBody = z.object({ email, password: z.string().min(1).max(200) }).strict();
+/** telefon z aplikacją mobilną (plan-mobile.md, B3a): losowy identyfikator instalacji aplikacji, platforma, identyfikator aplikacji (pakiet / bundle) */
+export const appDeviceInput = z.object({
+  installId: z.string().uuid(),
+  platform: z.enum(['android', 'ios']),
+  appId: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/).max(100),
+  appVersion: z.string().trim().min(1).max(32).optional(),
+  osVersion: z.string().trim().min(1).max(32).optional(),
+  label: z.string().trim().min(1).max(80).optional(),
+  locale: z.string().trim().min(2).max(35).optional(),
+}).strict();
+export const appLoginBody = z.object({ email, password: z.string().min(1).max(200), device: appDeviceInput }).strict();
+export const appRefreshBody = z.object({ refreshToken: z.string().min(1).max(200) }).strict();
+export const appDevicePatch = z.object({
+  label: z.string().trim().min(1).max(80).optional(),
+  appVersion: z.string().trim().min(1).max(32).optional(),
+  osVersion: z.string().trim().min(1).max(32).optional(),
+  locale: z.string().trim().min(2).max(35).optional(),
+  pushToken: z.string().min(1).max(4096).nullable().optional(),
+  alarmsEnabled: z.boolean().optional(),
+}).strict();
 export const adminLoginBody = z.object({ email, password: z.string().min(1).max(200), totp: z.string().regex(/^\d{6}$/) }).strict();
 export const magicLinkBody = z.object({ email }).strict();
 export const magicVerifyBody = z.object({ token: z.string().min(1).max(200) }).strict(); // krótki/uszkodzony token => 401 invalid_token (nie 422)
