@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Ctx } from '../ctx.js';
+import { personUnits } from '../domain/glucose-units.js';
 import { ProblemError } from './errors.js';
 import type { Direction, Reading } from './glucose.js';
 import { liveSubscriptionSql } from './live-subscriptions.js';
@@ -143,12 +144,11 @@ export async function getLiveView(ctx: Ctx, accountId: string): Promise<{ items:
     return top ? { rule: top.rule, since: new Date(top.since).toISOString(), ackedBy: top.acked_by } : null;
   };
   const items = rows.map((r) => {
-    const units = r.settings?.instanceSettings?.units ?? r.settings?.units ?? 'mg/dl';
     return liveItemOf(
       {
         subscriptionId: r.subscription_id as string,
         subdomain: r.subdomain as string,
-        units: units === 'mmol' ? 'mmol' : 'mg/dl',
+        units: personUnits(r.settings),
         unreachable: !!r.error_at && (!r.fetched_at || (r.error_at as Date).getTime() > (r.fetched_at as Date).getTime()),
         readings: Array.isArray(r.readings) ? (r.readings as Reading[]) : [],
       },
