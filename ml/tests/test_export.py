@@ -115,7 +115,7 @@ def test_settings_texts_replaced(pz):
 def test_local_uri_guard():
     assert ex.check_local_uri("mongodb://localhost:27017") == ["localhost"]
     assert ex.check_local_uri("mongodb://127.0.0.1:27017/x") == ["127.0.0.1"]
-    for uri in ("mongodb://10.0.0.5:27017", "mongodb://u:p@192.168.68.140:27017/?authSource=admin", "mongodb://localhost,10.0.0.1"):
+    for uri in ("mongodb://10.0.0.5:27017", "mongodb://u:p@192.0.2.10:27017/?authSource=admin", "mongodb://localhost,10.0.0.1"):
         with pytest.raises(SystemExit):
             ex.check_local_uri(uri)
 
