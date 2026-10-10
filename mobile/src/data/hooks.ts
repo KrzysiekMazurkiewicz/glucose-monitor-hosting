@@ -72,8 +72,9 @@ function useShiftsDto() {
 export function useShifts(): { data: ShiftsView | undefined; isLoading: boolean; error: unknown } {
   const live = useLive();
   const server = useShiftsDto();
+  // the clock is state (no Date.now() during render); a minute is enough for the rota
+  const now = useNow(60_000);
   if (live) return { data: server.data ? shiftsFrom(server.data) : undefined, isLoading: server.isLoading, error: server.error };
-  const now = Date.now();
   const { current, next } = currentShifts(now, sampleWeek);
   return {
     data: {
@@ -98,11 +99,12 @@ export function useActiveAlarm() {
   const people = usePeople();
   const alerts = useAlertsDto();
   const shifts = useShifts();
+  const now = useNow(60_000);
   if (live) {
-    return { ...alerts, data: alerts.data ? (activeAlarmFrom(alerts.data, Date.now(), shifts.data?.now.who ?? null) ?? undefined) : undefined };
+    return { ...alerts, data: alerts.data ? (activeAlarmFrom(alerts.data, now, shifts.data?.now.who ?? null) ?? undefined) : undefined };
   }
   const first = people.data?.[0];
-  const since = first?.readings[first.readings.length - 1]?.[0] ?? Date.now();
+  const since = first?.readings[first.readings.length - 1]?.[0] ?? now;
   return { ...people, data: people.data ? sampleAlarm(people.data, currentShifts(since, sampleWeek).current.who) : undefined };
 }
 
@@ -110,7 +112,8 @@ export function useAlarmHistory() {
   const live = useLive();
   const alerts = useAlertsDto();
   const sample = useQuery({ queryKey: ['demo', 'alarm-history'], queryFn: async () => sampleHistory(startedAt), staleTime: Infinity, enabled: !live });
-  if (live) return { ...alerts, data: alerts.data ? historyFrom(alerts.data, Date.now()) : undefined };
+  const now = useNow(60_000);
+  if (live) return { ...alerts, data: alerts.data ? historyFrom(alerts.data, now) : undefined };
   return sample;
 }
 

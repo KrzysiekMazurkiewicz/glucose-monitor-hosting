@@ -378,5 +378,33 @@
     "sms": "SMS",
     "email": "E-mail",
     "telegram": "Telegram"
+  },
+  "liveView": {
+    "section": "CUKIER NA BLOKADZIE I WIDŻET",
+    "channelName": "Cukier na żywo",
+    "channelDescription": "Stałe powiadomienie z cukrem bliskich na blokadzie i w pasku stanu.",
+    "noNewData": "brak nowych danych od {{n}} min",
+    "noReadings": "brak odczytów",
+    "offline": "Brak połączenia z serwerem",
+    "signedOut": "Telefon wylogowany – otwórz GlucareHub, żeby znowu widzieć cukier",
+    "widgetOff": "Włącz „Cukier na blokadzie” w aplikacji",
+    "per5": "na 5 min",
+    "ackedBy": "{{who}} się tym zajmuje",
+    "notifications": "Powiadomienia",
+    "notificationsOn": "włączone",
+    "notificationsOff": "wyłączone – bez nich cukru nie będzie na blokadzie",
+    "allow": "Zezwól",
+    "battery": "Oszczędzanie baterii",
+    "batteryOff": "wyłączone dla GlucareHub",
+    "batteryOn": "włączone – telefon może usypiać podgląd cukru, a później alarmy",
+    "batteryFix": "Wyłącz oszczędzanie baterii",
+    "widget": "Dodaj widżet na ekran główny",
+    "widgetHint": "Przytrzymaj palec na pustym miejscu ekranu głównego › Widżety › GlucareHub.",
+    "lastRefresh": "Ostatnie odświeżenie: {{time}}",
+    "pushOn": "Odświeżanie: od razu po każdym odczycie (push).",
+    "pushOff": "Odświeżanie: co minutę. Szybszy push z serwera dojdzie po podłączeniu Firebase.",
+    "errorOffline": "Serwer nie odpowiada – na blokadzie jest ostatni odczyt.",
+    "errorSignedOut": "Serwer wylogował ten telefon – zaloguj się ponownie, żeby włączyć podgląd.",
+    "enableFailed": "Nie udało się włączyć podglądu ({{code}})."
   }
 }

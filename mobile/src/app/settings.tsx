@@ -3,7 +3,9 @@ import { View } from 'react-native';
 import { router } from 'expo-router';
 import { TriangleAlert } from 'lucide-react-native';
 import { usePeople, usePhones, useNow } from '@/data/hooks';
+import { LiveViewCard } from '@/features/LiveViewCard';
 import { AppearancePicker, LanguagePicker, SwitchRow, VersionLine } from '@/features/settingsParts';
+import { liveSupported } from '@/live/live';
 import { useFormat } from '@/i18n/format';
 import { useSession } from '@/state/session';
 import { Field } from '@/ui/field';
@@ -35,8 +37,15 @@ export default function Settings() {
         <LanguagePicker label={tr('settings.language')} />
         <AppearancePicker />
         <SwitchRow title={tr('settings.lock')} hint={tr('settings.lockHint')} value={lock} onChange={setLock} />
-        <SwitchRow title={tr('settings.liveLock')} hint={tr('settings.liveLockHint')} value={lockScreen} onChange={setLockScreen} />
+        {!(live && liveSupported()) ? <SwitchRow title={tr('settings.liveLock')} hint={tr('settings.liveLockHint')} value={lockScreen} onChange={setLockScreen} /> : null}
       </Card>
+
+      {live && liveSupported() ? (
+        <>
+          <SectionLabel>{tr('liveView.section')}</SectionLabel>
+          <LiveViewCard />
+        </>
+      ) : null}
 
       <SectionLabel>{tr('settings.phones')}</SectionLabel>
       <Card style={{ paddingVertical: 2 }}>

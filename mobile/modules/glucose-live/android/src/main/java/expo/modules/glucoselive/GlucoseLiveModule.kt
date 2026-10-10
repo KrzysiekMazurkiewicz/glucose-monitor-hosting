@@ -1,0 +1,128 @@
+package expo.modules.glucoselive
+
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
+import expo.modules.kotlin.Promise
+import expo.modules.kotlin.exception.Exceptions
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+
+/**
+ * Most JS ↔ podgląd cukru (plan-mobile.md, A9 na Androidzie): włączenie z tokenem podglądu i tekstami w języku aplikacji, wyłączenie, stan,
+ * zgoda na pracę bez oszczędzania baterii, widżet na ekranie głównym i token Firebase.
+ */
+class GlucoseLiveModule : Module() {
+  private val context: Context
+    get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+
+  override fun definition() = ModuleDefinition {
+    Name("GlucoseLive")
+
+    AsyncFunction("start") { apiUrl: String, token: String, strings: String, locale: String ->
+      val store = LiveStore(context)
+      store.apiUrl = apiUrl
+      store.token = token
+      store.stringsJson = strings
+      store.locale = locale
+      store.etag = null
+      store.lastError = null
+      store.enabled = true
+      LiveRefresher.refreshAsync(context)
+    }
+
+    AsyncFunction("updateStrings") { strings: String, locale: String ->
+      val store = LiveStore(context)
+      store.stringsJson = strings
+      store.locale = locale
+      if (store.enabled) LiveRefresher.refreshAsync(context)
+    }
+
+    AsyncFunction("refresh") {
+      LiveRefresher.refreshAsync(context)
+    }
+
+    AsyncFunction("stop") {
+      val ctx = context
+      val store = LiveStore(ctx)
+      store.clear()
+      LiveScheduler.cancel(ctx)
+      LiveRenderer.cancelAll(ctx)
+      LiveRenderer.renderWidgets(ctx, store, System.currentTimeMillis())
+    }
+
+    Function("status") {
+      val ctx = context
+      val store = LiveStore(ctx)
+      val pm = ctx.getSystemService(PowerManager::class.java)
+      val widgets = AppWidgetManager.getInstance(ctx).getAppWidgetIds(ComponentName(ctx, GlucoseWidgetProvider::class.java)).size
+      mapOf(
+        "enabled" to store.enabled,
+        "lastError" to store.lastError,
+        "fetchedAt" to store.fetchedAt.toDouble(),
+        "pushAt" to store.pushAt.toDouble(),
+        "notificationsAllowed" to NotificationManagerCompat.from(ctx).areNotificationsEnabled(),
+        "batteryUnrestricted" to (pm?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false),
+        "widgets" to widgets,
+        "pushAvailable" to FirebaseApp.getApps(ctx).isNotEmpty(),
+      )
+    }
+
+    /** systemowe pytanie „Zezwolić na stałe działanie w tle?” (na Samsungu: Bateria › Bez ograniczeń); true = już wyłączone */
+    Function("requestBatteryExemption") {
+      val ctx = context
+      val pm = ctx.getSystemService(PowerManager::class.java)
+      if (pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true) return@Function true
+      val activity = appContext.currentActivity
+      val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
+      val list = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+      for (i in listOf(direct, list)) {
+        try {
+          if (activity != null) activity.startActivity(i) else ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+          return@Function false
+        } catch (e: Exception) {
+          // następna droga
+        }
+      }
+      false
+    }
+
+    /** ekran aplikacji w ustawieniach systemu (powiadomienia, bateria) */
+    Function("openAppSettings") {
+      val ctx = context
+      val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      runCatching { ctx.startActivity(i) }.isSuccess
+    }
+
+    /** systemowe okno „Dodać widżet na ekran główny?” (Android 8+, jeśli ekran główny to wspiera) */
+    Function("requestPinWidget") {
+      val ctx = context
+      if (Build.VERSION.SDK_INT < 26) return@Function false
+      val mgr = AppWidgetManager.getInstance(ctx)
+      if (!mgr.isRequestPinAppWidgetSupported) return@Function false
+      mgr.requestPinAppWidget(ComponentName(ctx, GlucoseWidgetProvider::class.java), null, null)
+    }
+
+    /** token Firebase tego telefonu albo null (wersja bez google-services.json, brak usług Google) */
+    AsyncFunction("getPushToken") { promise: Promise ->
+      val ctx = context
+      if (FirebaseApp.getApps(ctx).isEmpty()) {
+        promise.resolve(null)
+        return@AsyncFunction
+      }
+      FirebaseMessaging.getInstance().token.addOnCompleteListener { t ->
+        val token = if (t.isSuccessful) t.result else null
+        if (token != null) LiveStore(ctx).fcmToken = token
+        promise.resolve(token ?: LiveStore(ctx).fcmToken)
+      }
+    }
+  }
+}

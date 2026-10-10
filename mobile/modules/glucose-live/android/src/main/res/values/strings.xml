@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="glucose_live_widget_label">Cukier (GlucareHub)</string>
+  <string name="glucose_live_widget_description">Cukier bliskich na ekranie głównym, odświeżany przy każdym odczycie.</string>
+  <string name="glucose_live_widget_off">Otwórz GlucareHub i zaloguj się, żeby widzieć tu cukier.</string>
+</resources>

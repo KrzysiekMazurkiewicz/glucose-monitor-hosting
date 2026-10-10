@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { disableLive } from '@/live/live';
 import { apiConfigured, login as apiLogin, logout as apiLogout, onSessionLost, restore } from '@/api/client';
 
 /*
@@ -57,8 +58,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       })
       .finally(() => alive && setReady(true));
     const off = onSessionLost(() => {
-      // data of the signed-out account must not show up for the next sign-in
+      // data of the signed-out account must not show up for the next sign-in; the lock-screen view stops (its token died with the phone)
       qc.removeQueries({ queryKey: ['live'] });
+      void disableLive(undefined, { server: false }).catch(() => undefined);
       setMode('none');
       setSource('demo');
       setSessionLost(true);
@@ -97,7 +99,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setMode('caregiver');
       },
       signOut: async () => {
-        if (source === 'live') await apiLogout().catch(() => undefined);
+        if (source === 'live') {
+          // the lock-screen view first: removing its token needs the session that the logout ends
+          await disableLive().catch(() => undefined);
+          await apiLogout().catch(() => undefined);
+        }
         qc.removeQueries({ queryKey: ['live'] });
         setMode('none');
         setSource('demo');
