@@ -24,3 +24,8 @@ app/przeglad-app.png
 
 # system
 .DS_Store
+
+# ml/: dane osób i wyniki eksperymentów nigdy nie trafiają do gita (ml/PLAN.md, zasada 7)
+ml/data/
+ml/mlruns/
+ml/**/.ipynb_checkpoints/
