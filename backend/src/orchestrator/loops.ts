@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import type { Ctx } from '../ctx.js';
 import type { QueueHealth } from './queue-health.js';
 import { LIVE_PUSH_EVERY_MS, pushLiveUpdates } from '../services/app-live-push.js';
+import { flushQueuedTests } from '../services/alerts.js';
 import { runCareTick, runMaintenanceTick, runTelegramTick } from './scheduler.js';
 
 /*
@@ -162,8 +163,9 @@ export function createLoops(ctx: Ctx, s: LoopSettings): Loop[] {
 }
 
 /**
- * Pętla `live` (tylko z kluczem Firebase): push „są nowe dane” do telefonów z cukrem na blokadzie co 15 s (app-live-push.ts). Celowo poza sondą zdrowia
- * i tabelą orchestrator_heartbeats: to podgląd, nie alarm – awaria FCM nie może oznaczać orchestratora (i alarmów) jako niezdrowego.
+ * Pętla `live` (tylko z kluczem Firebase): push „są nowe dane” do telefonów z cukrem na blokadzie co 15 s (app-live-push.ts) i testy alarmów z kolejki
+ * (flushQueuedTests: test z aplikacji dochodzi w kilkanaście sekund, nie po ticku opieki). Celowo poza sondą zdrowia i tabelą orchestrator_heartbeats:
+ * prawdziwe alarmy wysyła tick opieki, a awaria FCM nie może oznaczać orchestratora (i alarmów) jako niezdrowego.
  */
 export function createLiveLoop(ctx: Ctx): Loop | null {
   if (!ctx.appPush) return null;
@@ -172,7 +174,10 @@ export function createLiveLoop(ctx: Ctx): Loop | null {
     intervalMs: LIVE_PUSH_EVERY_MS,
     now: () => ctx.clock.now().getTime(),
     log: ctx.log,
-    run: async () => ({ errors: (await pushLiveUpdates(ctx)).errors }),
+    run: async () => {
+      const tests = await flushQueuedTests(ctx);
+      return { errors: [...tests.errors, ...(await pushLiveUpdates(ctx)).errors] };
+    },
   });
 }
 

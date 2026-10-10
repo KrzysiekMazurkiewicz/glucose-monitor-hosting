@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AppPushResult, AppPushSender } from '../../src/ports.js';
-import { evaluateAlerts, flushAlerts, flushFollowups, pollTelegram } from '../../src/services/alerts.js';
+import { evaluateAlerts, flushAlerts, flushFollowups, flushQueuedTests, pollTelegram } from '../../src/services/alerts.js';
 import { pollGlucose } from '../../src/services/glucose.js';
 import { createHarness, type Harness } from '../helpers/harness.js';
 
@@ -259,5 +259,233 @@ describe('alarm testowy i akcje z aplikacji', () => {
     await phone(h, a, { pushToken: 'fcm-2', alarms: false });
     const items = (await h.api('GET', '/v1/me/devices', { token: a.token })).json.items as { alarms: boolean; push: boolean }[];
     expect(items.map((d) => [d.alarms, d.push])).toEqual([[true, true], [false, true]]);
+  });
+});
+
+describe('„Wycisz ten alarm” (polecenie właściciela 10.10.2026)', () => {
+  /** odbiorca Telegram „Tomek” (czat 222): widzi notkę o wyciszeniu i dopisek pod swoją kopią alarmu */
+  async function tomek(hh: Harness, a: { token: string }) {
+    const link = await hh.api('POST', '/v1/me/alerts/telegram/link', { token: a.token });
+    hh.telegram.push({ chatId: '222', name: 'Tomek', text: `/start ${new URL(link.json.url).searchParams.get('start')}` });
+    expect((await pollTelegram(hh.ctx)).linked).toBe(1);
+  }
+  const lowRule = async (hh: Harness, a: { token: string }) =>
+    ((await hh.api('GET', '/v1/me/alerts', { token: a.token })).json.items[0].rules as { rule: string; active: boolean; muted: boolean }[]).find((r) => r.rule === 'low')!;
+
+  it('niski: wyciszony z aplikacji nie ponawia się do końca epizodu, rodzina dostaje notkę; po powrocie do normy kolejny spadek znowu dzwoni', async () => {
+    h = await createHarness({ env: ENV });
+    const push = new FakeAppPush();
+    h.ctx.appPush = push;
+    const a = await family(h);
+    const p = await phone(h, a);
+    await tomek(h, a);
+
+    await setReadings(h, a.instanceId, [80, 66, 62]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const [row] = await logOf(h, a.instanceId, 'low');
+    expect(push.sent.find((m) => m.data.id === String(row.id))!.data.mute).toBe('🔕 Wycisz ten alarm');
+    const tomekCopy = h.telegram.sent.findIndex((m) => m.chatId === '222' && m.text.includes('62')) + 1;
+    expect(tomekCopy).toBeGreaterThan(0);
+
+    const toTomek = h.telegram.sent.filter((m) => m.chatId === '222').length;
+    const mute = await h.api('POST', `/v1/app/alerts/${row.id}/act`, { token: p.accessToken, body: { action: 'mute' } });
+    expect(mute.json).toEqual({ ok: true, reason: 'muted', message: 'Wyciszono do końca tego alarmu. Gdy minie i wróci, znowu zadzwoni.' });
+    await flushFollowups(h.ctx);
+    // Tomek dostał kopię alarmu: dopisek pod nią (bez przycisków akcji) zamiast osobnej wiadomości, jak przy „X zajmuje się”
+    const edit = h.telegram.edits.filter((e) => e.chatId === '222' && e.messageId === tomekCopy).at(-1)!;
+    expect(edit.text).toMatch(/\n🔕 .+ wycisza alarm do końca \(od \d\d:\d\d\)$/);
+    expect(edit.buttons.filter((b) => !b.url)).toEqual([]);
+    expect(h.telegram.sent.filter((m) => m.chatId === '222').length).toBe(toTomek);
+    expect(await lowRule(h, a)).toMatchObject({ active: true, muted: true });
+    expect((await h.api('POST', `/v1/app/alerts/${row.id}/act`, { token: p.accessToken, body: { action: 'mute' } })).json).toMatchObject({ ok: false, reason: 'already' });
+    const history = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.history as { id: string; events: { action: string; via?: string }[] }[];
+    expect(history.find((x) => x.id === String(row.id))!.events.filter((e) => e.action !== 'delivered')).toEqual([expect.objectContaining({ action: 'mute', via: 'push' })]);
+
+    // 3 h niskiego cukru: zwykle ponowienie co 30 min, po wyciszeniu żadnego (i żadnej notki „brak danych”)
+    for (let i = 0; i < 6; i++) {
+      h.clock.advance(31 * 60_000);
+      await setReadings(h, a.instanceId, [64, 63, 62]);
+      await evaluateAlerts(h.ctx);
+      await flushAlerts(h.ctx);
+    }
+    expect((await logOf(h, a.instanceId, 'low')).length).toBe(1);
+
+    // powrót do normy kończy epizod (i wyciszenie); nowy spadek = nowy epizod, który dzwoni
+    h.clock.advance(5 * 60_000);
+    await setReadings(h, a.instanceId, [95, 110, 120]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect(await lowRule(h, a)).toMatchObject({ active: false, muted: false });
+    h.clock.advance(30 * 60_000);
+    await setReadings(h, a.instanceId, [90, 75, 66]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const rows = await logOf(h, a.instanceId, 'low');
+    expect(rows.length).toBe(2);
+    expect(push.sent.find((m) => m.data.id === String(rows[1].id))?.data).toMatchObject({ kind: 'alarm', level: 'alarm', mute: '🔕 Wycisz ten alarm' });
+  });
+
+  it('bardzo niski cukier i brak danych nie mają „Wycisz” (AUD-007): w alarmie bez przycisku, akcja odrzucona; wyciszony niski nie ucisza bardzo niskiego', async () => {
+    h = await createHarness({ env: ENV });
+    const push = new FakeAppPush();
+    h.ctx.appPush = push;
+    const a = await family(h);
+    const p = await phone(h, a);
+    await setReadings(h, a.instanceId, [70, 60, 50]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const [urgent] = await logOf(h, a.instanceId, 'urgent_low');
+    const [low] = await logOf(h, a.instanceId, 'low');
+    expect(push.sent.map((m) => [m.data.rule, m.data.mute]).sort()).toEqual([['low', '🔕 Wycisz ten alarm'], ['urgent_low', '']]);
+
+    const no = await h.api('POST', `/v1/app/alerts/${urgent.id}/act`, { token: p.accessToken, body: { action: 'mute' } });
+    expect(no.json).toEqual({ ok: false, reason: 'not_mutable', message: 'Tego alarmu nie da się wyciszyć do końca. „Zajmuję się” wstrzymuje go na 30 min.' });
+    expect((await h.ctx.db.query('SELECT snooze_until FROM alert_state WHERE instance_id=$1 AND rule=$2', [a.instanceId, 'urgent_low'])).rows[0].snooze_until).toBeNull();
+    expect((await h.api('POST', `/v1/app/alerts/${low.id}/act`, { token: p.accessToken, body: { action: 'mute' } })).json.reason).toBe('muted');
+
+    h.clock.advance(16 * 60_000);
+    await setReadings(h, a.instanceId, [52, 51, 50]);
+    await evaluateAlerts(h.ctx);
+    expect((await logOf(h, a.instanceId, 'urgent_low')).length).toBe(2);
+    expect((await logOf(h, a.instanceId, 'low')).length).toBe(1);
+  });
+
+  it('przycisk w powiadomieniu (POST /v1/alerts/act z tokenem): Wycisz, potem Cofnij – ponowienia wracają; alarm testowy też da się wyciszyć', async () => {
+    h = await createHarness({ env: ENV });
+    const push = new FakeAppPush();
+    h.ctx.appPush = push;
+    const a = await family(h);
+    const p = await phone(h, a);
+    await setReadings(h, a.instanceId, [80, 66, 62]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const [row] = await logOf(h, a.instanceId, 'low');
+    const token = push.sent.find((m) => m.data.id === String(row.id))!.data.token;
+
+    // alarm testowy (sesja telefonu ważna 15 min – przed przesunięciem zegara)
+    expect((await h.api('POST', '/v1/app/device/test-alarm', { token: p.accessToken })).status).toBe(202);
+    const [test] = await logOf(h, a.instanceId, 'test');
+    await flushAlerts(h.ctx);
+    expect(push.sent.find((m) => m.data.id === String(test.id))!.data).toMatchObject({ kind: 'test', mute: '🔕 Wycisz ten alarm' });
+    expect((await h.api('POST', `/v1/app/alerts/${test.id}/act`, { token: p.accessToken, body: { action: 'mute' } })).json.reason).toBe('muted');
+    expect((await h.ctx.db.query('SELECT snooze_until FROM alert_log WHERE id=$1', [test.id])).rows[0].snooze_until.toISOString()).toBe('9999-12-31T00:00:00.000Z');
+
+    expect((await h.api('POST', '/v1/alerts/act', { body: { token, action: 'mute' } })).json).toMatchObject({ ok: true, reason: 'muted' });
+    expect((await h.api('POST', '/v1/alerts/act', { body: { token, action: 'undo' } })).json).toMatchObject({ ok: true, reason: 'undone' });
+    expect((await h.ctx.db.query('SELECT snooze_until FROM alert_state WHERE instance_id=$1 AND rule=$2', [a.instanceId, 'low'])).rows[0].snooze_until).toBeNull();
+    expect((await h.ctx.db.query('SELECT action, via FROM alert_events WHERE alert_id=$1 AND action <> $2 ORDER BY id', [row.id, 'delivered'])).rows)
+      .toEqual([{ action: 'mute', via: 'push' }, { action: 'undo', via: 'push' }]);
+    h.clock.advance(31 * 60_000);
+    await setReadings(h, a.instanceId, [64, 63, 62]);
+    await evaluateAlerts(h.ctx);
+    expect((await logOf(h, a.instanceId, 'low')).length).toBe(2);
+  });
+
+  it('dyżur: wyciszony alarm nie eskaluje do reszty rodziny', async () => {
+    h = await createHarness({ env: ENV });
+    const push = new FakeAppPush();
+    h.ctx.appPush = push;
+    const a = await family(h);
+    const p = await phone(h, a);
+    await tomek(h, a);
+    const owner = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.recipients.find((r: any) => r.isOwner).id as string;
+    const week = Array.from({ length: 7 }, () => ({ day: owner, night: owner }));
+    expect((await h.api('PUT', '/v1/me/shifts', { token: a.token, body: { enabled: true, urgentAll: false, escalateMin: 10, week } })).status).toBe(200);
+    await setReadings(h, a.instanceId, [120, 100, 80, 66]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const [row] = await logOf(h, a.instanceId, 'low');
+    expect(row.only_recipient).toBe(owner);
+    expect((await h.api('POST', `/v1/app/alerts/${row.id}/act`, { token: p.accessToken, body: { action: 'mute' } })).json.reason).toBe('muted');
+    for (let i = 0; i < 3; i++) {
+      h.clock.advance(11 * 60_000);
+      await setReadings(h, a.instanceId, [68, 67, 66]);
+      await evaluateAlerts(h.ctx);
+      await flushAlerts(h.ctx);
+    }
+    expect((await logOf(h, a.instanceId, 'low')).map((r) => r.escalated)).toEqual([false]);
+    expect(h.telegram.sent.filter((m) => m.chatId === '222' && m.text.includes('66'))).toEqual([]);
+  });
+});
+
+describe('zmiana alarmów z aplikacji (przełącznik w panelu)', () => {
+  it('domyślnie telefon zmienia reguły; panel blokuje (tylko przeglądarka) → PUT /v1/me/alerts z telefonu 403, akcje i test działają dalej', async () => {
+    h = await createHarness({ env: ENV });
+    h.ctx.appPush = new FakeAppPush();
+    const a = await family(h);
+    const p = await phone(h, a);
+    const lowOf = async () => ((await h!.api('GET', '/v1/me/alerts', { token: p.accessToken })).json.items[0].rules as { rule: string; threshold: number }[]).find((r) => r.rule === 'low')!;
+    expect((await h.api('GET', '/v1/me/alerts', { token: p.accessToken })).json.appEdit).toBe(true);
+    const rule = (threshold: number) => ({ rules: [{ rule: 'low', enabled: true, threshold, telegram: true, email: false }] });
+    expect((await h.api('PUT', `/v1/me/alerts${a.q}`, { token: p.accessToken, body: rule(75) })).status).toBe(200);
+    expect((await lowOf()).threshold).toBe(75);
+
+    // telefon nie odblokuje sam siebie; zła treść 422
+    expect((await h.api('PUT', '/v1/me/alerts/app-edit', { token: p.accessToken, body: { enabled: true } })).json.code).toBe('panel_session_required');
+    expect((await h.api('PUT', '/v1/me/alerts/app-edit', { token: a.token, body: { enabled: 'no' } })).status).toBe(422);
+    const off = await h.api('PUT', '/v1/me/alerts/app-edit', { token: a.token, body: { enabled: false } });
+    expect(off.status).toBe(200);
+    expect(off.json).toEqual({ appEdit: false });
+    expect((await h.api('GET', '/v1/me/alerts', { token: p.accessToken })).json.appEdit).toBe(false);
+    const blocked = await h.api('PUT', `/v1/me/alerts${a.q}`, { token: p.accessToken, body: rule(80) });
+    expect(blocked.status).toBe(403);
+    expect(blocked.json.code).toBe('app_edit_disabled');
+    expect((await lowOf()).threshold).toBe(75);
+    // panel zmienia dalej; telefon dalej wysyła test i działa na alarmach
+    expect((await h.api('PUT', `/v1/me/alerts${a.q}`, { token: a.token, body: rule(72) })).status).toBe(200);
+    expect((await h.api('POST', '/v1/app/device/test-alarm', { token: p.accessToken })).status).toBe(202);
+    const [test] = await logOf(h, a.instanceId, 'test');
+    expect((await h.api('POST', `/v1/app/alerts/${test.id}/act`, { token: p.accessToken, body: { action: 'ack' } })).json.reason).toBe('acked');
+
+    expect((await h.api('PUT', '/v1/me/alerts/app-edit', { token: a.token, body: { enabled: true } })).json).toEqual({ appEdit: true });
+    expect((await h.api('PUT', `/v1/me/alerts${a.q}`, { token: p.accessToken, body: rule(70) })).status).toBe(200);
+    const aud = (await h.ctx.db.query(`SELECT meta FROM audit_log WHERE action='alerts.app_edit' AND entity_id=$1 ORDER BY id`, [a.accountId])).rows.map((r) => r.meta);
+    expect(aud).toEqual([{ enabled: false }, { enabled: true }]);
+  });
+});
+
+describe('wynik alarmu testowego na tym telefonie (ekran „Ten telefon”)', () => {
+  it('GET /v1/app/device → lastTest: null, queued, sent, delivered po potwierdzeniu odbioru, confirmed po „Zajmuję się”; test z kolejki wychodzi w pętli co 15 s', async () => {
+    h = await createHarness({ env: ENV });
+    const push = new FakeAppPush();
+    h.ctx.appPush = push;
+    const a = await family(h);
+    const p = await phone(h, a);
+    const other = await phone(h, a, { pushToken: 'fcm-2' });
+    const lastTest = async (token = p.accessToken) => (await h!.api('GET', '/v1/app/device', { token })).json.lastTest;
+    expect(await lastTest()).toBeNull();
+
+    // API bez nadawców (jak produkcja): test czeka w kolejce, a pętla `live` (flushQueuedTests) wysyła go bez czekania na tick opieki
+    const senders = { telegram: h.ctx.telegram, sms: h.ctx.sms, push: h.ctx.push };
+    Object.assign(h.ctx, { telegram: undefined, sms: undefined, push: undefined, appPush: undefined });
+    const t = await h.api('POST', '/v1/app/device/test-alarm', { token: p.accessToken });
+    expect(t.status).toBe(202);
+    expect(await lastTest()).toMatchObject({ id: t.json.id, status: 'queued' });
+    Object.assign(h.ctx, senders, { appPush: push });
+    h.clock.advance(5_000);
+    expect(await flushQueuedTests(h.ctx)).toEqual({ sent: 1, errors: [] });
+    expect(await flushQueuedTests(h.ctx)).toEqual({ sent: 0, errors: [] });
+    const msg = push.sent.find((m) => m.token === 'fcm-1' && m.data.kind === 'test')!;
+    expect(await lastTest()).toMatchObject({ status: 'sent' });
+    expect(push.sent.filter((m) => m.data.kind === 'test').map((m) => m.token).sort()).toEqual(['fcm-1', 'fcm-2']);
+
+    h.clock.advance(2_000);
+    expect((await h.api('POST', '/v1/app/receipt', { body: { token: msg.data.token, device: p.deviceId } })).status).toBe(204);
+    const got = await lastTest();
+    expect(got).toMatchObject({ status: 'delivered' });
+    expect(Date.parse(got.updatedAt) - Date.parse(got.at)).toBe(7_000);
+    // drugi telefon nie potwierdził odbioru: jego wynik to dalej `sent`
+    expect(await lastTest(other.accessToken)).toMatchObject({ status: 'sent' });
+    expect((await h.api('POST', `/v1/app/alerts/${t.json.id}/act`, { token: p.accessToken, body: { action: 'ack' } })).json.reason).toBe('acked');
+    expect(await lastTest()).toMatchObject({ status: 'confirmed' });
+
+    // telefon z wyłączonymi alarmami nie dostaje kolejnego testu z panelu: `missed`
+    await h.api('PUT', '/v1/app/device', { token: other.accessToken, body: { alarmsEnabled: false } });
+    h.clock.advance(61_000);
+    expect((await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token })).status).toBe(202);
+    await flushAlerts(h.ctx);
+    expect(await lastTest(other.accessToken)).toMatchObject({ status: 'missed' });
+    expect(await lastTest()).toMatchObject({ status: 'sent' });
   });
 });

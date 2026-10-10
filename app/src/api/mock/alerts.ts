@@ -67,6 +67,10 @@ export interface MockAlerts {
   codes?: Record<string, { attempts: number; sentAt: number }>;
   /** the SMS sender takes replies "1" / "2" (a phone number); missing / false = a named sender "GlucareHub", like production (PR-12) */
   smsReplies?: boolean;
+  /** phones may change alarms (PUT /v1/me/alerts/app-edit); missing = yes */
+  appEdit?: boolean;
+  /** rules muted until the episode ends ("Mute this alarm" in the app), per subscription (demo) */
+  muted?: Record<string, AlertRule[]>;
 }
 
 export const emptyAlerts = (): MockAlerts => ({ rules: {}, quiet: {}, recipients: [], history: [] });
@@ -74,6 +78,7 @@ export const emptyAlerts = (): MockAlerts => ({ rules: {}, quiet: {}, recipients
 export function personAlerts(a: MockAlerts, base: Pick<AlertPersonDto, 'subscriptionId' | 'instanceId' | 'subdomain' | 'running' | 'units'>): AlertPersonDto {
   const own = a.rules[base.subscriptionId] ?? {};
   const active = new Set(a.active?.[base.subscriptionId] ?? []);
+  const muted = new Set(a.muted?.[base.subscriptionId] ?? []);
   // demo data saved before `muteLow` existed reads as "do not mute", like the backend migration 022
   const quiet = { muteLow: false, ...(a.quiet[base.subscriptionId] ?? { enabled: true, start: '22:00', end: '07:00' }) };
   return {
@@ -86,6 +91,7 @@ export function personAlerts(a: MockAlerts, base: Pick<AlertPersonDto, 'subscrip
       return {
         rule, ...d, breaksQuiet: d.breaksQuiet || (rule === 'low' && !quiet.muteLow),
         enabled: r?.enabled ?? d.enabled, threshold: r?.threshold ?? d.threshold, telegram: r?.telegram ?? true, email: r?.email ?? d.email, sms: r?.sms ?? d.sms, push: r?.push ?? d.push, active: active.has(rule),
+        muted: active.has(rule) && muted.has(rule),
       };
     }),
   };

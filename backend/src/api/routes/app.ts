@@ -4,7 +4,7 @@ import type { Ctx } from '../../ctx.js';
 import { appLogout, getAppDevice, updateAppDevice } from '../../services/app-auth.js';
 import { authenticateLive, getLiveView, issueLiveToken, liveBearerToken, revokeLiveToken } from '../../services/app-live.js';
 import { touchLiveFetch } from '../../services/app-devices.js';
-import { actFromApp, sendPhoneTestAlarm } from '../../services/alerts.js';
+import { actFromApp, lastPhoneTest, sendPhoneTestAlarm } from '../../services/alerts.js';
 import { ProblemError } from '../../services/errors.js';
 import { appAlertAct, appDevicePatch } from '../schemas.js';
 import { principalOf } from '../app.js';
@@ -25,7 +25,12 @@ export async function registerAppRoutes(app: FastifyInstance, ctx: Ctx) {
     await appLogout(ctx, deviceOf(req));
     return reply.status(204).send();
   });
-  app.get('/v1/app/device', async (req) => getAppDevice(ctx, deviceOf(req)));
+  // ten telefon i wynik ostatniego alarmu testowego na nim (ekran „Ten telefon”)
+  app.get('/v1/app/device', async (req) => {
+    const deviceId = deviceOf(req);
+    const d = await getAppDevice(ctx, deviceId);
+    return { ...d, lastTest: await lastPhoneTest(ctx, principalOf(req).accountId, deviceId) };
+  });
   app.put('/v1/app/device', async (req) => updateAppDevice(ctx, deviceOf(req), appDevicePatch.parse(req.body ?? {})));
   // token podglądu na blokadzie i w widżecie (A9): wydaje go tylko sesja telefonu; trafia do usługi telefonu, nie do aplikacji
   app.post('/v1/app/device/live-token', async (req, reply) => {

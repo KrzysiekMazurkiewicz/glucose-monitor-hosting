@@ -52,6 +52,6 @@ export interface Ctx {
     /** Po kroku recreate (zmiana nazwy starego, utworzenie nowego). Sam test przerwania w połowie; produkcja nie ustawia. */
     afterRecreateStep?: (step: 'rename' | 'create') => void | Promise<void>;
     /** Po FOR UPDATE wiersza alarmu, przed zapisem przycisku. Sam test wyścigu; produkcja nie ustawia. */
-    afterAlertButtonLock?: (info: { action: 'ack' | 'snooze' | 'undo'; alertId: string }) => void | Promise<void>;
+    afterAlertButtonLock?: (info: { action: 'ack' | 'snooze' | 'undo' | 'mute'; alertId: string }) => void | Promise<void>;
   };
 }

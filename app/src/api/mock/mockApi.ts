@@ -2296,6 +2296,7 @@ export class MockApi implements GlucoApi {
         },
       },
       recipients: a.recipients.map(normRecipient),
+      appEdit: a.appEdit !== false,
       items: people.map((s) => this.alertPerson(s.subscription.id)),
       history: a.history.filter((h) => people.some((p) => p.subscription.id === h.subscriptionId)).slice(0, 40),
     };
@@ -2854,6 +2855,16 @@ export class MockApi implements GlucoApi {
     d.test = { requestedAt: new Date(now).toISOString(), sentAt: d.test.sentAt };
     this.persist(this.db);
     return phoneView(d);
+  }
+
+  async setAlertsAppEdit(enabled: boolean): Promise<{ appEdit: boolean }> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const a = this.alertsDb();
+    a.appEdit = enabled;
+    this.persist(this.db);
+    return { appEdit: enabled };
   }
 
   async revokeAppDevice(id: string): Promise<void> {

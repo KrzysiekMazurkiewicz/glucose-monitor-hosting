@@ -581,6 +581,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     listAppDevices: (o) => get<AppDevicesDto>('/me/devices', o),
     testAppDevice: (id: string) => request<AppDeviceStatusDto>('POST', `/me/devices/${encodeURIComponent(id)}/test`, {}),
     revokeAppDevice: async (id: string) => { await request<void>('DELETE', `/me/devices/${encodeURIComponent(id)}`); },
+    setAlertsAppEdit: (enabled: boolean) => request<{ appEdit: boolean }>('PUT', '/me/alerts/app-edit', { body: { enabled } }),
     listGear: (o) => get<GearListDto>('/me/gear', o),
     setSupplyItem: (body, subscriptionId) => request<GearDto>('PUT', `/me/gear/item${subQ(subscriptionId)}`, { body }),
     addSupplyDelivery: (body, key, subscriptionId) => post<GearDto>(`/me/gear/delivery${subQ(subscriptionId)}`, body, key),

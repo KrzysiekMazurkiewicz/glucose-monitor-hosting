@@ -2154,6 +2154,8 @@ export interface AlertRuleDto {
   max: number;
   /** the condition holds right now (an episode is on) */
   active: boolean;
+  /** "Mute this alarm" from the phone app: the running episode does not repeat or escalate until it ends (missing on servers before it) */
+  muted?: boolean;
 }
 
 export interface AlertPersonDto {
@@ -2234,7 +2236,7 @@ export interface AlertDeliveryDto {
 
 /** One step on an alarm’s timeline (`GET /v1/me/alerts` history[].events), oldest first. */
 export interface AlertEventDto {
-  action: 'ack' | 'undo' | 'snooze' | 'delivered';
+  action: 'ack' | 'undo' | 'snooze' | 'mute' | 'delivered';
   /** recipient (delivered) or the clicker’s name, same text as `ackedBy` */
   by: string;
   /** set only when `action` is `delivered` */
@@ -2285,6 +2287,8 @@ export interface AlertsDto {
     };
   };
   recipients: AlertRecipientDto[];
+  /** phones with the GlucareHub app may change rules, thresholds and quiet hours (PUT /v1/me/alerts/app-edit, browser only); missing on servers before it = allowed */
+  appEdit?: boolean;
   items: AlertPersonDto[];
   history: AlertHistoryDto[];
 }

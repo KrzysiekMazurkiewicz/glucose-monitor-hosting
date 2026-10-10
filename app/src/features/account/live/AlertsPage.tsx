@@ -1,4 +1,4 @@
-import { BellRing, Copy, Mail, MessageCircle, MessageSquare, Plus, Send, Smartphone, Trash2 } from 'lucide-react';
+import { BellOff, BellRing, Copy, Mail, MessageCircle, MessageSquare, Plus, Send, Smartphone, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
@@ -196,7 +196,11 @@ function RuleRow({ p, r, lang, A, channels, onSaved, locked }: { p: AlertPersonD
             <b className="text-[1rem]">{name}</b>
             {r.free ? <span className="rounded-full bg-[#E4F4EC] px-2 py-0.5 text-[0.7rem] font-bold text-[#0B6B47] dark:bg-[#123A2C] dark:text-[#7FDCB5]">{A.free}</span> : null}
             {locked ? <span className="rounded-full bg-primary-soft px-2 py-0.5 text-[0.7rem] font-bold text-primary" data-testid="alert-rule-locked">{locked}</span> : null}
-            {r.active && r.enabled ? <span className="inline-flex items-center gap-1 rounded-full bg-[#FBF0DE] px-2 py-0.5 text-[0.7rem] font-bold text-[#8A4F06] dark:bg-[#3A2E14] dark:text-[#F2B45A]" data-testid="alert-active"><BellRing aria-hidden="true" className="h-3 w-3" />{A.activeNow}</span> : null}
+            {r.active && r.enabled ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#FBF0DE] px-2 py-0.5 text-[0.7rem] font-bold text-[#8A4F06] dark:bg-[#3A2E14] dark:text-[#F2B45A]" data-testid="alert-active">
+                {r.muted ? <BellOff aria-hidden="true" className="h-3 w-3" /> : <BellRing aria-hidden="true" className="h-3 w-3" />}{r.muted ? A.mutedNow : A.activeNow}
+              </span>
+            ) : null}
           </div>
           <p className="m-0 mt-0.5 text-[0.9rem] text-muted">{fill(A.desc[r.rule]!, { t: fmtThreshold(r, r.threshold, p.units, lang, A) })}{r.breaksQuiet ? ` ${A.breaksQuiet}.` : ''}</p>
         </div>
@@ -510,7 +514,7 @@ function testLine(P: AlertsText['phones'], t: PhoneTest, d: AppDeviceStatusDto, 
  * phones with the GlucareHub app (owner's request 10.10.2026: what runs on the phone must show on the account): what the server sees of each phone,
  * a test push the phone confirms, disconnecting. A server without GET /v1/me/devices (404, e.g. during a rollback) hides the card.
  */
-function AppPhones({ A, lang }: { A: AlertsText; lang: string }) {
+function AppPhones({ A, lang, appEdit, onChanged }: { A: AlertsText; lang: string; appEdit: boolean; onChanged: () => void }) {
   const P = A.phones;
   const api = useApi();
   const { toast } = useLive();
@@ -555,6 +559,11 @@ function AppPhones({ A, lang }: { A: AlertsText; lang: string }) {
       }
       setWait({ id: d.id, n: p.retryAfterSeconds ?? 30 });
     }
+  });
+  const setEdit = (enabled: boolean) => run(async () => {
+    await api.setAlertsAppEdit(enabled);
+    toast(enabled ? P.editOnDone : P.editOffDone);
+    onChanged();
   });
   const remove = (d: AppDeviceStatusDto) => {
     setRemoving(null);
@@ -632,6 +641,13 @@ function AppPhones({ A, lang }: { A: AlertsText; lang: string }) {
           })}
         </ul>
       )}
+      <div className="flex items-start gap-3 rounded-xl border border-border p-3" data-testid="alerts-app-edit">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <b className="text-[0.85rem]">{P.editH}</b>
+          <span className="text-[0.75rem] text-muted" data-testid="alerts-app-edit-state">{appEdit ? P.editOn : P.editOff}</span>
+        </div>
+        <Switch on={appEdit} label={P.editLabel} disabled={busy} onChange={(v) => void setEdit(v)} testId="alerts-app-edit-switch" />
+      </div>
       {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
       {removing ? <RemoveConfirm A={A} title={fill(P.removeH, { name: nameOf(removing) })} body={P.removeP} go={P.remove} onCancel={() => setRemoving(null)} onGo={() => remove(removing)} /> : null}
     </div>
@@ -818,7 +834,7 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
           {tg.available ? <Button variant="ghost" size="sm" onClick={() => void newLink()} disabled={busy} data-testid="alerts-add-telegram"><MessageCircle aria-hidden="true" className="h-4 w-4 text-[#229ED9]" />{A.addTelegram}</Button> : null}
         </div>
       )}
-      <AppPhones A={A} lang={lang} />
+      <AppPhones A={A} lang={lang} appEdit={d.appEdit !== false} onChanged={onChanged} />
       <PushCard d={d} A={A} onChanged={onChanged} />
       <div className="flex flex-col gap-1 border-t border-border pt-3" data-testid="alerts-sms">
         <span className="flex items-center gap-2 text-[0.9rem] font-bold"><MessageSquare aria-hidden="true" className="h-4 w-4 text-primary" />{A.smsH}</span>
@@ -897,7 +913,7 @@ function confirmedName(h: AlertHistoryDto): string | null {
 }
 
 function eventLine(e: AlertEventDto, A: AlertsText, time: string): string {
-  const tpl = e.action === 'ack' ? A.eventAck : e.action === 'undo' ? A.eventUndo : A.eventSnooze;
+  const tpl = e.action === 'ack' ? A.eventAck : e.action === 'undo' ? A.eventUndo : e.action === 'mute' ? A.eventMute : A.eventSnooze;
   const line = fill(tpl, { name: e.by, time });
   return e.via && e.via !== 'telegram' ? `${line} (${fill(A.via, { channel: channelName(e.via, A) })})` : line;
 }
