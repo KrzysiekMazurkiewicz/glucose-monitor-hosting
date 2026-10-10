@@ -2,8 +2,8 @@
 
 Wynik w ml/data/<osoba>/:
   known_at.json             zamrożone przedziały importu i opóźnienia (95. percentyl po imporcie), PLAN 2.3, wariant B
-  dataset-v1.parquet        siatka 5 min miesięcy rozwojowych: cechy, etykiety, znaczniki, fałd
-  dataset-v1.json           skrót sha256, liczby wierszy i kolumn, parametry, wersja kodu
+  dataset-v2.parquet        siatka 5 min okresu rozwojowego: cechy, etykiety, znaczniki, fałd
+  dataset-v2.json           skrót sha256, liczby wierszy i kolumn, parametry, wersja kodu
 Miesiące potwierdzenia budujemy dopiero w etapie 5 (PLAN 1.1): etykiety części rozwojowej widzą dane tylko do jej końca.
 """
 
@@ -43,6 +43,9 @@ class Prepared:
     src_class: dict
 
 
+DATASET = "dataset-v2"  # v1: rozwojowe do IV 2026; v2: do 9.10.2026, z cechami TCN v2 i etykietą na 60 min (PLAN 12 pkt 14)
+
+
 def prepare(entries, treatments, devicestatus, policy: nz.KnownAtPolicy) -> Prepared:
     cgm = nz.normalize_entries(entries, policy)
     tr = nz.normalize_treatments(treatments, policy)
@@ -70,6 +73,7 @@ def labels(prep: Prepared, grid_t: np.ndarray, *, horizon_ms: int = 30 * MIN, da
         "z1": z1_labels(grid_t, eps1, horizon_ms=horizon_ms), "z1_poziom2": z1_labels(grid_t, eps2, horizon_ms=horizon_ms),
         "z4_30": value_at(grid_t, t, v, 30 * MIN), "z4_60": value_at(grid_t, t, v, 60 * MIN),
         "wynik_nieznany": unknown, "w_epizodzie": in_episode(grid_t, eps1),
+        "z1_60": z1_labels(grid_t, eps1, horizon_ms=60 * MIN), "wynik_nieznany_60": unknown_outcome(grid_t, t, horizon_ms=60 * MIN),
         "po_zmianie_rezimu": regime_change_flag(grid_t, t, day_class),
     })  # fmt: skip
 
@@ -103,14 +107,6 @@ def policy_from(meta: dict, extra_delay_ms: dict | None = None) -> nz.KnownAtPol
     return nz.KnownAtPolicy(tuple(tuple(w) for w in meta["przedzialy_importu"]), dict(meta["opoznienie_ms"]), dict(extra_delay_ms or {}))
 
 
-def _month_bounds(month_from: str, month_to: str) -> tuple[int, int]:
-    y, m = map(int, month_from.split("-"))
-    start = int(dt.datetime(y, m, 1, tzinfo=nz.TZ).timestamp() * 1000)
-    y, m = map(int, month_to.split("-"))
-    nxt = dt.datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=nz.TZ)
-    return start, int(nxt.timestamp() * 1000) - 1
-
-
 def build(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     cfg = load_config(person)
     pdir = data_root / person
@@ -124,7 +120,7 @@ def build(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     policy = policy_from(ka)
     prep = prepare(raw["entries"], raw["treatments"], raw["devicestatus"], policy)
     split = Split.from_config(cfg)
-    dev_start, dev_end = _month_bounds(*split.dev)
+    dev_start, dev_end = split.dev_start_ms, split.dev_end_ms
     first = max(int(prep.cgm["t"].min()), dev_start)
     g = grid(first, dev_end)
     log(f"  siatka: {g.size} chwil ({split.dev[0]} … {split.dev[1]})")
@@ -136,19 +132,19 @@ def build(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     for f, _train, ev in split.fold_masks(g):
         df.loc[ev, "fald"] = f
     df["wiersz_treningowy"] = ~df["w_epizodzie"] & ~df["wynik_nieznany"] & df["cgm"].notna()
-    out = pdir / "dataset-v1.parquet"
+    out = pdir / f"{DATASET}.parquet"
     df.to_parquet(out, index=False)
     sha = hashlib.sha256(out.read_bytes()).hexdigest()
     syn = {k: float(np.mean(v)) if len(v) else None for k, v in (("entries", prep.cgm["synthetic"]), ("treatments", prep.tr["synthetic"]), ("devicestatus", prep.loop["synthetic"]))}
     meta = {
         "osoba": person, "utworzono": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "plik": out.name, "sha256": sha,
-        "wiersze": len(df), "kolumny": list(df.columns), "czesci": {"rozwojowe": list(split.dev), "potwierdzenie": "nie budowane do etapu 5 (PLAN 1.1)"},
+        "wiersze": len(df), "kolumny": list(df.columns), "czesci": {"rozwojowe": [split.dev[0], split.dev_end_date or split.dev[1]], "potwierdzenie": f"od {split.confirm_from}, prospektywnie, nie budowane" if split.confirm_from else "nie budowane do etapu 5 (PLAN 1.1)"},
         "wiersze_treningowe": int(df["wiersz_treningowy"].sum()), "z1_dodatnie": int(df.loc[df["wiersz_treningowy"], "z1"].sum()),
         "known_at": ka, "udzial_syntetycznych_known_at": syn,
         "manifest_eksportu_sha256": hashlib.sha256((pdir / "manifest.json").read_bytes()).hexdigest(),
         "commit_kodu": subprocess.run(["git", "-C", str(ML_DIR), "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True).stdout.strip(),
     }  # fmt: skip
-    (pdir / "dataset-v1.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    (pdir / f"{DATASET}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return meta
 
 

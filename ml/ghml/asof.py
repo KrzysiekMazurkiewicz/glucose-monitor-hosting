@@ -8,7 +8,7 @@ nie zależy od dokumentów, które dotrą później (test 1 z PLAN 9). Etykiety 
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -129,13 +129,31 @@ class LoopView:
         return merged
 
 
+PROFILE_SCHEDULES = ("sens", "carbratio", "basal")
+
+
+def _schedule(entries) -> tuple[np.ndarray, np.ndarray] | None:
+    """Harmonogram z profilu AAPS (`timeAsSeconds`, `value`) jako tablice posortowane po sekundzie doby."""
+    if not isinstance(entries, list):
+        return None
+    pts = sorted((int(e["timeAsSeconds"]), float(e["value"])) for e in entries
+                 if isinstance(e, dict) and e.get("timeAsSeconds") is not None and e.get("value") is not None)  # fmt: skip
+    if not pts:
+        return None
+    return np.array([a for a, _ in pts], dtype="int64"), np.array([b for _, b in pts], dtype=float)
+
+
 @dataclass
 class TreatmentsView:
-    """Wpisy terapii bez duplikatów, posortowane po czasie zdarzenia, z `known_at` (tablice numpy dla szybkich okien)."""
+    """Wpisy terapii bez duplikatów, posortowane po czasie zdarzenia, z `known_at` (tablice numpy dla szybkich okien).
+    Do tego profile obowiązujące z AAPS (`Note` z `profileJson`, rodzaj `effective_profile`) z harmonogramami."""
 
     t: np.ndarray
     known: np.ndarray
     cols: dict
+    prof_t: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype="int64"))
+    prof_known: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype="int64"))
+    profiles: list = field(default_factory=list)
 
     @classmethod
     def from_frame(cls, tr: pd.DataFrame) -> "TreatmentsView":
@@ -147,7 +165,16 @@ class TreatmentsView:
         cols = {n: d[n].to_numpy(dtype=float) for n in names}
         cols["kind"] = d["kind"].to_numpy(dtype=object)
         cols["reason"] = d["reason"].to_numpy(dtype=object)
-        return cls(d["t"].to_numpy(dtype="int64"), d["known"].to_numpy(dtype="int64"), cols)
+        prof_t, prof_known, profiles = [], [], []
+        if "profile" in d:
+            for r in d[d["kind"] == "effective_profile"].itertuples():
+                sch = {k: _schedule(r.profile.get(k)) for k in PROFILE_SCHEDULES} if isinstance(r.profile, dict) else {}
+                if sch and all(v is not None for v in sch.values()):
+                    prof_t.append(int(r.t))
+                    prof_known.append(int(r.known))
+                    profiles.append(sch)
+        return cls(d["t"].to_numpy(dtype="int64"), d["known"].to_numpy(dtype="int64"), cols,
+                   np.array(prof_t, dtype="int64"), np.array(prof_known, dtype="int64"), profiles)  # fmt: skip
 
     def window(self, now: int, lookback_ms: int) -> np.ndarray:
         """Indeksy wpisów ze zdarzeniem w [now − lookback, now] i `known_at` ≤ now."""
@@ -155,3 +182,10 @@ class TreatmentsView:
         hi = np.searchsorted(self.t, now, side="right")
         idx = np.arange(lo, hi)
         return idx[self.known[lo:hi] <= now]
+
+    def profile_at(self, now: int) -> dict | None:
+        """Profil obowiązujący w chwili `now`: najpóźniejszy (po czasie zdarzenia) ze zdarzeniem ≤ now i `known_at` ≤ now."""
+        i = int(np.searchsorted(self.prof_t, now, side="right")) - 1
+        while i >= 0 and self.prof_known[i] > now:
+            i -= 1
+        return self.profiles[i] if i >= 0 else None

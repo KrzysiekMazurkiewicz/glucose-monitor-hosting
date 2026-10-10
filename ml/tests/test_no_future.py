@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from ghml.build import features, labels, prepare
-from ghml.features import SEQ_CHANNELS, build_sequences, features_at, sequence_at
+from ghml.features import SEQ_CHANNELS, V2_STEPS, build_features, build_sequences, features_at, sequence_at, v2_matrix, v2_window_at, v2_windows
 from ghml.normalize import doc_known_at, event_time_ms
 
 from synth_ns import HOUR, POLICY, T0, make_docs
@@ -135,3 +135,37 @@ def test_tcn_sequence_traps_and_fast_path():
     assert (seq(FULL, T0 + 30 * HOUR)[ch["iob"]] != 0).any()
     g = np.arange(T0, T0 + 47 * HOUR, 300_000, dtype="int64")
     assert np.array_equal(build_sequences(g, FULL.cgm_view, FULL.tr_view, FULL.loop_view), np.stack([seq(FULL, int(t)) for t in g]))
+
+
+def test_profile_known_late_is_not_visible_before_upload():
+    t_change = T0 + 300 * 5 * 60_000  # nowy profil od tej chwili, wysłany 3 h później
+    before_upload = feats(FULL, t_change + HOUR)
+    assert before_upload["p_carbratio"] == 10.0 and before_upload["p_sens"] in (50.0, 55.0)
+    after_upload = feats(FULL, t_change + 3 * HOUR + 10 * 60_000)
+    assert after_upload["p_carbratio"] == 8.0 and after_upload["p_sens"] in (40.0, 45.0)
+    assert np.isnan(feats(FULL, T0 + 100 * 5 * 60_000)["p_sens"])  # przed pierwszym profilem
+
+
+def v2(prep, t):
+    return v2_window_at(prep.cgm_view, prep.loop_view, prep.tr_view, t)
+
+
+@pytest.mark.parametrize("t", [t for t in TIMES if t >= T0 + 4 * HOUR])
+def test_tcn_v2_window_does_not_see_documents_known_after_t(t):
+    want = v2(FULL, t)
+    kept = {c: [d for d in docs if (known(d, c) or 0) <= t] for c, docs in DOCS.items()}
+    assert np.array_equal(want, v2(prepare(kept["entries"], kept["treatments"], kept["devicestatus"], POLICY), t))
+    changed = {c: [d if (known(d, c) or 0) <= t else modify(d) for d in docs] for c, docs in DOCS.items()}
+    assert np.array_equal(want, v2(prepare(changed["entries"], changed["treatments"], changed["devicestatus"], POLICY), t))
+    cut = {c: [d for d in docs if (event_time_ms(d, c) or 0) <= t] for c, docs in DOCS.items()}
+    assert np.array_equal(want, v2(prepare(cut["entries"], cut["treatments"], cut["devicestatus"], POLICY), t))
+
+
+def test_tcn_v2_fast_windows_equal_direct_windows():
+    g = np.arange(T0, T0 + 47 * HOUR, 300_000, dtype="int64")
+    m = v2_matrix(build_features(g, FULL.cgm_view, FULL.loop_view, FULL.tr_view))
+    idx = np.arange(V2_STEPS - 1, g.size, 7)
+    fast = v2_windows(m, g, idx)
+    assert fast.shape == (idx.size, V2_STEPS, 22)
+    for k, i in enumerate(idx):
+        assert np.array_equal(fast[k], v2(FULL, int(g[i])))

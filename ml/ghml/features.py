@@ -147,7 +147,8 @@ def loop_features(view: LoopView, now: int, cgm: float) -> dict:
     return out
 
 
-TR_KEYS = ("carbs_3h", "bolus_normal_3h", "smb_30m", "min_since_carbs", "tt_active", "tt_target", "tt_activity", "tt_hypo", "tt_eating_soon")
+TR_KEYS = ("carbs_3h", "bolus_normal_3h", "smb_30m", "min_since_carbs", "tt_active", "tt_target", "tt_activity", "tt_hypo", "tt_eating_soon",
+           "ins_1h", "carb_2h")  # fmt: skip
 
 
 def treatment_features(view: TreatmentsView, now: int) -> dict:
@@ -158,6 +159,10 @@ def treatment_features(view: TreatmentsView, now: int) -> dict:
     out["bolus_normal_3h"] = float(np.nansum(c["bolus_normal"][i3])) if i3.size else 0.0
     i30 = view.window(now, 30 * MIN_MS)
     out["smb_30m"] = float(np.nansum(c["bolus_smb"][i30])) if i30.size else 0.0
+    i60 = view.window(now, 60 * MIN_MS)  # insulina z bolusów i SMB w ostatniej godzinie (TCN v2 właściciela, PLAN 6.1)
+    out["ins_1h"] = float(np.nansum(c["bolus_normal"][i60]) + np.nansum(c["bolus_smb"][i60])) if i60.size else 0.0
+    i2h = view.window(now, 2 * 3_600_000)
+    out["carb_2h"] = float(np.nansum(c["carbs"][i2h])) if i2h.size else 0.0
     i24 = view.window(now, DAY_MS)
     carb_idx = i24[np.nan_to_num(c["carbs"][i24]) > 0] if i24.size else i24
     out["min_since_carbs"] = (now - int(view.t[carb_idx[-1]])) / MIN_MS if carb_idx.size else CAP_MIN
@@ -176,10 +181,29 @@ def treatment_features(view: TreatmentsView, now: int) -> dict:
     return out
 
 
+PROFILE_KEYS = ("p_sens", "p_carbratio", "p_basal")
+
+
+def profile_features(view: TreatmentsView, now: int) -> dict:
+    """ISF, przelicznik węglowodanów i baza z profilu obowiązującego w chwili t (AAPS `Note` z `profileJson`, `known_at` ≤ t),
+    według godziny lokalnej (Europe/Warsaw, PLAN 11)."""
+    out = dict.fromkeys(PROFILE_KEYS, np.nan)
+    p = view.profile_at(now)
+    if p is None:
+        return out
+    lt = dt.datetime.fromtimestamp(now / 1000, TZ)
+    sec = lt.hour * 3600 + lt.minute * 60 + lt.second
+    for key, name in (("sens", "p_sens"), ("carbratio", "p_carbratio"), ("basal", "p_basal")):
+        secs, vals = p[key]
+        out[name] = float(vals[max(int(np.searchsorted(secs, sec, side="right")) - 1, 0)])
+    return out
+
+
 def features_at(now: int, cgm: CgmView, loop: LoopView, tr: TreatmentsView, src_class: dict | None = None) -> dict:
     f = {"t": now, **time_features(now), **cgm_features(cgm, now)}
     f.update(loop_features(loop, now, f["cgm"]))
     f.update(treatment_features(tr, now))
+    f.update(profile_features(tr, now))
     if src_class is not None:
         tt, _ = cgm.window(now, DAY_MS)
         last_src = cgm.src[np.searchsorted(cgm.t, tt[-1])] if tt.size else None
@@ -264,3 +288,43 @@ def build_sequences(grid_t: np.ndarray, cgm: CgmView, tr: TreatmentsView, loop: 
         out[i] = _sequence_entries(cgm, tr, now, steps)
         _fill_loop(out[i], vals[pos[i], 0], vals[pos[i], 1])
     return out
+
+
+# --- okno wejściowe TCN v2 właściciela (PLAN 6.1): 4 h po 5 min, każdy krok to cechy w chwili tego kroku ----------------
+
+V2_FEATURES = (  # (nazwa u właściciela, kolumna ghml, średnia, skala): normalizacja jak w jego tcn_v2.py
+    ("g", "cgm", 130.0, 50.0), ("a_iob", "iob", 0.0, 2.0), ("a_cob", "cob", 0.0, 30.0), ("a_iob_activity", "iob_activity", 0.0, 0.02),
+    ("a_rate", "enacted_rate", 0.0, 1.0), ("a_insulinReq", "insulin_req", 0.0, 0.5), ("a_targetBG", "target_bg", 100.0, 20.0),
+    ("p_sens", "p_sens", 80.0, 40.0), ("p_carbratio", "p_carbratio", 15.0, 10.0), ("p_basal", "p_basal", 0.5, 0.5),
+    ("ins_1h", "ins_1h", 0.0, 1.0), ("carb_2h", "carb_2h", 0.0, 20.0), ("tt", "tt_target", 100.0, 30.0), ("d1", "d5", 0.0, 5.0),
+    ("d3", "d15", 0.0, 15.0),
+)  # fmt: skip
+V2_MISSING = ("g", "a_iob", "ins_1h", "tt", "p_sens")
+V2_STEPS = 48
+
+
+def v2_matrix(df: pd.DataFrame) -> np.ndarray:
+    """Wiersze × 22 kanały: 15 cech znormalizowanych (brak → 0), 5 znaczników braku, pora doby (sin, cos)."""
+    cols = []
+    for name, col, m, s in V2_FEATURES:
+        v = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=np.float64)
+        cols.append(np.nan_to_num((v - m) / s))
+        if name in V2_MISSING:
+            cols.append(np.isnan(v).astype(np.float64))
+    cols += [df["hour_sin"].to_numpy(dtype=np.float64), df["hour_cos"].to_numpy(dtype=np.float64)]
+    return np.stack(cols, axis=1).astype(np.float32)
+
+
+def v2_window_at(cgm: CgmView, loop: LoopView, tr: TreatmentsView, now: int, steps: int = V2_STEPS) -> np.ndarray:
+    """Okno TCN v2 w chwili `now` (kroki × kanały): cechy `features_at` w chwilach now − 47·5 min … now. Każdy krok widzi tylko
+    dokumenty znane w swojej chwili (≤ now), więc okno nie widzi przyszłości (testy 1 i 2 w tests/test_no_future.py)."""
+    return v2_matrix(pd.DataFrame([features_at(int(s), cgm, loop, tr) for s in _step_ends(now, steps)]))
+
+
+def v2_windows(matrix: np.ndarray, grid_t: np.ndarray, idx: np.ndarray, steps: int = V2_STEPS) -> np.ndarray:
+    """To samo z gotowej macierzy wierszy ciągłej siatki 5 min (zbiór danych): okno wiersza i to wiersze i − 47 … i."""
+    g = np.asarray(grid_t, dtype="int64")
+    assert (np.diff(g) == STEP_MS).all(), "siatka musi być ciągła co 5 min"
+    idx = np.asarray(idx)
+    assert (idx >= steps - 1).all(), "za mało historii na pełne okno"
+    return matrix[idx[:, None] - (steps - 1 - np.arange(steps))[None, :]]
