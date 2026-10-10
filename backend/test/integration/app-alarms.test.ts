@@ -170,6 +170,33 @@ describe('alarm na telefon z aplikacją', () => {
   });
 });
 
+describe('dyżury z telefonem', () => {
+  it('właściciel na dyżurze z samym telefonem przejmuje alarm (telefon to pilny kanał); bez telefonu dyżur go nie bierze', async () => {
+    h = await createHarness({ env: ENV });
+    const push = new FakeAppPush();
+    h.ctx.appPush = push;
+    const a = await family(h);
+    await phone(h, a);
+    const owner = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.recipients.find((r: any) => r.isOwner).id as string;
+    const week = Array.from({ length: 7 }, () => ({ day: owner, night: owner }));
+    expect((await h.api('PUT', '/v1/me/shifts', { token: a.token, body: { enabled: true, urgentAll: false, escalateMin: 10, week } })).status).toBe(200);
+    await setReadings(h, a.instanceId, [120, 100, 80, 66]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const [row] = await logOf(h, a.instanceId, 'low');
+    expect(row.only_recipient).toBe(owner);
+    expect(push.sent.map((m) => [m.data.rule, m.data.body.includes('Masz dyżur')])).toEqual([['low', true]]);
+
+    // bez Firebase na serwerze (telefon nie ma nadawcy) właściciel bez innego pilnego kanału nie przejmuje dyżuru: alarm idzie od razu do wszystkich
+    h.ctx.appPush = undefined;
+    h.clock.advance(5 * 60_000);
+    await setReadings(h, a.instanceId, [55, 53, 52, 50]);
+    await evaluateAlerts(h.ctx);
+    const [urgent] = await logOf(h, a.instanceId, 'urgent_low');
+    expect(urgent.only_recipient).toBeNull();
+  });
+});
+
 describe('alarm testowy i akcje z aplikacji', () => {
   it('POST /v1/app/device/test-alarm: tylko push właściciela (bez Telegrama i e-maili); bez włączonych alarmów 409; przeglądarka 403', async () => {
     h = await createHarness({ env: ENV });

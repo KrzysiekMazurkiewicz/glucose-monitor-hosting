@@ -821,8 +821,9 @@ async function noDataSmsDue(ctx: Ctx, instanceId: string, since: Date, nowMs: nu
  */
 async function dutyFor(ctx: Ctx, accountId: string, route: Awaited<ReturnType<typeof alertRouting>> | undefined, rule: { rule: AlertRule; telegram: boolean; email: boolean; sms: boolean; push: boolean }, now: Date): Promise<string | null> {
   if (!route?.recipientId || (route.urgentAll && URGENT.has(rule.rule)) || !toRecipients(rule)) return null;
-  // niepotwierdzony numer nie jest kanałem (AUD-006): dyżurny tylko z nim nie przejmuje alarmu
-  return (await targetsOf(ctx.db, accountId, route.recipientId, kindsFor(ctx, { ...rule, email: false }), now)).length ? route.recipientId : null;
+  // niepotwierdzony numer nie jest kanałem (AUD-006): dyżurny tylko z nim nie przejmuje alarmu; urządzenie push bez nadawcy tutaj (przeglądarka bez
+  // Web Push na serwerze) też nie
+  return (await targetsOf(ctx.db, accountId, route.recipientId, kindsFor(ctx, { ...rule, email: false }), now)).some((t) => pushReachable(ctx, t)) ? route.recipientId : null;
 }
 
 /**
