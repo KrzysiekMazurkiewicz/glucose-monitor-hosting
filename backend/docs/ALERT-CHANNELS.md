@@ -89,6 +89,17 @@ only that device. The push service answering 404 / 410 deletes that device from 
 so push belongs to the owner only; the rest of the family uses Telegram, SMS and e-mail. The service worker `public/sw.js` is registered lazily,
 when the owner turns notifications on (`src/lib/push.ts`), never at app start.
 
+**Phones with the mobile app (plan-mobile.md B6/B7, 10.10.2026).** The owner's phones that turned alarms on in the app (`app_devices`: `alarms_enabled`,
+a Firebase token, a live session – `alarmPhoneSql`) are devices of the same owner's push channel: `targetsOf` expands it into one target per phone
+(`Target.phone`, key `<channelId>:app:<phoneId>`) before the browsers. Turning alarms on (`PUT /v1/app/device {alarmsEnabled: true}`) creates or
+re-enables the channel like a browser subscription. The orchestrator sends through Firebase (`ctx.appPush`, `appAlarmData`): the alarm text and value like
+Web Push, the buttons' labels and action token, the episode key (repeats, "X is on it" and the end of the alarm replace the same notification) and the
+receipt address. The push kind is available for a rule when the server has Web Push **or** Firebase, so phones get alarms on a server without VAPID keys.
+The phone confirms the receipt (`POST /v1/app/receipt`: `sent` → `delivered`; `provider_ref` = `app:<phoneId>`), acts from the notification with the
+token (`POST /v1/alerts/act`) or from the app's alarm screen (`POST /v1/app/alerts/{id}/act`, the owner through the push channel), and asks for a test
+that goes only to the owner's push devices (`POST /v1/app/device/test-alarm`). Firebase answering `gone` clears the phone's token (the app registers a
+new one at its next start). `noDevices` counts phones too; `GET /v1/me/alerts` reports them in `channels.push.phones`.
+
 **Endpoint policy (QA review of the push layer).** The server POSTs to every stored endpoint, so `PUT /v1/me/push-subscriptions` accepts only
 addresses of the browsers' push services (`src/domain/push-endpoint.ts`: `fcm.googleapis.com`, `*.push.services.mozilla.com`,
 `web.push.apple.com`, `*.notify.windows.com`; https, ASCII, no port, no user info) with keys of exactly 87 and 22 base64url characters, and keeps at

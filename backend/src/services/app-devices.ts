@@ -23,6 +23,8 @@ export interface AppDeviceStatus {
   lastSeenAt: string;
   /** cukier na blokadzie i widżet włączone (telefon ma token podglądu) */
   liveView: boolean;
+  /** alarmy na tym telefonie włączone w aplikacji (dzwoni przy alarmach, gdy ma też token Firebase) */
+  alarms: boolean;
   /** telefon zgłosił token Firebase */
   push: boolean;
   /** ostatni push „są nowe dane” albo test */
@@ -48,7 +50,7 @@ function view(d: Record<string, any>): AppDeviceStatus {
   return {
     id: d.id, label: d.label, platform: d.platform, role: d.role, appVersion: d.app_version, osVersion: d.os_version,
     createdAt: iso(d.created_at)!, lastSeenAt: iso(d.last_seen_at)!,
-    liveView: !!d.live_token_hash, push: !!d.push_token,
+    liveView: !!d.live_token_hash, alarms: !!d.alarms_enabled, push: !!d.push_token,
     lastPushAt: iso(d.test_sent_at && (!d.live_pushed_at || d.test_sent_at > d.live_pushed_at) ? d.test_sent_at : d.live_pushed_at),
     lastFetchAt: iso(d.live_fetched_at),
     lastPushReceivedAt: iso(d.push_received_at),

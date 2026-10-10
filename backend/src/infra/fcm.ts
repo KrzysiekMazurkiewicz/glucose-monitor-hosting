@@ -70,12 +70,12 @@ export class FcmSender implements AppPushSender {
     return this.access.token;
   }
 
-  async send(token: string, data: Record<string, string>, opts: { ttlSec: number; collapseKey: string; priority: 'high' | 'normal' }): Promise<AppPushResult> {
+  async send(token: string, data: Record<string, string>, opts: { ttlSec: number; collapseKey?: string; priority: 'high' | 'normal' }): Promise<AppPushResult> {
     const body = JSON.stringify({
       message: {
         token,
         data,
-        android: { priority: opts.priority === 'high' ? 'HIGH' : 'NORMAL', ttl: `${opts.ttlSec}s`, collapse_key: opts.collapseKey },
+        android: { priority: opts.priority === 'high' ? 'HIGH' : 'NORMAL', ttl: `${opts.ttlSec}s`, ...(opts.collapseKey ? { collapse_key: opts.collapseKey } : {}) },
       },
     });
     for (let attempt = 0; attempt < 2; attempt += 1) {

@@ -87,11 +87,14 @@ describe('the list of recipients and processors', () => {
     for (const lang of ['en', 'pl', 'de'] as const) for (const op of ['Google', 'Mozilla', 'Apple', 'Microsoft']) expect(LOCALES[lang].privacy_proc_webpush, `${lang}: ${op}`).toContain(op);
   });
 
-  it('what the policy says the mobile app gets through Firebase (a signal and the token, no glucose value) is what the backend sends, pinned by a backend test', () => {
+  it('what the policy says the mobile app gets through Firebase: the live signal without a glucose value (pinned by a backend test) and, with alarms on, the alarm content', () => {
     const sends = [...read('backend/src/services/app-live-push.ts').matchAll(/sender\.send\(d\.push_token, (\{[^}]*\})/g)].map((m) => m[1]);
     expect(sends).toEqual(["{ t: 'live' }", "{ t: 'live', test: '1' }"]);
     expect(read('backend/test/integration/app-live-push.test.ts')).toContain("data: { t: 'live' }, opts:");
     for (const lang of ['en', 'pl', 'de'] as const) expect(LOCALES[lang].privacy_proc_fcm, lang).toMatch(/Firebase/);
+    // alarmy na telefonie: treść jak Web Push (z wartością glikemii) – polityka mówi o tym w każdym języku
+    expect(read('backend/src/services/alerts.ts')).toMatch(/export function appAlarmData\(/);
+    expect([LOCALES.pl.privacy_proc_fcm, LOCALES.en.privacy_proc_fcm, LOCALES.de.privacy_proc_fcm].map((t) => /glikemii|glucose value|Glukosewert/.test(t))).toEqual([true, true, true]);
   });
 
   it('what the policy says an SMS contains is pinned by a backend test (no glucose value), and the person label is the instance name', () => {

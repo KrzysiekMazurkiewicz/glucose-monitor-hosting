@@ -11,10 +11,12 @@ import { ProblemError } from './errors.js';
  * Dyżury układa się z odbiorców, „Zajmuję się” / „Drzemka” działa z każdego kanału (przyciski w Telegramie i push, odpowiedź
  * „1” / „2” na SMS, link w e-mailu), a potwierdzenie z jednego kanału zatrzymuje ponowienia na wszystkich (alerts.ts).
  * Doręczenia są liczone per (alarm, kanał) w alert_deliveries – historia, kafelek Start i koszt SMS-ów per konto.
- * Push: urządzenia konta leżą TYLKO w push_subscriptions (services/push.ts, migracja 042). Kanał push w alert_channels to jeden wiersz
+ * Push: urządzenia konta to przeglądarki z push_subscriptions (Web Push, services/push.ts, migracja 042) i telefony z aplikacją, które włączyły
+ * alarmy (app_devices: `alarms_enabled`, token Firebase, żywa sesja; plan-mobile.md B6). Kanał push w alert_channels to jeden wiersz
  * odbiorcy-właściciela (`address` = PUSH_DEVICES_ADDRESS), który te urządzenia włącza / wyłącza i nosi ich błąd trwały; przy wysyłce
- * `targetsOf` rozwija go na urządzenia (`Target.device`). Osoba bez konta nie ma urządzeń, więc push ma tylko właściciel. Bez żadnego
- * urządzenia kanał zostaje z ustawieniami jako „bez urządzeń” (`noDevices`, AUD-026), a alarm zapisuje w historii pominięcie `no_devices`.
+ * `targetsOf` rozwija go na urządzenia (`Target.device` – przeglądarka, `Target.phone` – telefon). Osoba bez konta nie ma urządzeń, więc push ma
+ * tylko właściciel. Bez żadnego urządzenia kanał zostaje z ustawieniami jako „bez urządzeń” (`noDevices`, AUD-026), a alarm zapisuje w historii
+ * pominięcie `no_devices`.
  */
 
 export const CHANNEL_KINDS = ['telegram', 'sms', 'push', 'email'] as const;
@@ -35,6 +37,8 @@ export interface ChannelRow {
 export type VerifyStatus = 'verified' | 'pending' | 'grace' | 'lapsed' | 'unsubscribed';
 /** urządzenie push z push_subscriptions (endpoint i klucze szyfrowania zapisane przez PUT /v1/me/push-subscriptions) */
 export interface PushDevice { id: string; endpoint: string; p256dh: string; auth: string }
+/** telefon właściciela z aplikacją, który włączył alarmy (app_devices: żywa sesja i token Firebase; wysyłka przez FCM – ctx.appPush) */
+export interface AppPhone { id: string; push_token: string; label: string | null }
 /** `channel.address` kanału push (jeden na właściciela): znacznik „urządzenia konta z push_subscriptions”, nie adres */
 export const PUSH_DEVICES_ADDRESS = 'devices';
 /** odbiorca z kanałami, jak w GET /v1/me/alerts */
@@ -48,8 +52,8 @@ export interface RecipientView {
     verifyStatus: VerifyStatus; verifySentAt: Date | null; verifyDeadline: Date | null;
   }[];
 }
-/** cel wysyłki: kanał z odbiorcą (tylko włączone, bez kanałów po błędzie trwałym); push: jeden cel na urządzenie właściciela (`device`) */
-export interface Target { channel: ChannelRow; recipient: RecipientRow; device?: PushDevice }
+/** cel wysyłki: kanał z odbiorcą (tylko włączone, bez kanałów po błędzie trwałym); push: jeden cel na urządzenie właściciela (`device` albo `phone`) */
+export interface Target { channel: ChannelRow; recipient: RecipientRow; device?: PushDevice; phone?: AppPhone }
 
 // ------------------------------------------------------------------------------------------------ adresy
 
@@ -130,8 +134,9 @@ export async function loadRecipients(q: Queryable, accountId: string, now: Date)
     `SELECT * FROM alert_channels WHERE recipient_id = ANY($1::uuid[]) ORDER BY priority, ${KIND_ORDER_SQL}, created_at, id`,
     [rec.map((r) => r.id)],
   )).rows as ChannelRow[];
-  // kanał push zostaje po ostatnim urządzeniu (AUD-026): flaga „bez urządzeń” liczona z push_subscriptions, więc zawsze zgodna z urządzeniami konta
-  const noDevices = ch.some((c) => c.kind === 'push') && !(await q.query('SELECT 1 FROM push_subscriptions WHERE account_id=$1 LIMIT 1', [accountId])).rowCount;
+  // kanał push zostaje po ostatnim urządzeniu (AUD-026): flaga „bez urządzeń” liczona z push_subscriptions i telefonów z alarmami, więc zawsze zgodna z urządzeniami konta
+  const noDevices = ch.some((c) => c.kind === 'push') && !(await q.query('SELECT 1 FROM push_subscriptions WHERE account_id=$1 LIMIT 1', [accountId])).rowCount
+    && !(await countAlarmPhones(q, accountId, now));
   return rec.map((r) => ({
     id: r.id, name: r.name, enabled: r.enabled, createdAt: r.created_at, locale: r.locale, units: r.units, isOwner: r.is_owner,
     channels: ch.filter((c) => c.recipient_id === r.id).map((c) => ({
@@ -162,6 +167,7 @@ export async function targetsOf(q: Queryable, accountId: string, onlyRecipient: 
   )).rows as { channel: ChannelRow; recipient: RecipientRow }[];
   const out: Target[] = [];
   let devices: PushDevice[] | null = null;
+  let phones: AppPhone[] | null = null;
   for (const x of rows) {
     const channel = dates(x.channel, ['created_at', 'verified_at', 'failed_at', 'verify_sent_at', 'verify_deadline', 'unsubscribed_at']);
     const recipient = dates(x.recipient, ['created_at']);
@@ -172,10 +178,13 @@ export async function targetsOf(q: Queryable, accountId: string, onlyRecipient: 
     // kanał push właściciela = jego urządzenia; urządzenie należy do konta, więc push innego odbiorcy nie ma sensu (i nie powstaje)
     if (!recipient.is_owner) continue;
     devices ??= await pushDevicesOf(q, accountId);
+    phones ??= await alarmPhonesOf(q, accountId, now);
     if (opts.noDevices) {
-      if (!devices.length) out.push({ channel, recipient });
+      if (!devices.length && !phones.length) out.push({ channel, recipient });
       continue;
     }
+    // telefon z aplikacją przed przeglądarką: dzwoni jak budzik i potwierdza doręczenie
+    for (const phone of phones) out.push({ channel, recipient, phone });
     for (const device of devices) out.push({ channel, recipient, device });
   }
   return out;
@@ -184,6 +193,20 @@ export async function targetsOf(q: Queryable, accountId: string, onlyRecipient: 
 /** urządzenia konta z subskrypcją push, w kolejności dodania */
 export async function pushDevicesOf(q: Queryable, accountId: string): Promise<PushDevice[]> {
   return (await q.query('SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE account_id=$1 ORDER BY created_at, id', [accountId])).rows as PushDevice[];
+}
+
+/** SQL: telefon właściciela, który dostaje alarmy – włączone alarmy, token Firebase, żywa sesja (odłączony albo wylogowany telefon nie dzwoni); `d` = alias app_devices */
+export const alarmPhoneSql = (d: string, now: string) =>
+  `${d}.role = 'owner' AND ${d}.revoked_at IS NULL AND ${d}.alarms_enabled AND ${d}.push_token IS NOT NULL AND ${d}.refresh_expires_at > ${now}`;
+
+/** telefony konta z aplikacją, które dostają alarmy, w kolejności zalogowania */
+export async function alarmPhonesOf(q: Queryable, accountId: string, now: Date): Promise<AppPhone[]> {
+  return (await q.query(`SELECT d.id, d.push_token, d.label FROM app_devices d WHERE d.account_id=$1 AND ${alarmPhoneSql('d', '$2')} ORDER BY d.created_at, d.id`, [accountId, now])).rows as AppPhone[];
+}
+
+/** ile telefonów konta dostaje alarmy (GET /v1/me/alerts › channels.push.phones) */
+export async function countAlarmPhones(q: Queryable, accountId: string, now: Date): Promise<number> {
+  return (await q.query(`SELECT count(*)::int AS n FROM app_devices d WHERE d.account_id=$1 AND ${alarmPhoneSql('d', '$2')}`, [accountId, now])).rows[0]!.n as number;
 }
 function dates<T extends Record<string, any>>(o: T, keys: string[]): T {
   const out: Record<string, any> = { ...o };

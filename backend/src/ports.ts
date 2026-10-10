@@ -197,8 +197,11 @@ export type PushSendResult = { ok: true } | { ok: false; error: 'gone' | 'failed
 /** push do telefonu z aplikacją (FCM; plan-mobile.md, A9): `gone` = token telefonu nieważny (wywołujący go czyści) */
 export type AppPushResult = { ok: true } | { ok: false; error: 'gone' | 'failed' };
 export interface AppPushSender {
-  /** `data` = same krótkie pola (bez wartości cukru); `collapseKey` = nowsza wiadomość zastępuje czekającą; `ttlSec` = ile FCM trzyma ją dla telefonu offline */
-  send(token: string, data: Record<string, string>, opts: { ttlSec: number; collapseKey: string; priority: 'high' | 'normal' }): Promise<AppPushResult>;
+  /**
+   * `data` = krótkie pola-napisy: sygnał „są nowe dane” bez wartości cukru albo alarm z treścią jak w Telegramie (alerts.ts › appAlarmData); `collapseKey` = nowsza
+   * wiadomość zastępuje czekającą (bez klucza FCM trzyma każdą – alarmy); `ttlSec` = ile FCM trzyma ją dla telefonu offline
+   */
+  send(token: string, data: Record<string, string>, opts: { ttlSec: number; collapseKey?: string; priority: 'high' | 'normal' }): Promise<AppPushResult>;
 }
 export interface PushSender {
   /** `payload` = JSON (szyfrowany aes128gcm po stronie implementacji); `ttlSec` = jak długo usługa trzyma wiadomość dla offline */

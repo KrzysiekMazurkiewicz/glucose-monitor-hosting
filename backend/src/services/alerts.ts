@@ -13,9 +13,10 @@ import { alertRouting } from './shifts.js';
 import { applyModeToRules, closeStaleActivations, DEFAULT_SNOOZE_MIN, loadActiveMode, MODE_TUNABLE_RULES } from './mode-rules.js';
 import { TelegramApiError, type TelegramButton, type TelegramUpdate } from '../ports.js';
 import {
-  actBody, actionToken, CHANNEL_KINDS, channelBody, channelPatch, confirmDelivery, dropPushDevice, loadRecipients, monthStart, nextCreatedAt, normalizeAddress, parseActionToken, pushCanSend,
-  recipientBody, recordDelivery, SMS_OUTSIDE_LIMIT, smsAvailable, smsRepliesWork, smsSenderFor, smsSenderTakesReplies, smsUsage, targetsOf, unsubscribeToken, updateDeliveryByProvider,
-  type ChannelKind, type ChannelRow, type RecipientRow, type Target, type Units,
+  actBody, actionToken, CHANNEL_KINDS, channelBody, channelPatch, confirmDelivery, countAlarmPhones, dropPushDevice, ensurePushChannel, loadRecipients, monthStart, nextCreatedAt,
+  normalizeAddress, parseActionToken, pushCanSend, PUSH_DEVICES_ADDRESS, alarmPhoneSql, recipientBody, recordDelivery, SMS_OUTSIDE_LIMIT, smsAvailable, smsRepliesWork, smsSenderFor, smsSenderTakesReplies,
+  smsUsage, targetsOf, unsubscribeToken, updateDeliveryByProvider,
+  type AppPhone, type ChannelKind, type ChannelRow, type RecipientRow, type Target, type Units,
 } from './alert-channels.js';
 import { requestNewChannelVerification } from './alert-verify.js';
 import { countPushDevices } from './push.js';
@@ -85,15 +86,22 @@ export const toFamily = (r: { telegram: boolean; email: boolean; sms?: boolean; 
  * idzie do wszystkich jak dotąd. Dawniej `toFamily` liczyło też e-mail, więc reguła z samym e-mailem przy włączonych dyżurach dostawała `only_recipient` (QA Q8).
  */
 export const toRecipients = (r: { telegram: boolean; sms?: boolean; push?: boolean }) => r.telegram || !!r.sms || !!r.push;
-/** kanały, którymi reguła wychodzi teraz: włączone w regule i dostępne na serwerze (bot, Twilio z numerem, Web Push z kompletem kluczy); „koniec alarmu” nie idzie e-mailem */
+/**
+ * kanały, którymi reguła wychodzi teraz: włączone w regule i dostępne na serwerze (bot, Twilio z numerem, push: Web Push z kompletem kluczy albo
+ * Firebase dla telefonów z aplikacją); „koniec alarmu” nie idzie e-mailem
+ */
 function kindsFor(ctx: Ctx, r: { rule: string; telegram: boolean; email: boolean; sms: boolean; push: boolean }): ChannelKind[] {
   return [
     ...(r.telegram && ctx.telegram ? ['telegram' as const] : []),
     ...(r.sms && ctx.sms && smsAvailable(ctx.config) ? ['sms' as const] : []),
-    ...(r.push && ctx.push && pushCanSend(ctx.config) ? ['push' as const] : []),
+    ...(r.push && (webPushHere(ctx) || ctx.appPush) ? ['push' as const] : []),
     ...(r.email && r.rule !== 'resolved' ? ['email' as const] : []),
   ];
 }
+/** ten proces wysyła Web Push (orchestrator z kompletem kluczy VAPID) */
+const webPushHere = (ctx: Ctx) => !!ctx.push && pushCanSend(ctx.config);
+/** cel push ma tu nadawcę: telefon – Firebase (ctx.appPush), przeglądarka – Web Push; bez nadawcy cel znika z wysyłki (jak kanał bez rodzaju w regule) */
+const pushReachable = (ctx: Ctx, t: Target) => t.channel.kind !== 'push' || (t.phone ? !!ctx.appPush : webPushHere(ctx));
 const MIN = 60_000;
 const DAY = 86_400_000;
 const FRESH_MS = 15 * MIN;
@@ -514,7 +522,11 @@ export async function getAlerts(ctx: Ctx, accountId: string) {
       // `misconfigured`: zmienne kanału w env są niepełne albo błędne (QA Q14): kanał jest wtedy niedostępny, a panel mówi dlaczego
       // `replies`: nadawca odbiera odpowiedź „1” / „2” (numer, nie nazwa alfanumeryczna) – panel tylko wtedy ją obiecuje (PR-12)
       sms: { available: !!sms, misconfigured: !!ctx.config.channelIssues.sms, used: sms?.used ?? 0, limit: sms?.limit ?? 0, exhausted: !!sms && sms.used >= sms.limit, resetsAt: sms?.resetsAt ?? null, replies: !!sms && smsRepliesWork(ctx.config) },
-      push: { available: pushCanSend(ctx.config), misconfigured: !!ctx.config.channelIssues.push, publicKey: pushCanSend(ctx.config) ? ctx.config.push.publicKey : null, devices: await countPushDevices(ctx, accountId) },
+      // `phones`: telefony z aplikacją, które dostają alarmy (kanał push właściciela działa też bez Web Push na serwerze)
+      push: {
+        available: pushCanSend(ctx.config), misconfigured: !!ctx.config.channelIssues.push, publicKey: pushCanSend(ctx.config) ? ctx.config.push.publicKey : null,
+        devices: await countPushDevices(ctx, accountId), phones: await countAlarmPhones(ctx.db, accountId, now),
+      },
     },
     recipients,
     items: await Promise.all(list.map((p) => personView(ctx, p))),
@@ -727,8 +739,13 @@ export async function deleteChannel(ctx: Ctx, accountId: string, recipientId: st
  * POST /v1/me/alerts/test – test do wszystkich kanałów osoby (niepotwierdzone e-maile i SMS-y pominięte, AUD-006), wysłany od razu (nie czeka na tick); raz na minutę
  * na osobę i najwyżej ALERT_TEST_DAILY_LIMIT na dobę na konto (429 `test_daily_limit`). Sprawdzenie i zapis pod blokadą konta: równoległe żądania nie przejdą razem.
  */
-export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: string | undefined) {
+/**
+ * POST /v1/me/alerts/test – alarm testowy na wszystkie kanały osoby; `pushOnly` (POST /v1/app/device/test-alarm, „Wyślij alarm testowy” w aplikacji) – tylko push,
+ * czyli telefony i przeglądarki właściciela, bez Telegrama, SMS-a i e-maili rodziny. Te same limity (raz na minutę na osobę, `testsPerDay` na konto).
+ */
+export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: string | undefined, opts: { pushOnly?: boolean } = {}) {
   const p = await onePerson(ctx, accountId, subscriptionId);
+  const all = !opts.pushOnly;
   const now = ctx.clock.now();
   const r = await withTx(ctx.db, async (tx) => {
     await tx.query('SELECT 1 FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
@@ -743,14 +760,14 @@ export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: stri
       throw new ProblemError(429, 'test_daily_limit', `At most ${ctx.config.alertLimits.testsPerDay} tests a day`, { retryAfterSeconds: Math.max(1, Math.ceil(wait / 1000)) });
     }
     return (await tx.query(
-      `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, sms, push, status) VALUES ($1,'test',$2,NULL,true,true,true,true,'queued') RETURNING id`,
-      [p.instance_id, now],
+      `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, sms, push, status) VALUES ($1,'test',$2,NULL,$3,$3,$3,true,'queued') RETURNING id`,
+      [p.instance_id, now, all],
     )).rows[0] as { id: string };
   });
   // Wysyła orchestrator: tylko on ma bota, Twilio i klucz VAPID (runtime.ts). Proces bez żadnego nadawcy (API) zostawia test w kolejce do najbliższego
   // ticku – inaczej zamknąłby wiersz samym e-mailem właściciela, a test z panelu nigdy nie sprawdziłby Telegrama, SMS-a ani push-a. Proces z nadawcami
   // (testy, tryb jednoprocesowy) wysyła od razu.
-  if (ctx.telegram || ctx.sms || ctx.push) await deliverTestNow(ctx, String(r.id));
+  if (canSendHere(ctx)) await deliverTestNow(ctx, String(r.id));
   return { id: String(r.id), queued: true };
 }
 
@@ -1118,6 +1135,41 @@ export function pushPayload(ctx: Ctx, r: { id: string | number; rule: ClaimedRow
   };
 }
 
+/** doręczenie na telefon z aplikacją w alert_deliveries.provider_ref (potwierdzenie odbioru szuka po nim razem z id alarmu) */
+export const appDeliveryRef = (phoneId: string) => `app:${phoneId}`;
+
+/**
+ * Poziom alarmu na telefonie (kanały Androida): `critical` – bardzo niski cukier i brak danych (dzwoni jak budzik, pełny ekran), `alarm` – reszta reguł
+ * z przyciskami i test, `reminder` – sensor i bateria (zwykłe powiadomienie), `update` – koniec alarmu, „X zajmuje się” i notki (cicho).
+ */
+export type AppAlarmLevel = 'critical' | 'alarm' | 'reminder' | 'update';
+const appLevel = (rule: AlertRule | 'test' | 'resolved'): AppAlarmLevel =>
+  rule === 'resolved' ? 'update' : rule === 'test' ? 'alarm' : URGENT.has(rule) ? 'critical' : RULE_DEFS[rule].buttons ? 'alarm' : 'reminder';
+/** klucz epizodu na telefonie (tag powiadomienia): powtórzenia, eskalacja, „X zajmuje się” i koniec alarmu podmieniają to samo powiadomienie */
+const appAlarmKey = (r: { id: string | number; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null }) =>
+  r.rule === 'test' ? `test-${r.id}` : `a-${r.instance_id}-${r.rule === 'resolved' ? r.of_rule ?? 'low' : r.rule}`;
+
+/**
+ * Dane FCM alarmu dla telefonu z aplikacją (plan-mobile.md B6, decyzja właściciela 10.10.2026: aplikacja zastępuje SMS, więc treść niesie wartość cukru
+ * jak Telegram i Web Push). Tytuł, treść, przyciski i token akcji jak w Web Push (`pushPayload`, język i jednostka odbiorcy); `act` i `receipt` – adresy dla
+ * usługi telefonu (akcja z powiadomienia bez otwierania aplikacji, potwierdzenie odbioru), `dev` – telefon (do potwierdzenia). Wszystkie wartości to napisy (FCM).
+ */
+export function appAlarmData(ctx: Ctx, r: ClaimedRow, base: ReturnType<typeof messageBase>, channelId: string, phoneId: string, now: Date): Record<string, string> {
+  const web = pushPayload(ctx, r, base, channelId, now);
+  return {
+    t: 'alarm', v: '1', kind: r.rule === 'resolved' ? 'resolved' : r.rule === 'test' ? 'test' : 'alarm', level: appLevel(r.rule),
+    id: web.id, key: appAlarmKey(r), rule: r.rule === 'resolved' ? r.of_rule ?? 'low' : r.rule,
+    title: web.title, body: web.body, locale: web.locale, at: web.at,
+    token: web.token, act: web.act, receipt: `${ctx.config.publicApiUrl.replace(/\/$/, '')}/v1/app/receipt`, dev: phoneId,
+    ack: web.actions[0]?.title ?? '', snooze: web.actions[1]?.title ?? '',
+  };
+}
+
+/** notka dla telefonu (cicho): „X zajmuje się” podmienia powiadomienie alarmu (`key` epizodu) i ucisza dzwonienie; raport z nocy i inne – własny klucz */
+function appNoteData(o: { key: string; id: string; title: string; body: string; locale: 'pl' | 'en'; at: Date }): Record<string, string> {
+  return { t: 'alarm', v: '1', kind: 'note', level: 'update', id: o.id, key: o.key, title: o.title, body: o.body, locale: o.locale, at: o.at.toISOString() };
+}
+
 /** przycisk „Zajmuję się” z ważnością potwierdzenia tej reguły (Telegram, push) */
 const ackLabel = (loc: 'pl' | 'en', rule: ClaimedRow['rule']) => T(loc, `✋ Zajmuję się (${ackMinOf(rule)} min)`, `✋ On it (${ackMinOf(rule)} min)`);
 
@@ -1346,8 +1398,8 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
       );
     }
   };
-  /** klucz wyniku w `delivery.ch`: kanał, a przy push także urządzenie (kanał push właściciela rozwija się na jego urządzenia) */
-  const keyOf = (t: Target) => (t.device ? `${t.channel.id}:${t.device.id}` : t.channel.id);
+  /** klucz wyniku w `delivery.ch`: kanał, a przy push także urządzenie (kanał push właściciela rozwija się na jego przeglądarki i telefony) */
+  const keyOf = (t: Target) => (t.phone ? `${t.channel.id}:app:${t.phone.id}` : t.device ? `${t.channel.id}:${t.device.id}` : t.channel.id);
   const done = (t: Target, kind: ChannelKind, chOutcome: ChOutcome) => {
     d.ch[keyOf(t)] = chOutcome;
     const first = !d.kinds[t.recipient.id];
@@ -1360,7 +1412,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
   if (x && !over) {
     const kinds = kindsFor(ctx, r);
     await syncLegacyChats(ctx.db, x.account_id);
-    const targets = kinds.length ? await targetsOf(ctx.db, x.account_id, r.only_recipient, kinds, now) : [];
+    const targets = kinds.length ? (await targetsOf(ctx.db, x.account_id, r.only_recipient, kinds, now)).filter((t) => pushReachable(ctx, t)) : [];
     for (const t of targets) if (!order.includes(t.recipient.id)) order.push(t.recipient.id);
     // e-mail / SMS czekający na potwierdzenie adresu nic nie dostaje (AUD-006); w historii „pominięte – niepotwierdzony”, raz na wiersz
     const unconfirmed = kinds.filter((k) => k === 'sms' || k === 'email');
@@ -1461,6 +1513,24 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
           break;
         }
         case 'push': {
+          if (t.phone) {
+            // telefon z aplikacją (A4): alarm z wartością i przyciskami przez Firebase; telefon potwierdza odbiór (POST /v1/app/receipt → `delivered`)
+            const res = await ctx.appPush!.send(t.phone.push_token, appAlarmData(ctx, r, messageBase(xr, r.value), t.channel.id, t.phone.id, now), { ttlSec: PUSH_TTL_SEC, priority: 'high' });
+            if (res.ok) {
+              done(t, 'push', 'ok');
+              fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'push', name: t.recipient.name, status: 'sent', providerRef: appDeliveryRef(t.phone.id) });
+            } else if (res.error === 'gone') {
+              // Firebase nie zna już tego tokenu (aplikacja odinstalowana albo dane wyczyszczone): telefon przestaje dostawać alarmy, aż aplikacja zgłosi nowy token
+              d.ch[keyOf(t)] = 'gone';
+              await ctx.db.query('UPDATE app_devices SET push_token=NULL WHERE id=$1 AND push_token=$2', [t.phone.id, t.phone.push_token]);
+              fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'push', name: t.recipient.name, status: 'failed', error: 'gone' });
+            } else {
+              d.ch[keyOf(t)] = 'failed';
+              pending = true;
+              lastError = 'app_push_failed';
+            }
+            break;
+          }
           const dev = t.device!; // targetsOf rozwija kanał push właściciela na jego urządzenia z push_subscriptions
           const payload = pushPayload(ctx, r, messageBase(xr, r.value), t.channel.id, now);
           const res = await ctx.push!.send({ endpoint: dev.endpoint, p256dh: dev.p256dh, auth: dev.auth }, JSON.stringify(payload), { ttlSec: PUSH_TTL_SEC, urgency: r.rule === 'resolved' ? 'normal' : 'high' });
@@ -1867,8 +1937,14 @@ async function tellFamily(ctx: Ctx, log: ButtonLog, actor: { chatId?: string | n
         await ctx.telegram.send(t.channel.address, text, [], { html: true });
         break;
       case 'push': {
+        const noteLoc: 'pl' | 'en' = (t.recipient.locale ?? log.locale)?.startsWith('pl') ? 'pl' : 'en';
+        if (t.phone) {
+          if (!ctx.appPush) continue;
+          await ctx.appPush.send(t.phone.push_token, appNoteData({ key: appAlarmKey(log), id: String(log.id), title: plain, body: '', locale: noteLoc, at: now }), { ttlSec: PUSH_TTL_SEC, priority: 'high' });
+          continue;
+        }
         if (!ctx.push || !t.device) continue;
-        const payload = { v: 1, kind: 'note', id: String(log.id), tag: `alert-${log.id}`, title: plain, body: '', locale: (t.recipient.locale ?? log.locale)?.startsWith('pl') ? 'pl' : 'en', url: `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`, actions: [], renotify: false };
+        const payload = { v: 1, kind: 'note', id: String(log.id), tag: `alert-${log.id}`, title: plain, body: '', locale: noteLoc, url: `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`, actions: [], renotify: false };
         await ctx.push.send({ endpoint: t.device.endpoint, p256dh: t.device.p256dh, auth: t.device.auth }, JSON.stringify(payload), { ttlSec: PUSH_TTL_SEC, urgency: 'normal' });
         break;
       }
@@ -2196,8 +2272,8 @@ export async function actOnAlert(ctx: Ctx, o: { alertId: string; channelId: stri
   return { result: out.result, reason: out.reason, toast: toastOf(out, pl, log.mode_snooze_min ?? DEFAULT_SNOOZE_MIN, ackMinOf(log.rule)), by: who };
 }
 
-/** ten proces może wysyłać (bot, Twilio, Web Push): orchestrator i testy; API nie (runtime.ts) */
-const canSendHere = (ctx: Ctx) => !!(ctx.telegram || ctx.sms || ctx.push);
+/** ten proces może wysyłać (bot, Twilio, Web Push, Firebase): orchestrator i testy; API nie (runtime.ts) */
+const canSendHere = (ctx: Ctx) => !!(ctx.telegram || ctx.sms || ctx.push || ctx.appPush);
 
 async function queueFollowup(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 'undo', who: string, channelId: string, notify: boolean, now: Date) {
   await ctx.db.query(
@@ -2254,6 +2330,61 @@ export async function actWithToken(ctx: Ctx, b: z.infer<typeof actBody>) {
   if (!t) throw new ProblemError(401, 'invalid_token', 'The link has expired or is invalid');
   const r = await actOnAlert(ctx, { alertId: t.alertId, channelId: t.channelId, action: b.action });
   return { ok: r.result === 'ok', reason: r.reason, message: r.toast };
+}
+
+/** POST /v1/app/receipt: token akcji z treści alarmu (ten sam co przy przyciskach) i telefon, który go dostał */
+export const appReceiptBody = z.object({ token: z.string().min(20).max(200), device: z.string().uuid() }).strict();
+
+/**
+ * POST /v1/app/receipt – usługa Firebase w aplikacji potwierdza odbiór alarmu zaraz po jego przyjściu, także przy zamkniętej aplikacji (bez sesji: token
+ * akcji z treści alarmu, jak przycisk). Doręczenie na ten telefon przechodzi z `sent` na `delivered` (historia w panelu; podstawa pod SMS awaryjny, B11).
+ * Nieznany telefon albo doręczenie już potwierdzone (`delivered`, `confirmed`) – bez zmian i bez błędu (ponowienie z telefonu nic nie psuje).
+ */
+export async function appReceipt(ctx: Ctx, b: z.infer<typeof appReceiptBody>): Promise<void> {
+  const now = ctx.clock.now();
+  const t = parseActionToken(ctx.config.jwtSecret, b.token, now);
+  if (!t) throw new ProblemError(401, 'invalid_token', 'The alarm token has expired or is invalid');
+  await ctx.db.query(
+    `UPDATE alert_deliveries SET status='delivered', updated_at=$4 WHERE alert_id=$1 AND channel_id=$2 AND kind='push' AND provider_ref=$3 AND status='sent'`,
+    [t.alertId, t.channelId, appDeliveryRef(b.device), now],
+  );
+}
+
+/** kanał push właściciela konta (zakładany, gdy go nie ma – bez włączania wyłączonego): przez niego idą akcje z aplikacji, jak przycisk push */
+async function ownerPushChannel(ctx: Ctx, accountId: string, now: Date): Promise<string> {
+  const find = async () => (await ctx.db.query(
+    `SELECT c.id FROM alert_channels c JOIN alert_recipients r ON r.id = c.recipient_id WHERE r.account_id=$1 AND r.is_owner AND c.kind='push' AND c.address=$2 LIMIT 1`,
+    [accountId, PUSH_DEVICES_ADDRESS],
+  )).rows[0] as { id: string } | undefined;
+  const have = await find();
+  if (have) return have.id;
+  await withTx(ctx.db, (tx) => ensurePushChannel(tx, accountId, now));
+  return (await find())!.id;
+}
+
+/**
+ * POST /v1/app/alerts/{id}/act – „Zajmuję się” / „Drzemka” / „Cofnij” z ekranu alarmu w aplikacji (sesja telefonu właściciela). Ten sam rdzeń co przycisk push
+ * (`via` = push, potwierdza doręczenie push, notka „X zajmuje się” do reszty rodziny); kto kliknął = odbiorca-właściciel. Alarm innego konta = 404.
+ */
+export async function actFromApp(ctx: Ctx, accountId: string, alertId: string, action: 'ack' | 'snooze' | 'undo') {
+  const now = ctx.clock.now();
+  const own = /^\d{1,18}$/.test(alertId)
+    ? (await ctx.db.query('SELECT 1 FROM alert_log l JOIN instances i ON i.id = l.instance_id WHERE l.id=$1 AND i.account_id=$2', [alertId, accountId])).rowCount
+    : 0;
+  if (!own) throw new ProblemError(404, 'alert_not_found', 'No such alarm');
+  const r = await actOnAlert(ctx, { alertId, channelId: await ownerPushChannel(ctx, accountId, now), action });
+  return { ok: r.result === 'ok', reason: r.reason, message: r.toast };
+}
+
+/**
+ * POST /v1/app/device/test-alarm – „Wyślij alarm testowy” w aplikacji: test tylko kanałem push właściciela (jego telefony i przeglądarki), bez Telegrama, SMS-a
+ * i e-maili rodziny. Telefon, który prosi, musi mieć włączone alarmy i token Firebase – inaczej 409 `phone_alarms_off` (test nie miałby gdzie zadzwonić).
+ */
+export async function sendPhoneTestAlarm(ctx: Ctx, accountId: string, deviceId: string) {
+  const now = ctx.clock.now();
+  const ready = (await ctx.db.query(`SELECT 1 FROM app_devices d WHERE d.id=$1 AND d.account_id=$2 AND ${alarmPhoneSql('d', '$3')}`, [deviceId, accountId, now])).rowCount;
+  if (!ready) throw new ProblemError(409, 'phone_alarms_off', 'Turn on alarms on this phone first (and let the app register for push)');
+  return sendTest(ctx, accountId, undefined, { pushOnly: true });
 }
 
 /** okno, w którym „1” / „2” z numeru dotyczy ostatniego alarmu wysłanego na ten numer */
@@ -2350,6 +2481,12 @@ export async function notifyRecipients(ctx: Ctx, accountId: string, ids: string[
   for (const t of targets) {
     if (t.channel.kind === 'telegram' && ctx.telegram) {
       const res = await ctx.telegram.send(t.channel.address, msg.html, [], { html: true });
+      if (res.ok) n++;
+    } else if (t.channel.kind === 'push' && ctx.appPush && t.phone) {
+      const plain = msg.html.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+      const loc: 'pl' | 'en' = (t.recipient.locale ?? 'pl').startsWith('pl') ? 'pl' : 'en';
+      const body = plain.startsWith(msg.title) ? plain.slice(msg.title.length).trim() : plain;
+      const res = await ctx.appPush.send(t.phone.push_token, appNoteData({ key: `note-${accountId}`, id: `note-${ctx.clock.now().getTime()}`, title: msg.title, body, locale: loc, at: ctx.clock.now() }), { ttlSec: 6 * 3600, priority: 'normal' });
       if (res.ok) n++;
     } else if (t.channel.kind === 'push' && ctx.push && t.device) {
       const plain = msg.html.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');

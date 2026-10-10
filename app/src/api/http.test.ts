@@ -1091,7 +1091,7 @@ describe('HTTP adapter – phones with the app (openapi: /me/devices, /me/device
   it('GET the list with the server time, POST a test without a body, DELETE a phone; the id is encoded, the writes carry CSRF', async () => {
     const phone = {
       id: 'd 1', label: 'moto g86 5G', platform: 'android', role: 'owner', appVersion: '0.2.2', osVersion: '15', createdAt: '2026-10-08T10:00:00.000Z',
-      lastSeenAt: '2026-10-10T19:00:00.000Z', liveView: true, push: true, lastPushAt: null, lastFetchAt: null, lastPushReceivedAt: null,
+      lastSeenAt: '2026-10-10T19:00:00.000Z', liveView: true, alarms: true, push: true, lastPushAt: null, lastFetchAt: null, lastPushReceivedAt: null,
       notifications: null, batteryUnrestricted: null, pauseWhenUnused: null, widgets: null, test: { requestedAt: '2026-10-10T19:01:00.000Z', sentAt: null },
     };
     const list = { serverTime: '2026-10-10T19:01:00.000Z', items: [phone] };

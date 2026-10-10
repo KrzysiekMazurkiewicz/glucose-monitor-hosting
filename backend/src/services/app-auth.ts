@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import jwt from 'jsonwebtoken';
 import type { Ctx } from '../ctx.js';
 import { withTx, type Queryable } from '../db.js';
+import { ensurePushChannel } from './alert-channels.js';
 import { audit } from './audit.js';
 import { checkCustomerPassword, type Principal } from './auth.js';
 import { ProblemError } from './errors.js';
@@ -226,7 +227,7 @@ export interface AppDevicePatch {
   alarmsEnabled?: boolean;
 }
 
-/** PUT /v1/app/device: dane telefonu i (od B6) zgoda na alarmy; pola nieobecne zostają bez zmian */
+/** PUT /v1/app/device: dane telefonu i zgoda na alarmy (B6: włączenie zakłada kanał push właściciela); pola nieobecne zostają bez zmian */
 export async function updateAppDevice(ctx: Ctx, deviceId: string, p: AppDevicePatch): Promise<AppDeviceView> {
   const sets: string[] = [];
   const vals: unknown[] = [deviceId];
@@ -240,8 +241,11 @@ export async function updateAppDevice(ctx: Ctx, deviceId: string, p: AppDevicePa
   if (sets.length) {
     // token push przenosi się z odłączonego wiersza na nowy (ten sam telefon po ponownym zalogowaniu): stary wiersz go nie trzyma
     if (p.pushToken) await ctx.db.query('UPDATE app_devices SET push_token=NULL WHERE push_token=$1 AND id<>$2', [p.pushToken, deviceId]);
-    const r = await ctx.db.query(`UPDATE app_devices SET ${sets.join(', ')} WHERE id=$1 AND revoked_at IS NULL RETURNING id`, vals);
-    if (!r.rows[0]) throw new ProblemError(401, 'session_revoked', 'This phone is signed out: sign in again');
+    const r = await ctx.db.query(`UPDATE app_devices SET ${sets.join(', ')} WHERE id=$1 AND revoked_at IS NULL RETURNING id, account_id, role`, vals);
+    const row = r.rows[0] as { id: string; account_id: string; role: 'owner' | 'caregiver' } | undefined;
+    if (!row) throw new ProblemError(401, 'session_revoked', 'This phone is signed out: sign in again');
+    // alarmy na telefonie właściciela idą kanałem push właściciela (B6): włączenie zakłada go albo włącza z powrotem, jak zapis przeglądarki z push
+    if (p.alarmsEnabled && row.role === 'owner') await withTx(ctx.db, (tx) => ensurePushChannel(tx, row.account_id, ctx.clock.now()));
   }
   return getAppDevice(ctx, deviceId);
 }

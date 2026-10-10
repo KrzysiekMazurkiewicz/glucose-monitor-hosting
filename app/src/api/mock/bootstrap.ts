@@ -136,11 +136,11 @@ export function applyScenario(db: Db, names: string[]): Db {
         const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
         const idle = { requestedAt: null, sentAt: null };
         db.appDevices = [
-          { id: 'phone-moto', label: 'moto g86 5G', platform: 'android', role: 'owner', appVersion: '0.2.2', osVersion: '15', createdAt: ago(3 * 24 * 60), lastSeenAt: ago(2),
-            liveView: true, push: true, lastPushAt: ago(3), lastFetchAt: ago(1), lastPushReceivedAt: ago(3), notifications: true, batteryUnrestricted: false,
+          { id: 'phone-moto', label: 'moto g86 5G', platform: 'android', role: 'owner', appVersion: '0.3.0', osVersion: '15', createdAt: ago(3 * 24 * 60), lastSeenAt: ago(2),
+            liveView: true, alarms: true, push: true, lastPushAt: ago(3), lastFetchAt: ago(1), lastPushReceivedAt: ago(3), notifications: true, batteryUnrestricted: false,
             pauseWhenUnused: true, widgets: 1, test: idle },
           { id: 'phone-galaxy', label: 'Galaxy A55', platform: 'android', role: 'owner', appVersion: '0.2.1', osVersion: '14', createdAt: ago(9 * 24 * 60), lastSeenAt: ago(26 * 60),
-            liveView: true, push: true, lastPushAt: ago(5), lastFetchAt: ago(180), lastPushReceivedAt: null, notifications: true, batteryUnrestricted: true,
+            liveView: true, alarms: false, push: true, lastPushAt: ago(5), lastFetchAt: ago(180), lastPushReceivedAt: null, notifications: true, batteryUnrestricted: true,
             pauseWhenUnused: null, widgets: null, test: idle },
         ];
         break;

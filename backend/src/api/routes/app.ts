@@ -4,8 +4,9 @@ import type { Ctx } from '../../ctx.js';
 import { appLogout, getAppDevice, updateAppDevice } from '../../services/app-auth.js';
 import { authenticateLive, getLiveView, issueLiveToken, liveBearerToken, revokeLiveToken } from '../../services/app-live.js';
 import { touchLiveFetch } from '../../services/app-devices.js';
+import { actFromApp, sendPhoneTestAlarm } from '../../services/alerts.js';
 import { ProblemError } from '../../services/errors.js';
-import { appDevicePatch } from '../schemas.js';
+import { appAlertAct, appDevicePatch } from '../schemas.js';
 import { principalOf } from '../app.js';
 import { ipKey } from '../rate-budgets.js';
 import { resolvePrincipal } from '../session.js';
@@ -34,6 +35,16 @@ export async function registerAppRoutes(app: FastifyInstance, ctx: Ctx) {
   app.delete('/v1/app/device/live-token', async (req, reply) => {
     await revokeLiveToken(ctx, deviceOf(req));
     return reply.status(204).send();
+  });
+  // alarmy na telefonie (B6/B7): alarm testowy tylko na push właściciela i „Zajmuję się” / „Drzemka” / „Cofnij” z ekranu alarmu w aplikacji
+  app.post('/v1/app/device/test-alarm', async (req, reply) => {
+    const deviceId = deviceOf(req);
+    return reply.status(202).send(await sendPhoneTestAlarm(ctx, principalOf(req).accountId, deviceId));
+  });
+  app.post<{ Params: { id: string } }>('/v1/app/alerts/:id/act', async (req, reply) => {
+    deviceOf(req);
+    reply.header('cache-control', 'no-store');
+    return actFromApp(ctx, principalOf(req).accountId, req.params.id, appAlertAct.parse(req.body ?? {}).action);
   });
 }
 

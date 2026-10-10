@@ -176,7 +176,8 @@ function RuleRow({ p, r, lang, A, channels, onSaved, locked }: { p: AlertPersonD
   const name = A.names[r.rule]!;
   const put = (x: Partial<Pick<AlertRuleDto, 'enabled' | 'threshold' | 'telegram' | 'email' | 'sms' | 'push'>>) =>
     void save({ rules: [{ rule: r.rule, enabled: r.enabled, threshold: r.threshold, telegram: r.telegram, email: r.email, sms: r.sms ?? true, push: r.push ?? true, ...x }] });
-  const available: Record<AlertChannelKind, boolean> = { telegram: channels.telegram.available, email: true, sms: channels.sms?.available ?? false, push: channels.push?.available ?? false };
+  // push: Web Push on the server, or phones with the app that get alarms (they need no Web Push)
+  const available: Record<AlertChannelKind, boolean> = { telegram: channels.telegram.available, email: true, sms: channels.sms?.available ?? false, push: (channels.push?.available ?? false) || (channels.push?.phones ?? 0) > 0 };
   const chip = (ch: AlertChannelKind) => {
     const Icon = CHANNEL_ICON[ch];
     const on = ch === 'sms' ? r.sms ?? true : ch === 'push' ? r.push ?? true : r[ch];
@@ -592,6 +593,8 @@ function AppPhones({ A, lang }: { A: AlertsText; lang: string }) {
                       : link.at === null ? P.linkNever : fill(P.linkSilent, { ago: since(link.at) })}
                 </p>
                 <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[0.8rem]">
+                  <dt className="text-muted">{P.alarmsH}</dt>
+                  <dd className="m-0" data-testid="alerts-phone-alarms">{d.alarms ? <span className="text-ok">✓ {P.alarmsOn}</span> : <span className="text-muted">{P.alarmsOff}</span>}</dd>
                   <dt className="text-muted">{P.liveH}</dt>
                   <dd className="m-0" data-testid="alerts-phone-live">{d.liveView ? <span className="text-ok">✓ {P.liveOn}</span> : <span className="text-muted">{P.liveOff}</span>}</dd>
                   <dt className="text-muted">{P.pushH}</dt>
