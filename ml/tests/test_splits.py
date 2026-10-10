@@ -35,6 +35,18 @@ def test_config_v4_keys():
                   "target_bg": [100, 20], "basal_rel": [1, 1], "smb_krok": [0, 0.5], "carbs_krok": [0, 20]}
 
 
+def test_config_second_person_v4():
+    """osoba-testowa-2 (etap 0): ta sama granica dzienna i potwierdzenie prospektywne, kalendarz fałdów osoba-testowa-1
+    plus styczeń i luty 2026, bez fałdów częściowo widzianych."""
+    cfg = load_config("osoba-testowa-2")
+    s2 = Split.from_config(cfg)
+    assert s2.data_end_ms == S.data_end_ms and s2.confirm_from_ms == S.confirm_from_ms
+    assert s2.folds_tune == S.folds_tune[:1] + ("2026-01",) + S.folds_tune[1:]
+    assert s2.folds_clean == ("2026-02",) + S.folds_clean and s2.folds_descr == S.folds_descr
+    assert s2.partially_seen == () and cfg["known_at"]["percentyl"] == 95
+    assert cfg["skalowanie_tcn"] == CFG["skalowanie_tcn"]
+
+
 def test_data_end_is_end_of_day_warsaw():
     assert S.data_end_ms == CUT == day_end_ms("2026-10-09")
     assert S.confirm_from_ms == CUT + 1 == ms(2026, 10, 10)

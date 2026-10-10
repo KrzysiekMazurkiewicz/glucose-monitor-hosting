@@ -1,0 +1,38 @@
+# Konfiguracja osoba-testowa-2 (ml/PLAN.md 2.2, 2.3, 2.6 w wersji 4; TRENING.md 1.10). Etap 0, bez danych osoby.
+# Źródło: jednorazowy mongodump bazy spoza nocnej kopii (kontener mongo-new), za zgodą właściciela z 10.10.2026; w eksporcie tylko
+# dokumenty wstawione przed 10.10.2026 00:00 czasu polskiego (dane od tej chwili to potwierdzenie prospektywne, nietknięte).
+# Fałdy, B0-rodzina i skalowanie TCN: propozycja do etapu J, niezatwierdzona.
+osoba: osoba-testowa-2
+strefa: Europe/Warsaw            # dokumenty bez utcOffset; 9 z 10 profili ma Europe/Warsaw; wyjazdów nie wykrywamy
+known_at:
+  wariant: prawdziwe             # PLAN 2.3: srvCreated albo czas z _id; paczek importu nie ma (inwentaryzacja, sekcja 11)
+  percentyl: 95                  # build.py używa go tylko dla paczek importu; tu przedziałów importu brak
+podzial:                         # PLAN 2.6 (v4, TRENING.md 1.1, 1.2, 1.10)
+  rozwojowe: ["2025-08", "2026-10"]
+  rozwojowe_do_dnia: "2026-10-09"  # włącznie, koniec dnia Europe/Warsaw = data_end_ms; cięcie po czasie zdarzenia
+  potwierdzenie: {tryb: prospektywne, od_dnia: "2026-10-10"}
+  # propozycja: kalendarz fałdów osoba-testowa-1 (te same miesiące na tych samych poziomach) plus styczeń i luty 2026, których
+  # tam nie było; strojenia 114, czyste 100 epizodów poziomu 1
+  faldy_strojenia: ["2025-12", "2026-01", "2026-04", "2026-06", "2026-09"]
+  faldy_czyste: ["2026-02", "2026-03", "2026-05", "2026-07", "2026-08"]
+  faldy_opisowe: ["2025-11", "2026-10"]
+  faldy_czesciowo_widziane: []   # na tej osobie nie było eksperymentów pobocznych
+  walidacja_wewnetrzna_dni: 21
+  przerwa_dni: 1
+  okno_progu_dni_z_danymi: 90
+  pelny_miesiac_pokrycie: 0.5
+b0_rodzina: {low: 70, urgent_low: 54, fast_drop: false, tryby: []}  # domyślne GlucareHub; alarmów tej osoby nie znamy
+budzety: {dzien_na_dobe: 1, noc_na_tydzien: 2}
+margines_min: 5
+horyzont_min: 30
+# Stałe skalowania kanałów okna TCN (TRENING.md 4) jak u osoba-testowa-1; x' = (x - przesunięcie) / skala, nie liczone z danych
+skalowanie_tcn:
+  cgm: [140, 50]
+  d5: [0, 5]
+  iob: [0, 3]
+  cob: [0, 40]
+  iob_activity: [0, 0.02]
+  target_bg: [100, 20]
+  basal_rel: [1, 1]
+  smb_krok: [0, 0.5]
+  carbs_krok: [0, 20]
