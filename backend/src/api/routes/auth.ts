@@ -4,7 +4,8 @@ import {
   consumeEmailVerification, consumeEmailVerificationCode, consumeMagicLink, createAccount, issueToken, loginWithPassword, logout, requestMagicLink, resendEmailVerification,
 } from '../../services/auth.js';
 import { registrationLocale } from '../../i18n/locale-prefs.js';
-import { adminLoginBody, loginBody, magicLinkBody, magicVerifyBody, signupBody, verifyCodeBody } from '../schemas.js';
+import { appLogin, appLogout, appRefresh } from '../../services/app-auth.js';
+import { adminLoginBody, appLoginBody, appRefreshBody, loginBody, magicLinkBody, magicVerifyBody, signupBody, verifyCodeBody } from '../schemas.js';
 import { principalOf } from '../app.js';
 import { clearSessionCookies, issueCsrf, peekSessionAccount, startSession } from '../session.js';
 import { accountLimiter, accountThrottle, bodyEmail } from '../account-throttle.js';
@@ -69,9 +70,26 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, require
     return reply.status(202).send({ accepted: true });
   });
   app.post('/v1/auth/logout', { preHandler: requireValidSession }, async (req, reply) => {
-    await logout(ctx, principalOf(req).accountId); // token_version+1: wszystkie urządzenia
+    const p = principalOf(req);
+    // token aplikacji mobilnej: tylko ten telefon (B3a); przeglądarka: token_version+1 = wszystkie sesje przeglądarek konta, telefony zostają
+    if (p.via === 'app' && p.deviceId) await appLogout(ctx, p.deviceId);
+    else await logout(ctx, p.accountId);
     clearSessionCookies(ctx, reply);
     return reply.status(204).send();
+  });
+
+  // aplikacja mobilna (plan-mobile.md, B3a): logowanie hasłem z tymi samymi regułami i limitami co POST /v1/auth/login (per IP i licznik porażek per e-mail)
+  app.post('/v1/app/auth/login', { config: strict, ...loginPerAccount.hooks }, async (req, reply) => {
+    const b = appLoginBody.parse(req.body);
+    reply.header('cache-control', 'no-store');
+    return appLogin(ctx, b.email, b.password, b.device);
+  });
+  // odświeżanie co ~15 min z każdego telefonu: osobny, wyższy limit per IP (rodzina za jednym NAT-em ma kilka telefonów)
+  const refreshLimit = { rateLimit: { max: Math.max(60, rl.authMax), timeWindow: rl.strictWindow, keyGenerator: ipKey } };
+  app.post('/v1/app/auth/refresh', { config: refreshLimit }, async (req, reply) => {
+    const b = appRefreshBody.parse(req.body);
+    reply.header('cache-control', 'no-store');
+    return appRefresh(ctx, b.refreshToken);
   });
   // AUD-054: wyczerpany licznik porażek (wspólny z logowaniem klienta, więc wyczerpie go każdy, kto zna e-mail) nie zamyka właściciela panelu. Hasło i kod
   // są wtedy i tak sprawdzane, a przechodzi tylko komplet; każda porażka dostaje ten sam 429 co dotąd po tej samej pracy (argon2, te same operacje na

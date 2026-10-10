@@ -22,6 +22,10 @@ export interface Principal {
   /** `am` i `auth_time` (jak w OIDC) z tokenu; brak (token sprzed tej zmiany) = null i epoka – hasło bez obecnego zmienia tylko świeża sesja `email` (REAUTH_MINUTES) */
   am: AuthMethod | null;
   authAt: Date;
+  /** skąd sesja: przeglądarka (JWT w cookie albo Bearer) albo telefon z aplikacją (token `gha1.`, plan-mobile.md B3a); brak = przeglądarka */
+  via?: 'web' | 'app';
+  /** telefon (app_devices.id) przy `via: 'app'` */
+  deviceId?: string;
 }
 
 const DUMMY_HASH = '$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyZm8'; // wyrównanie czasu przy nieistniejącym koncie
@@ -71,11 +75,29 @@ export function sessionTokenSigned(ctx: { config: Pick<Ctx['config'], 'jwtSecret
   }
 }
 
-export async function loginWithPassword(ctx: Ctx, email: string, password: string, totp?: string, asAdmin = false) {
+/** konto z poprawnym hasłem (argon2 także dla nieistniejącego konta – ten sam czas odpowiedzi); bez sprawdzania roli */
+async function passwordAccount(ctx: Ctx, email: string, password: string) {
   const a = (await ctx.db.query('SELECT * FROM accounts WHERE lower(email)=lower($1) AND deleted_at IS NULL', [email])).rows[0];
   const ok = await verifyPassword(a?.password_hash ?? DUMMY_HASH, password);
   if (!a || !a.password_hash || !ok) throw new ProblemError(401, 'invalid_credentials', 'Invalid email or password');
+  return a;
+}
+
+/**
+ * Hasło klienta z regułami POST /v1/auth/login: admin tylko przez /v1/admin/login (2FA), konto z niepotwierdzonym adresem nie dostaje sesji (AUD-001).
+ * Wspólne dla logowania w przeglądarce i w aplikacji mobilnej (POST /v1/app/auth/login), żeby reguły się nie rozjechały. Zwraca wiersz konta.
+ */
+export async function checkCustomerPassword(ctx: Ctx, email: string, password: string) {
+  const a = await passwordAccount(ctx, email, password);
+  if (a.role === 'admin') throw new ProblemError(401, 'invalid_credentials', 'Invalid email or password'); // admin tylko przez /v1/admin/login (2FA)
+  // hasło ustawione przed potwierdzeniem adresu nie daje sesji (AUD-001): ktoś mógł zarejestrować cudzy adres; dopiero poprawne hasło dostaje ten kod
+  if (!a.email_verified_at) throw new ProblemError(403, 'email_not_verified', 'Confirm your e-mail address first – use the link we sent, or sign in with an e-mail link');
+  return a;
+}
+
+export async function loginWithPassword(ctx: Ctx, email: string, password: string, totp?: string, asAdmin = false) {
   if (asAdmin) {
+    const a = await passwordAccount(ctx, email, password);
     if (a.role !== 'admin' || !a.totp_enabled || !a.totp_secret_enc) throw new ProblemError(401, 'invalid_credentials', 'Invalid email or password');
     const secret = ctx.secretBox.decrypt(a.totp_secret_enc, `accounts.totp:${a.id}`);
     const step = totp ? verifyTotp(secret, totp, ctx.clock.now()) : null;
@@ -86,9 +108,7 @@ export async function loginWithPassword(ctx: Ctx, email: string, password: strin
     await audit(ctx.db, ctx.clock.now(), { actorType: 'admin', actorId: a.id, action: 'admin.login' });
     return { account: a, ...issueToken(ctx, a, true, 'pwd') };
   }
-  if (a.role === 'admin') throw new ProblemError(401, 'invalid_credentials', 'Invalid email or password'); // admin tylko przez /v1/admin/login (2FA)
-  // hasło ustawione przed potwierdzeniem adresu nie daje sesji (AUD-001): ktoś mógł zarejestrować cudzy adres; dopiero poprawne hasło dostaje ten kod
-  if (!a.email_verified_at) throw new ProblemError(403, 'email_not_verified', 'Confirm your e-mail address first – use the link we sent, or sign in with an e-mail link');
+  const a = await checkCustomerPassword(ctx, email, password);
   await audit(ctx.db, ctx.clock.now(), { actorType: 'customer', actorId: a.id, action: 'customer.login', entityType: 'account', entityId: a.id });
   return { account: a, ...issueToken(ctx, a, false, 'pwd') };
 }

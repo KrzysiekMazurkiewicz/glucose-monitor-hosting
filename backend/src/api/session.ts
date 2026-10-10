@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Ctx } from '../ctx.js';
 import { authenticate, authenticateSession, type Principal } from '../services/auth.js';
+import { APP_ACCESS_PREFIX, authenticateApp } from '../services/app-auth.js';
 import { ProblemError } from '../services/errors.js';
 
 /** Sesja: JWT w cookie httpOnly. CSRF: wzorzec double-submit (cookie `gh_csrf` czytelne dla JS + nagłówek `X-CSRF-Token`). */
@@ -59,6 +60,13 @@ export function clearSessionCookies(ctx: Ctx, reply: FastifyReply): void {
 
 const CSRF_RE = /^[A-Za-z0-9_-]{32,128}$/;
 
+/** token dostępu aplikacji mobilnej z nagłówka `Authorization: Bearer gha1.…` albo null (każdy inny nagłówek obsługuje dotychczasowa ścieżka) */
+export function appBearerToken(authz: string | undefined): string | null {
+  if (typeof authz !== 'string') return null;
+  const m = /^bearer\s+(\S+)\s*$/i.exec(authz);
+  return m && m[1]!.startsWith(APP_ACCESS_PREFIX) ? m[1]! : null;
+}
+
 /** GET /v1/auth/csrf: zwraca istniejący poprawny token z cookie (wiele kart nie unieważnia się nawzajem) albo losuje nowy. Cookie nie jest httpOnly (front czyta je lub używa wartości z body). */
 export function issueCsrf(ctx: Ctx, req: FastifyRequest, reply: FastifyReply): { csrfToken: string } {
   const existing = parseCookies(req.headers.cookie)[CSRF_COOKIE];
@@ -99,6 +107,9 @@ export async function peekSessionAccount(ctx: Ctx, req: FastifyRequest): Promise
  */
 export async function resolvePrincipal(ctx: Ctx, req: FastifyRequest): Promise<Principal> {
   const authz = req.headers.authorization;
+  // 0. telefon z aplikacją mobilną (`Bearer gha1.…`, plan-mobile.md B3a): zawsze, niezależnie od SESSION_BEARER_ENABLED, bez CSRF; błędy 401 `invalid_token` / `session_revoked`
+  const app = appBearerToken(authz);
+  if (app) return authenticateApp(ctx, app);
   if (authz && ctx.config.sessionBearerEnabled) return authenticate(ctx, authz);
   const cookies = parseCookies(req.headers.cookie);
   const token = cookies[SESSION_COOKIE];

@@ -36,6 +36,7 @@ ZGODNOSC_MIGRACJI='
 058_provider_cancellations.sql niezgodna stary kod nie wykonuje kolejki provider_cancellations: otwarte zlecenia czekają (w czasie cofnięcia klient po RODO, purge albo nieudanym zakładaniu może zostać obciążony, a purge po RODO nie czeka na anulowanie), a subskrypcji wstrzymanej przez nowy kod nie wznawia po udanym ponowieniu zakładania
 061_instance_reconcile_failures.sql zgodna stary kod nie czyta ani nie zapisuje reconcile_failures i reconcile_failed_at; sweep starego kodu znowu dokłada rec-sweep-<id>-<minuta>; po powrocie na nowy kod licznik liczy dalej, a udany reconcile go zeruje
 068_share_pin_escalation.sql zgodna stary kod nie czyta nowych kolumn; linki z 6-cyfrowym PIN-em zapisane przez nowy kod są dla niego nieotwieralne (przyjmuje tylko 4 cyfry, więc każda próba to zły PIN, link jest zamknięty a nie otwarty), zablokowany link wraca do zwykłych 5 prób na 15 min, a oczekujący w kolejce mail share_pin_blocked wyjdzie jako wiadomość bez treści (sam temat z nazwą marki); właściciel odwołuje taki link i tworzy nowy
+069_app_devices.sql zgodna nowa tabela; stary kod jej nie czyta i nie zna tras /v1/app/*, więc w czasie cofnięcia aplikacja na telefonie nie pobierze danych ani nie odświeży sesji (404 i 401 unauthorized), ale nie traci logowania; po powrocie telefony działają dalej bez ponownego logowania
 '
 
 # Kroki ręczne przed cofnięciem: ten sam warunek w SELECT (zapisz id) i w UPDATE; po powrocie na nowy kod włączasz dokładnie zapisane id.

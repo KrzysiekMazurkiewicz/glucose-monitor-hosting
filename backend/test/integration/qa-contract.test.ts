@@ -102,7 +102,14 @@ describe('QA R2: statuses 403/422 declared in openapi match real behaviour', () 
     // a ponowne wysłanie linku i kod z maila są akcjami sesji (403 csrf_invalid) – wszystkie deklarują 403
     const may403 = ['/v1/auth/logout', '/v1/auth/login', '/v1/auth/verify-email/resend', '/v1/auth/verify-email/code'];
     for (const p of may403.slice(1)) expect(Object.keys(spec.paths[p].post.responses), p).toContain('403');
-    for (const [m, p] of ops((p) => !p.startsWith('/v1/me') && !p.startsWith('/v1/admin/') && p !== '/v1/checkout' && !may403.includes(p))) expect(Object.keys(spec.paths[p][m].responses), `${m} ${p}`).not.toContain('403');
+    // aplikacja (B3a): logowanie telefonu daje 403 `email_not_verified` jak logowanie hasłem, a trasy telefonu z sesją przeglądarki 403
+    // `app_session_required` (oba sprawdza test/integration/app-auth.test.ts); odświeżanie sesji telefonu 403 nie daje
+    const app403 = [['post', '/v1/app/auth/login'], ['post', '/v1/app/auth/logout'], ['get', '/v1/app/device'], ['put', '/v1/app/device']] as const;
+    for (const [m, p] of app403) expect(Object.keys(spec.paths[p][m].responses), `${m} ${p}`).toContain('403');
+    const isApp403 = (m: string, p: string) => app403.some(([am, ap]) => am === m && ap === p);
+    for (const [m, p] of ops((p) => !p.startsWith('/v1/me') && !p.startsWith('/v1/admin/') && p !== '/v1/checkout' && !may403.includes(p))) {
+      if (!isApp403(m, p)) expect(Object.keys(spec.paths[p][m].responses), `${m} ${p}`).not.toContain('403');
+    }
   });
   it('422 validation_error for non-uuid :id on suspend/resume/unsuspend/retry-provisioning/mark-refunded; non-numeric id on webhooks resolve; all declared', async () => {
     h = await createHarness();
