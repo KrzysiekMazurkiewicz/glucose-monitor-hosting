@@ -1,6 +1,7 @@
 """Inwentaryzacja: importy, opóźnienia, cięcie, wykrywalny efekt, struktura bez wartości, kalendarz i cały raport na małych danych."""
 
 import datetime as dt
+import json
 from collections import Counter
 
 import numpy as np
@@ -168,6 +169,65 @@ def test_build_report_end_to_end(tmp_path):
     assert summary["epizody"]["l1"] == 1 and summary["epizody"]["l2"] == 0
     assert summary["okres"] == ["2025-10-01", "2025-10-04"]
     assert "60" not in md.split("## Aneks A.")[1].split("## Aneks B.")[0]  # struktura bez wartości odczytów
+    assert "## 11." in md and "## 12." in md and "## 13." not in md  # bez osoby odniesienia nie ma zestawienia
+    assert all(v["werdykt"].startswith("prawdziwe") for v in summary["known_at_werdykt"].values())  # dane „na żywo”, bez importu
+
+
+def test_report_compares_with_reference_person(tmp_path):
+    """Zestawienie z osobą odniesienia tylko z jej zagregowanych plików; opóźnienia obok jej p95."""
+    pz = ex.Pseudonymizer(b"\x03" * 32, ex.forbidden_pattern(["ns_zuzia"]))
+    person_dir = tmp_path / "osoba-test"
+    ex.run_export(tiny_db(), person="osoba-test", out_dir=person_dir, pz=pz, source={"opis": "test"}, log=lambda _m: None)
+    ref = tmp_path / "osoba-ref"
+    ref.mkdir()
+    (ref / "inventory.json").write_text(json.dumps({
+        "osoba": "osoba-ref", "okres": ["2025-08-01", "2025-09-30"], "importy": {"entries": 1, "treatments": 1, "devicestatus": 0},
+        "miesiace": [{"miesiac": "2025-08", "czesciowy": False, "l1": 10, "l1_noc": 4, "l2": 2, "zrodlo": "dexcom-g6", "pokrycie_x": 0.9, "dni_x": 31},
+                     {"miesiac": "2025-09", "czesciowy": False, "l1": 20, "l1_noc": 6, "l2": 1, "zrodlo": "dexcom-g6", "pokrycie_x": 0.8, "dni_x": 30}]}))
+    (ref / "known_at.json").write_text(json.dumps({"opoznienie_ms": {"entries": 60_000, "treatments": 120_000, "devicestatus": 60_000}}))
+    md, summary = inv.build_report("osoba-test", inv.load(person_dir), person_dir, None, charts=False, reference=ref)
+    assert "## 13. Zestawienie z osoba-ref" in md
+    sec = md.split("## 13.")[1].split("## Aneks A.")[0]
+    assert "30 / 3" in sec and "15,0" in sec  # epizody poziomu 1 / 2 i średnio 15 na pełny miesiąc u osoby odniesienia
+    d = {r["kolekcja"]: r for r in summary["opoznienia_wzgledem_odniesienia"]}
+    assert d["entries"]["p95_odniesienia"] == 1.0 and 0.0 <= d["entries"]["ponad_p95_odniesienia"] <= 1.0
+    assert d["entries"]["n"] == 3 * 288 and abs(d["entries"]["p50"] - 0.75) < 1e-9  # w tiny_db każdy odczyt wstawiony 45 s po pomiarze
+    assert summary["grupa_abc"]["glowna"] == "C" and summary["odniesienie"] == "osoba-ref"
+
+
+def _loaded(days: int, loop_days: set, manual_days: set, cgm_days: set):
+    t0 = T0
+    e = pd.DataFrame({"t": [t0 + d * 86_400_000 + 3_600_000 for d in sorted(cgm_days)]})
+    ds = pd.DataFrame({"t": [t0 + d * 86_400_000 + 3_600_000 for d in sorted(loop_days)], "openaps": True, "suggested": True, "loop": False})
+    tr = pd.DataFrame({"t": [t0 + d * 86_400_000 + 3_600_000 for d in sorted(manual_days)], "insulin": 2.0, "is_smb": False, "carbs": np.nan})
+    months = inv.Months.from_days(dt.datetime.fromtimestamp(t0 / 1000, inv.nz.TZ).date(), dt.datetime.fromtimestamp((t0 + (days - 1) * 86_400_000) / 1000, inv.nz.TZ).date())
+    L = inv.Loaded({}, e, tr, ds, pd.DataFrame(), pd.DataFrame(), {})
+    return e, L, months
+
+
+def test_group_abc_uses_last_14_days():
+    days = 40
+    # pętla przez pierwsze 20 dni, potem tylko ręczne wpisy, CGM cały czas
+    e, L, months = _loaded(days, set(range(20)), set(range(20, days)), set(range(days)))
+    g = inv.group_abc(e, L, months)
+    daily = []
+    for r in g.itertuples():
+        daily.append((r.miesiac, r.C, r.B, r.A))
+    tot_days = g["dni"].sum()
+    share = {k: float((g[k] * g["dni"]).sum() / tot_days) for k in ("C", "B", "A", "brak")}
+    # dni 0–5: za mało historii (brak); C od 7. dnia z pętlą do dnia, w którym w oknie zostaje < 7 dni pętli; potem B
+    assert abs(share["brak"] - 6 / days) < 1e-9
+    assert share["C"] > 0.3 and share["B"] > 0.3 and share["A"] == 0.0
+    assert abs(sum(share.values()) - 1) < 1e-9
+
+
+def test_known_at_verdict_import_share():
+    frames = {"entries": pd.DataFrame({"known": np.arange(100.0), "known_src": ["_id"] * 100})}
+    clusters = {"entries": pd.DataFrame({"rodzaj": ["import", "zaległa wysyłka"], "n": [80, 5]})}
+    v = inv.known_at_verdict(frames, clusters)["entries"]
+    assert v["werdykt"] == "po imporcie" and v["udzial_importu"] == 0.8 and v["srvCreated"] == 0.0
+    clusters["entries"] = pd.DataFrame({"rodzaj": ["import"], "n": [3]})
+    assert inv.known_at_verdict(frames, clusters)["entries"]["werdykt"].startswith("prawdziwe")
 
 
 def test_cut_ignores_months_without_data():

@@ -937,7 +937,102 @@ def mode_label(r: pd.Series, loop_share: float) -> str:
     return "mieszany / niejasny"
 
 
-def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None, charts: bool = True) -> tuple[str, dict]:
+# --- kolejne osoby (etap 0 osoby 2): prawdziwość known_at, opóźnienia wobec osoby odniesienia, grupa A/B/C, zestawienie
+
+LIVE_MAX_IMPORT_SHARE, IMPORTED_MIN_SHARE = 0.05, 0.5
+GROUP_WINDOW_DAYS, GROUP_MIN_DAYS = 14, 7
+
+
+def known_at_verdict(frames: dict[str, pd.DataFrame], clusters: dict[str, pd.DataFrame]) -> dict[str, dict[str, Any]]:
+    """Czy czasy wstawienia są prawdziwe: udział dokumentów z paczek importu i z `srvCreated` na kolekcję."""
+    out = {}
+    for c, df in frames.items():
+        n = int(df["known"].notna().sum())
+        cl = clusters[c]
+        imp = int(cl.loc[cl["rodzaj"] == "import", "n"].sum()) if len(cl) else 0
+        share = imp / n if n else float("nan")
+        verdict = ("brak dokumentów" if not n else "prawdziwe (dane na żywo)" if share < LIVE_MAX_IMPORT_SHARE
+                   else "po imporcie" if share >= IMPORTED_MIN_SHARE else "mieszane: część po imporcie")  # fmt: skip
+        out[c] = {"dokumenty": n, "z_importu": imp, "udzial_importu": share, "srvCreated": float((df["known_src"] == "srvCreated").mean()) if n else float("nan"),
+                  "werdykt": verdict}  # fmt: skip
+    return out
+
+
+def delay_vs_reference(frames: dict[str, pd.DataFrame], import_end: int | None, ref_ms: dict[str, Any]) -> list[dict[str, Any]]:
+    """Rozkład opóźnień dokumentów z prawdziwym `known_at` (po ostatnim imporcie albo wszystkich, gdy importu nie było)
+    obok 95. percentyla przyjętego dla osoby odniesienia (`known_at.json`, wariant B z PLAN 2.3)."""
+    rows = []
+    for c, df in frames.items():
+        x = df[df["known"].notna() & df["t"].notna()]
+        if import_end is not None:
+            x = x[x["known"].astype("int64") > import_end]
+        lat = ((x["known"].astype("int64") - x["t"].astype("int64")) / MIN).to_numpy(dtype=float)
+        ref = ref_ms.get(c)
+        ref_min = float(ref) / MIN if ref is not None else float("nan")
+        q = np.percentile(lat, [50, 90, 95, 99]) if lat.size else [float("nan")] * 4
+        rows.append({"kolekcja": c, "n": int(lat.size), "p50": float(q[0]), "p90": float(q[1]), "p95": float(q[2]), "p99": float(q[3]),
+                     "p95_odniesienia": ref_min, "ponad_p95_odniesienia": float((lat > ref_min).mean()) if lat.size and np.isfinite(ref_min) else float("nan"),
+                     "ponad_15min": float((lat > 15).mean()) if lat.size else float("nan")})  # fmt: skip
+    return rows
+
+
+def group_abc(d: pd.DataFrame, L: Loaded, months: Months, window: int = GROUP_WINDOW_DAYS, min_days: int = GROUP_MIN_DAYS) -> pd.DataFrame:
+    """Grupa A/B/C (research/ml-podpowiedzi.md 4) na każdy dzień z ostatnich `window` dni, jak w produkcie: C, gdy decyzje pętli
+    (devicestatus z `openaps.suggested` albo `loop`) były w co najmniej `min_days` dniach; inaczej B, gdy tyle dni miało ręczne
+    wpisy terapii (insulina inna niż SMB albo węglowodany); inaczej A, gdy tyle dni miało odczyty CGM. Miesięcznie: udział dni."""
+    days = pd.date_range(months.first_day, months.last_day, freq="D").date
+    idx = {x: i for i, x in enumerate(days)}
+
+    def flags(ts: pd.Series) -> np.ndarray:
+        f = np.zeros(len(days), dtype=bool)
+        for x in set(local_day_series(ts.astype("int64"))) if len(ts) else ():
+            if x in idx:
+                f[idx[x]] = True
+        return f
+
+    ds, tr = L.devicestatus, L.treatments
+    loop = ds.loc[(ds["openaps"].eq(True) & ds["suggested"].eq(True)) | ds["loop"].eq(True), "t"].dropna() if len(ds) else pd.Series(dtype="int64")
+    ins = pd.to_numeric(tr["insulin"], errors="coerce") if len(tr) else pd.Series(dtype=float)
+    manual_ins = tr.loc[(ins > 0) & ~tr["is_smb"].eq(True), "t"].dropna() if len(tr) else pd.Series(dtype="int64")
+    carbs = tr.loc[pd.to_numeric(tr["carbs"], errors="coerce") > 0, "t"].dropna() if len(tr) else pd.Series(dtype="int64")
+    f_cgm, f_loop, f_ins, f_carbs = flags(d["t"]), flags(loop), flags(manual_ins), flags(carbs)
+    f_ther = f_ins | f_carbs
+
+    def roll(f: np.ndarray) -> np.ndarray:
+        c = np.r_[0, np.cumsum(f)]
+        i = np.arange(len(f))
+        return c[i + 1] - c[np.maximum(i + 1 - window, 0)]
+
+    rl, rt, rc = roll(f_loop), roll(f_ther), roll(f_cgm)
+    grp = np.where(rl >= min_days, "C", np.where(rt >= min_days, "B", np.where(rc >= min_days, "A", "-")))
+    df = pd.DataFrame({"miesiac": [x.strftime("%Y-%m") for x in days], "grupa": grp, "cgm": f_cgm, "petla": f_loop, "insulina_reczna": f_ins, "wegle": f_carbs})
+    out = df.groupby("miesiac").agg(dni=("grupa", "size"), C=("grupa", lambda g: float((g == "C").mean())), B=("grupa", lambda g: float((g == "B").mean())),
+                                    A=("grupa", lambda g: float((g == "A").mean())), brak=("grupa", lambda g: float((g == "-").mean())),
+                                    dni_petla=("petla", "mean"), dni_insulina_reczna=("insulina_reczna", "mean"), dni_wegle=("wegle", "mean"))  # fmt: skip
+    return out.reset_index()
+
+
+def reference_summary(ref_dir: Path) -> dict[str, Any] | None:
+    """Zagregowane liczby osoby odniesienia z jej `inventory.json` i `known_at.json` (bez danych surowych)."""
+    inv_path = ref_dir / "inventory.json"
+    if not inv_path.exists():
+        return None
+    inv = json.loads(inv_path.read_text(encoding="utf-8"))
+    ka_path = ref_dir / "known_at.json"
+    ka = json.loads(ka_path.read_text(encoding="utf-8")) if ka_path.exists() else {}
+    ms = inv.get("miesiace", [])
+    full = [x for x in ms if not x.get("czesciowy")]
+    l1 = sum(x.get("l1", 0) for x in ms)
+    hours = sum((x.get("pokrycie_x") or 0) * (x.get("dni_x") or 0) * 24 for x in ms)
+    src = pd.Series({x["miesiac"]: x.get("zrodlo") for x in ms})
+    return {"osoba": inv.get("osoba"), "okres": inv.get("okres"), "miesiecy": len(ms), "pelnych": len(full), "l1": l1, "l2": sum(x.get("l2", 0) for x in ms),
+            "l1_noc": sum(x.get("l1_noc", 0) for x in ms), "l1_na_miesiac_pelny": float(np.mean([x.get("l1", 0) for x in full])) if full else float("nan"),
+            "l1_na_100h": l1 / hours * 100 if hours else float("nan"), "zrodla": runs_text(src) if len(src) else "–",
+            "importy": inv.get("importy"), "opoznienie_ms": ka.get("opoznienie_ms", {}), "grupa_abc": inv.get("grupa_abc"),
+            "pokrycie_cgm": float(np.mean([x.get("pokrycie_x") or 0 for x in full])) if full else float("nan")}  # fmt: skip
+
+
+def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None, charts: bool = True, reference: Path | None = None) -> tuple[str, dict]:
     m = L.manifest
     d = cgm_series(L.entries)
     if d.empty:
@@ -1285,6 +1380,57 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
             w("")
 
     # --- aneksy
+    frames = {"entries": L.entries, "treatments": L.treatments, "devicestatus": L.devicestatus}
+    verdict = known_at_verdict(frames, clusters)
+    ref = reference_summary(reference) if reference is not None else None
+    delays = delay_vs_reference(frames, import_end, (ref or {}).get("opoznienie_ms", {}))
+    groups = group_abc(d, L, months)
+    w("## 11. Czy czasy wstawienia (`known_at`) są prawdziwe\n")
+    w(f"Prawdziwe, gdy z paczek importu pochodzi mniej niż {fpct(LIVE_MAX_IMPORT_SHARE)} dokumentów kolekcji; „po imporcie”, gdy co najmniej "
+      f"{fpct(IMPORTED_MIN_SHARE)} (wtedy `known_at` trzeba przyjąć wariantem z PLAN 2.3).\n")  # fmt: skip
+    w(md_table(["kolekcja", "dokumenty", "z paczek importu", "udział importu", "z `srvCreated`", "werdykt"],
+               [[c, fnum(v["dokumenty"]), fnum(v["z_importu"]), fpct(v["udzial_importu"], 1), fpct(v["srvCreated"]), v["werdykt"]] for c, v in verdict.items()]))  # fmt: skip
+    who = (ref or {}).get("osoba") or "osoby odniesienia"
+    w(f"**Opóźnienia dokumentów z prawdziwym `known_at`** ({'po ostatnim imporcie' if import_end is not None else 'wszystkie'}) obok 95. percentyla przyjętego "
+      f"dla {who} (wariant B, `known_at.json`):\n")  # fmt: skip
+    w(md_table(["kolekcja", "dokumenty", "mediana (min)", "p90", "p95", "p99", f"p95 {who}", f"ponad p95 {who}", "ponad 15 min"],
+               [[r["kolekcja"], fnum(r["n"]), fnum(r["p50"]), fnum(r["p90"]), fnum(r["p95"]), fnum(r["p99"]), fnum(r["p95_odniesienia"]),
+                 fpct(r["ponad_p95_odniesienia"], 1), fpct(r["ponad_15min"], 1)] for r in delays]))  # fmt: skip
+    w("## 12. Grupa A/B/C (research/ml-podpowiedzi.md 4)\n")
+    w(f"Grupa na każdy dzień z ostatnich {GROUP_WINDOW_DAYS} dni, jak w produkcie: C (pętla), gdy decyzje pętli były w co najmniej {GROUP_MIN_DAYS} dniach; "
+      f"inaczej B (peny albo pompa bez pętli), gdy tyle dni miało ręczne wpisy terapii (insulina inna niż SMB albo węglowodany); inaczej A (sam sensor), "
+      "gdy tyle dni miało odczyty CGM. Obok: odsetek dni miesiąca z decyzją pętli, z ręczną insuliną i z wpisanymi węglowodanami.\n")  # fmt: skip
+    w(md_table(["miesiąc", "dni", "C", "B", "A", "bez danych", "dni z pętlą", "dni z ręczną insuliną", "dni z węglowodanami"],
+               [[r.miesiac, r.dni, fpct(r.C), fpct(r.B), fpct(r.A), fpct(r.brak), fpct(r.dni_petla), fpct(r.dni_insulina_reczna), fpct(r.dni_wegle)]
+                for r in groups.itertuples()]))  # fmt: skip
+    gsum = {g: float((groups[g] * groups["dni"]).sum() / groups["dni"].sum()) for g in ("C", "B", "A", "brak")} if len(groups) else {}
+    main_group = max(("C", "B", "A"), key=lambda g: gsum.get(g, 0)) if gsum else "–"
+    w(f"Cały okres: C {fpct(gsum.get('C', np.nan))}, B {fpct(gsum.get('B', np.nan))}, A {fpct(gsum.get('A', np.nan))}; główna grupa: **{main_group}**.\n")
+    if ref is not None:
+        w(f"## 13. Zestawienie z {who}\n")
+        w(f"Z zagregowanych plików {who} (`inventory.json`, `known_at.json`); dane surowe obu osób nie są łączone.\n")
+        hours = float((cov["pokrycie"] * cov["dni"] * 24).sum())
+        full_l1 = per.loc[~per["czesciowy"].astype(bool), "l1"]
+        me = {"okres": f"{months.first_day} – {months.last_day}", "miesiecy": f"{len(months.names)} (pełnych {len(full_months)})", "l1": len(L1), "l2": len(L2),
+              "noc": fpct(int(L1["night"].astype(bool).sum()) / max(1, len(L1))), "na_miesiac": fnum(float(full_l1.mean()) if len(full_l1) else np.nan),
+              "na_100h": fnum(len(L1) / hours * 100 if hours else np.nan, 2), "zrodla": runs_text(cov.set_index("miesiac")["zrodlo"]),
+              "petla": f"grupa {main_group} (C {fpct(gsum.get('C', np.nan))})", "pokrycie": fpct(float(cov.loc[~cov["czesciowy"].astype(bool), "pokrycie"].mean())),
+              "import": "; ".join(f"{c}: {v['werdykt']}" for c, v in verdict.items())}  # fmt: skip
+        rg = ref.get("grupa_abc")
+        ref_loop = (f"grupa {rg.get('glowna')} (C {fpct(rg.get('udzialy', {}).get('C', np.nan))})" if isinstance(rg, dict)
+                    else "pętla AAPS przez cały okres (PLAN 2.2; brak grup w jej inventory.json)")  # fmt: skip
+        ref_imp = ref.get("importy") or {}
+        rows = [["okres CGM", me["okres"], f"{ref['okres'][0]} – {ref['okres'][1]}" if ref.get("okres") else "–"],
+                ["miesiące", me["miesiecy"], f"{ref['miesiecy']} (pełnych {ref['pelnych']})"],
+                ["pokrycie CGM (pełne miesiące)", me["pokrycie"], fpct(ref["pokrycie_cgm"])],
+                ["epizody poziomu 1 / 2", f"{me['l1']} / {me['l2']}", f"{ref['l1']} / {ref['l2']}"],
+                ["epizody poziomu 1 na pełny miesiąc", me["na_miesiac"], fnum(ref["l1_na_miesiac_pelny"])],
+                ["epizody poziomu 1 na 100 h CGM", me["na_100h"], fnum(ref["l1_na_100h"], 2)],
+                ["udział nocnych (poziom 1)", me["noc"], fpct(ref["l1_noc"] / max(1, ref["l1"]))],
+                ["sensor (główne źródło)", me["zrodla"], ref["zrodla"]],
+                ["pętla", me["petla"], ref_loop],
+                ["czasy wstawienia", me["import"], "; ".join(f"{c}: {'import' if n else 'bez importu'}" for c, n in ref_imp.items()) or "–"]]  # fmt: skip
+        w(md_table(["", person, who], rows))
     w("## Aneks A. Struktura dokumentów (pola i typy, bez wartości)\n")
     for cname, sch in L.schema.items():
         rows, hidden = sch.rows()
@@ -1335,6 +1481,10 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
         "opoznienie_dostarczenia_min": delivery,
         "koniec_importu": dt.datetime.fromtimestamp(import_end / 1000, nz.TZ).isoformat() if import_end else None,
         "po_imporcie": native,
+        "known_at_werdykt": verdict,
+        "opoznienia_wzgledem_odniesienia": delays,
+        "grupa_abc": {"glowna": main_group, "udzialy": gsum, "miesiace": groups.to_dict("records")},
+        "odniesienie": (ref or {}).get("osoba"),
     }
     return "\n".join(out) + "\n", summary
 
@@ -1346,11 +1496,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--wojewodztwo", choices=VOIVODESHIPS, help="do ferii zimowych; bez niego raport pokazuje każdą turę")
     ap.add_argument("--zrodlo-env", type=Path, help="plik z GHML_SOURCE_DB do kontroli, że raport nie zawiera subdomeny")
     ap.add_argument("--bez-wykresow", action="store_true")
+    ap.add_argument("--porownaj-z", help="pseudonim osoby odniesienia (jej inventory.json i known_at.json, bez danych surowych)")
     args = ap.parse_args(argv)
 
     person_dir = args.dane / args.osoba
     L = load(person_dir)
-    md, summary = build_report(args.osoba, L, person_dir, args.wojewodztwo, charts=not args.bez_wykresow)
+    md, summary = build_report(args.osoba, L, person_dir, args.wojewodztwo, charts=not args.bez_wykresow,
+                               reference=(args.dane / args.porownaj_z) if args.porownaj_z else None)  # fmt: skip
     env_path = args.zrodlo_env or (args.dane / "_lokalne" / f"{args.osoba}.env")
     if env_path.exists():
         env = read_env_file(env_path)
