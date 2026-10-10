@@ -1,4 +1,4 @@
-"""Etykiety. Etap 0 potrzebuje tylko epizodów niskich; interwencje, wynik nieznany i zadania Z1/Z4/Z5 dochodzą w etapie 1.
+"""Etykiety: epizody niskich, interwencje, wynik nieznany, zadania Z1/Z4/Z5 i znaczniki analiz czułości.
 
 Epizod (ml/PLAN.md 2.5), liczony w czasie na surowych odczytach po deduplikacji (normalize.dedup_cgm):
 - początek: pierwszy odczyt poniżej progu, po którym odczyty zostają poniżej progu przez co najmniej 15 min, bez przerwy
@@ -13,12 +13,13 @@ Poziom 1: próg 70 mg/dL, poziom 2: próg 54 mg/dL, liczone niezależnie. Odczyt
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 
-from ghml.normalize import MIN_MS, is_night_hour, local_times
+from ghml.normalize import MIN_MS, TZ, is_night_hour, local_times
 
 LEVEL1, LEVEL2 = 70, 54
 CONFIRM_MS = 15 * MIN_MS  # czas poniżej (początek) i powyżej (koniec) progu
@@ -150,3 +151,175 @@ def episodes_frame(episodes: list[Episode], level: int) -> pd.DataFrame:
     df["month"] = lt.strftime("%Y-%m")
     df["night"] = is_night_hour(lt.hour)
     return df[cols]
+
+
+# =====================================================================================================================
+# Etap 1: interwencje, wynik nieznany, zadania Z1 / Z4 / Z5 i znaczniki do analiz czułości (PLAN 2.5, 3.2, 3.4)
+# Etykiety korzystają z przyszłości z definicji; nigdy nie są cechą przed swoim `known_at`.
+# =====================================================================================================================
+
+H_MS = 30 * MIN_MS  # horyzont ostrzeżenia Z1
+SLACK_MS = 15 * MIN_MS  # zapas na zbyt wczesne ostrzeżenie (PLAN 3.2)
+SLOT_MS = 5 * MIN_MS
+UNKNOWN_MIN_COVERAGE, UNKNOWN_MAX_GAP_MS = 0.8, 15 * MIN_MS
+CARBS_INTERVENTION_G = 5.0
+
+
+def intervention_times(tr: pd.DataFrame) -> np.ndarray:
+    """Czasy interwencji (PLAN 2.5): węglowodany co najmniej 5 g, cel tymczasowy z powodem `Hypo`, wstrzymanie pompy."""
+    if tr is None or tr.empty:
+        return np.zeros(0, dtype="int64")
+    d = tr[~tr["dup"]]
+    carbs = d["carbs"].fillna(0) >= CARBS_INTERVENTION_G
+    hypo = (d["kind"] == "temp_target") & d["reason"].fillna("").str.strip().str.lower().eq("hypo")
+    suspend = d["kind"] == "suspend"
+    return np.sort(d.loc[carbs | hypo | suspend, "t"].to_numpy(dtype="int64"))
+
+
+def unknown_outcome(grid_t: np.ndarray, cgm_t: np.ndarray, *, horizon_ms: int = H_MS, slack_ms: int = SLACK_MS) -> np.ndarray:
+    """Wynik nieznany (PLAN 2.5): w oknie [t, t+H+15 min] pokrycie CGM poniżej 80% (okna 5-min) albo przerwa dłuższa niż
+    15 min (także od t do pierwszego odczytu i od ostatniego do końca okna)."""
+    out = np.zeros(grid_t.size, dtype=bool)
+    span = horizon_ms + slack_ms
+    n_slots = span // SLOT_MS
+    for i, t in enumerate(grid_t.tolist()):
+        lo, hi = np.searchsorted(cgm_t, t, side="left"), np.searchsorted(cgm_t, t + span, side="right")
+        w = cgm_t[lo:hi]
+        if w.size == 0:
+            out[i] = True
+            continue
+        slots = np.unique(np.minimum((w - t) // SLOT_MS, n_slots - 1)).size
+        gaps = np.diff(np.concatenate([[t], w, [t + span]]))
+        out[i] = slots / n_slots < UNKNOWN_MIN_COVERAGE or gaps.max() > UNKNOWN_MAX_GAP_MS
+    return out
+
+
+def episode_starts(eps: list[Episode]) -> np.ndarray:
+    return np.array(sorted(e.start_ms for e in eps), dtype="int64")
+
+
+def z1_labels(grid_t: np.ndarray, eps: list[Episode], *, horizon_ms: int = H_MS) -> np.ndarray:
+    """Z1: epizod poziomu 1 zaczyna się w (t, t+H]. Wiersze w trakcie epizodu i nieznane odrzuca `training_mask`."""
+    s = episode_starts(eps)
+    lo = np.searchsorted(s, grid_t, side="right")
+    hi = np.searchsorted(s, grid_t + horizon_ms, side="right")
+    return (hi > lo).astype("int8")
+
+
+def in_episode(grid_t: np.ndarray, eps: list[Episode]) -> np.ndarray:
+    """Chwile od początku epizodu do potwierdzenia jego końca (PLAN 2.5); bez znanego końca: do ostatniego odczytu poniżej + 30 min."""
+    out = np.zeros(grid_t.size, dtype=bool)
+    for e in eps:
+        end = e.end_confirmed_ms if e.end_confirmed_ms is not None else e.last_below_ms + 30 * MIN_MS
+        out |= (grid_t >= e.start_ms) & (grid_t <= end)
+    return out
+
+
+def value_at(grid_t: np.ndarray, cgm_t: np.ndarray, cgm_v: np.ndarray, offset_ms: int, tol_ms: int = 150_000) -> np.ndarray:
+    """Z4: wartość CGM w chwili t + offset (najbliższy odczyt w ±2,5 min), z surowych odczytów, nigdy z `suggested.bg`."""
+    target = grid_t + offset_ms
+    i = np.clip(np.searchsorted(cgm_t, target), 1, max(cgm_t.size - 1, 1))
+    if cgm_t.size == 0:
+        return np.full(grid_t.size, np.nan)
+    left, right = cgm_t[i - 1], cgm_t[np.minimum(i, cgm_t.size - 1)]
+    use_right = np.abs(right - target) < np.abs(left - target)
+    j = np.where(use_right, np.minimum(i, cgm_t.size - 1), i - 1)
+    ok = np.abs(cgm_t[j] - target) <= tol_ms
+    return np.where(ok, cgm_v[j], np.nan)
+
+
+def training_mask(grid_t: np.ndarray, eps: list[Episode], unknown: np.ndarray) -> np.ndarray:
+    """Wiersze treningowe Z1: bez kroków w trakcie epizodu i potwierdzenia końca, bez nieznanego wyniku (PLAN 2.5)."""
+    return ~in_episode(grid_t, eps) & ~unknown
+
+
+def night_labels(cgm_t: np.ndarray, eps: list[Episode], *, forecast_hhmm=(21, 30), min_coverage: float = 0.8) -> pd.DataFrame:
+    """Z5, ryzyko nocy (PLAN 3.4): prognoza o 21:30 na okno 22:00–07:00. Tylko noce z co najmniej 80% pokryciem CGM.
+    Noc, w której o 21:30 trwa już epizod, ma osobną kategorię `trwa`."""
+    if cgm_t.size == 0:
+        return pd.DataFrame(columns=["noc", "t_prognozy", "pokrycie", "etykieta", "kategoria"])
+    first = dt.datetime.fromtimestamp(cgm_t[0] / 1000, TZ).date()
+    last = dt.datetime.fromtimestamp(cgm_t[-1] / 1000, TZ).date()
+    rows = []
+    d = first
+    while d <= last:
+        f = int(dt.datetime(d.year, d.month, d.day, *forecast_hhmm, tzinfo=TZ).timestamp() * 1000)
+        a = int(dt.datetime(d.year, d.month, d.day, 22, 0, tzinfo=TZ).timestamp() * 1000)
+        nd = d + dt.timedelta(days=1)
+        b = int(dt.datetime(nd.year, nd.month, nd.day, 7, 0, tzinfo=TZ).timestamp() * 1000)
+        w = cgm_t[(cgm_t >= a) & (cgm_t < b)]
+        cov = np.unique((w - a) // SLOT_MS).size / ((b - a) // SLOT_MS)
+        ongoing = any(e.start_ms <= f and (e.end_ms is None or e.end_ms > f) for e in eps)
+        hit = any(a <= e.start_ms < b for e in eps)
+        cat = "trwa" if ongoing else ("nieznana" if cov < min_coverage else "zwykla")
+        rows.append({"noc": d, "t_prognozy": f, "pokrycie": cov, "etykieta": int(hit) if cat == "zwykla" else None, "kategoria": cat})
+        d = nd
+    return pd.DataFrame(rows)
+
+
+def probably_treated(t_min: int, cgm_t: np.ndarray, cgm_v: np.ndarray, insulin_or_carbs_t: np.ndarray, *, low: float = 80,
+                     rise_mgdl_per_min: float = 2.0, rise_window_ms: int = 15 * MIN_MS, search_ms: int = 30 * MIN_MS) -> bool:  # fmt: skip
+    """Analiza czułości 8a (PLAN 3.2 pkt 7): „prawdopodobnie leczony” z kształtu CGM. Minimum poniżej `low`, po nim w ciągu
+    30 min odcinek 15 min ze wzrostem co najmniej 2 mg/dL/min, a w [minimum − 15 min, minimum + 30 min] bez bolusa, SMB
+    i wpisanych węglowodanów."""
+    i = np.searchsorted(cgm_t, t_min)
+    if i >= cgm_t.size or cgm_v[i] >= low:
+        return False
+    if insulin_or_carbs_t.size and np.any((insulin_or_carbs_t >= t_min - 15 * MIN_MS) & (insulin_or_carbs_t <= t_min + search_ms)):
+        return False
+    after = (cgm_t >= t_min) & (cgm_t <= t_min + search_ms + rise_window_ms)
+    tt, vv = cgm_t[after], cgm_v[after]
+    for k in range(tt.size):
+        j = np.searchsorted(tt, tt[k] + rise_window_ms)
+        if j < tt.size and tt[j] - tt[k] <= rise_window_ms + 150_000 and tt[k] <= t_min + search_ms:
+            if (vv[j] - vv[k]) / ((tt[j] - tt[k]) / MIN_MS) >= rise_mgdl_per_min:
+                return True
+    return False
+
+
+def compression_suspect(e: Episode, cgm_t: np.ndarray, cgm_v: np.ndarray, therapy_t: np.ndarray, hypo_tt_t: np.ndarray) -> bool:
+    """Podejrzany spadek od ucisku (PLAN 2.5, tylko analiza czułości): noc, spadek szybszy niż 2 mg/dL/min przed epizodem,
+    bez bolusa, SMB, węglowodanów i celu `Hypo` w oknie, odbicie w ciągu 30 min od początku."""
+    from ghml.normalize import is_night_hour
+
+    if not is_night_hour(np.array([dt.datetime.fromtimestamp(e.start_ms / 1000, TZ).hour]))[0]:
+        return False
+    win = (e.start_ms - 30 * MIN_MS, e.start_ms + 30 * MIN_MS)
+    for arr in (therapy_t, hypo_tt_t):
+        if arr.size and np.any((arr >= win[0]) & (arr <= win[1])):
+            return False
+    pre = (cgm_t >= e.start_ms - 15 * MIN_MS) & (cgm_t <= e.start_ms)
+    if pre.sum() < 2:
+        return False
+    tt, vv = cgm_t[pre], cgm_v[pre]
+    fast = (vv[-1] - vv[0]) / max((tt[-1] - tt[0]) / MIN_MS, 1e-9) < -2.0
+    return bool(fast and e.end_ms is not None and e.end_ms - e.start_ms <= 30 * MIN_MS)
+
+
+def sensor_start_flag(e: Episode, sensor_change_t: np.ndarray, cgm_t: np.ndarray, warmup_gap_ms: int = 90 * MIN_MS) -> bool:
+    """Epizod w pierwszych 2 h po starcie sensora (wpis zmiany sensora albo przerwa rozgrzewania), tylko analiza czułości."""
+    if sensor_change_t.size and np.any((sensor_change_t <= e.start_ms) & (e.start_ms - sensor_change_t <= 2 * 3_600_000)):
+        return True
+    i = np.searchsorted(cgm_t, e.start_ms)
+    prev = cgm_t[:i]
+    gaps = np.diff(prev) if prev.size > 1 else np.zeros(0)
+    if gaps.size:
+        big = np.flatnonzero(gaps >= warmup_gap_ms)
+        if big.size and e.start_ms - prev[big[-1] + 1] <= 2 * 3_600_000:
+            return True
+    return False
+
+
+def regime_change_flag(grid_t: np.ndarray, cgm_t: np.ndarray, src_class_at: np.ndarray, *, gap_ms: int = 7 * 86_400_000,
+                       days: int = 3) -> np.ndarray:  # fmt: skip
+    """Pierwsze `days` dni po przerwie w danych dłuższej niż 7 dni albo po zmianie klasy sensora (PLAN 2.6, decyzja 3)."""
+    marks = []
+    if cgm_t.size > 1:
+        big = np.flatnonzero(np.diff(cgm_t) > gap_ms)
+        marks += cgm_t[big + 1].tolist()
+        change = np.flatnonzero(src_class_at[1:] != src_class_at[:-1])
+        marks += cgm_t[change + 1].tolist()
+    out = np.zeros(grid_t.size, dtype=bool)
+    for m in marks:
+        out |= (grid_t >= m) & (grid_t < m + days * 86_400_000)
+    return out
