@@ -9,6 +9,7 @@ import {
   freshnessOf,
   levelOf,
   minutesSince,
+  todayStats,
   type Reading,
 } from './glucose';
 
@@ -107,5 +108,18 @@ describe('chartGeometry', () => {
       [now - 5 * MIN, 115, null],
     ];
     expect(chartGeometry(r, now, 3, 300, 200).segments).toHaveLength(1);
+  });
+});
+
+describe('todayStats', () => {
+  const day = new Date(2026, 9, 10, 0, 0).getTime();
+  const at = (h: number, m = 0) => day + h * 3_600_000 + m * 60_000;
+  it('time in range, lowest and highest since midnight; yesterday does not count', () => {
+    const readings: Reading[] = [[at(-1), 40, null], ...Array.from({ length: 20 }, (_, i): Reading => [at(6, i * 5), i < 5 ? 200 : 120, null])];
+    readings.push([at(8), 65, null]);
+    expect(todayStats(readings, at(9))).toEqual({ tir: 71, min: 65, max: 200, n: 21 });
+  });
+  it('under an hour of readings after midnight – nothing to show yet', () => {
+    expect(todayStats(Array.from({ length: 11 }, (_, i): Reading => [at(0, i * 5), 100, null]), at(1))).toBeNull();
   });
 });

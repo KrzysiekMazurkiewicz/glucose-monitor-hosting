@@ -1,6 +1,6 @@
 import { Linking, Pressable, View } from 'react-native';
 import { router } from 'expo-router';
-import { ChartColumn, ExternalLink, FileText, Globe, IdCard, SlidersHorizontal, Smartphone, Users } from 'lucide-react-native';
+import { BellRing, ChartColumn, ExternalLink, FileText, Globe, GraduationCap, IdCard, SlidersHorizontal, Smartphone, Users } from 'lucide-react-native';
 import { usePeople } from '@/data/hooks';
 import { useFormat } from '@/i18n/format';
 import { Screen, ScreenTitle } from '@/ui/layout';
@@ -18,14 +18,16 @@ export default function More() {
       <ScreenTitle>{tr('more.title')}</ScreenTitle>
       <SectionLabel>{tr('more.care')}</SectionLabel>
       <Card style={{ paddingVertical: 2 }}>
-        <ListRow first title={tr('more.recipients')} icon={<Users size={22} color={t.primary} />} onPress={() => router.push('/recipients')} />
+        <ListRow first title={tr('more.alarmSettings')} icon={<BellRing size={22} color={t.primary} />} onPress={() => router.push('/alarm-settings')} />
+        <ListRow title={tr('more.recipients')} icon={<Users size={22} color={t.primary} />} onPress={() => router.push('/recipients')} />
+        <ListRow title={tr('more.ice')} icon={<IdCard size={22} color={t.primary} />} onPress={() => router.push('/ice')} />
+        <ListRow title={tr('more.school')} icon={<GraduationCap size={22} color={t.primary} />} onPress={() => router.push('/school')} />
         <ListRow muted title={tr('more.modes')} icon={<SlidersHorizontal size={22} color={t.muted} />} right={soon('v1.1')} />
-        <ListRow muted title={tr('more.iceSchool')} icon={<IdCard size={22} color={t.muted} />} right={soon('v1.1')} />
       </Card>
       <SectionLabel>{tr('more.health')}</SectionLabel>
       <Card style={{ paddingVertical: 2 }}>
-        <ListRow first muted title={tr('more.journal')} icon={<FileText size={22} color={t.muted} />} right={soon('v1.1')} />
-        <ListRow muted title={tr('more.report')} icon={<ChartColumn size={22} color={t.muted} />} right={soon('v1.2')} />
+        <ListRow first title={tr('more.journal')} icon={<FileText size={22} color={t.primary} />} onPress={() => router.push('/journal')} />
+        <ListRow title={tr('more.report')} icon={<ChartColumn size={22} color={t.primary} />} onPress={() => router.push('/report')} />
       </Card>
       <SectionLabel>{tr('more.account')}</SectionLabel>
       <Card style={{ paddingVertical: 2 }}>

@@ -1,4 +1,4 @@
-import type { AlertHistoryDto, AlertsDto, GlucoseItemDto, ShiftsDto } from './dto';
+import type { AlertHistoryDto, AlertPersonDto, AlertRuleDto, AlertsDto, GlucoseItemDto, ShiftsDto } from './dto';
 import { activeAlarmFrom, historyFrom, personFromGlucose, personName, shiftsFrom, timelineFrom } from './map';
 
 const now = new Date(2026, 9, 10, 21, 48).getTime();
@@ -67,11 +67,17 @@ const hist = (o: Partial<AlertHistoryDto>): AlertHistoryDto => ({
   ...o,
 });
 
+const rule = (r: Pick<AlertRuleDto, 'rule' | 'enabled' | 'threshold' | 'active'> & Partial<AlertRuleDto>): AlertRuleDto => ({
+  telegram: true, email: false, sms: false, push: true, free: false, breaksQuiet: false, unit: 'mgdl', min: 40, max: 400, ...r,
+});
+const person = (subscriptionId: string, subdomain: string, rules: AlertRuleDto[]): AlertPersonDto => ({
+  subscriptionId, subdomain, units: 'mg/dl', quiet: { enabled: true, start: '22:00', end: '07:00', muteLow: false }, rules,
+});
 const alerts = (o: Partial<AlertsDto> = {}): AlertsDto => ({
   recipients: [],
   items: [
-    { subscriptionId: 'sub-1', subdomain: 'zosia', rules: [{ rule: 'low', enabled: true, threshold: 70, active: true }, { rule: 'urgent_low', enabled: true, threshold: 54, active: true }] },
-    { subscriptionId: 'sub-2', subdomain: 'kuba', rules: [{ rule: 'high', enabled: true, threshold: 250, active: true }] },
+    person('sub-1', 'zosia', [rule({ rule: 'low', enabled: true, threshold: 70, active: true }), rule({ rule: 'urgent_low', enabled: true, threshold: 54, active: true })]),
+    person('sub-2', 'kuba', [rule({ rule: 'high', enabled: true, threshold: 250, active: true })]),
   ],
   history: [
     hist({ id: 'u1', rule: 'urgent_low', at: new Date(now - 3 * MIN).toISOString(), value: 53 }),
@@ -83,8 +89,13 @@ const alerts = (o: Partial<AlertsDto> = {}): AlertsDto => ({
 describe('activeAlarmFrom', () => {
   it('picks the most urgent running alarm and dates it from its latest history row', () => {
     expect(activeAlarmFrom(alerts(), now, 'Tomek')).toEqual({
-      id: 'u1', personId: 'sub-1', rule: 'urgent_low', since: now - 3 * MIN, dutyName: 'Tomek', alsoNotified: [], ackedBy: null,
+      id: 'u1', personId: 'sub-1', rule: 'urgent_low', since: now - 3 * MIN, dutyName: 'Tomek', alsoNotified: [], ackedBy: null, muted: false,
     });
+  });
+
+  it('a running alarm muted from a phone ("Mute this alarm") says so', () => {
+    const muted = alerts({ items: [person('sub-1', 'zosia', [rule({ rule: 'low', enabled: true, threshold: 70, active: true, muted: true })])] });
+    expect(activeAlarmFrom(muted, now, null)).toMatchObject({ id: 'l1', rule: 'low', muted: true });
   });
 
   it('says who is on it, unless the click was undone', () => {
@@ -95,7 +106,7 @@ describe('activeAlarmFrom', () => {
   });
 
   it('ignores disabled rules and returns null when nothing is on', () => {
-    const quiet = alerts({ items: [{ subscriptionId: 'sub-1', subdomain: 'zosia', rules: [{ rule: 'low', enabled: false, threshold: 70, active: true }] }] });
+    const quiet = alerts({ items: [person('sub-1', 'zosia', [rule({ rule: 'low', enabled: false, threshold: 70, active: true })])] });
     expect(activeAlarmFrom(quiet, now, null)).toBeNull();
   });
 });
@@ -127,9 +138,10 @@ describe('timelineFrom', () => {
         { recipientId: 'r1', recipient: 'Anna', channel: 'push', status: 'sent', error: null, at: new Date(now - 10 * MIN).toISOString(), updatedAt: new Date(now).toISOString() },
         { recipientId: 'r2', recipient: 'Babcia Ela', channel: 'sms', status: 'delivered', error: null, at: new Date(now - 9 * MIN).toISOString(), updatedAt: new Date(now).toISOString() },
       ],
-      events: [{ action: 'ack', by: 'Tomek', via: 'telegram', at: new Date(now - 8 * MIN).toISOString() }],
+      events: [{ action: 'ack', by: 'Tomek', via: 'telegram', at: new Date(now - 8 * MIN).toISOString() }, { action: 'mute', by: 'Anna', via: 'push', at: new Date(now - 7 * MIN).toISOString() }],
     }));
-    expect(t.map((e) => e.kind)).toEqual(['start', 'delivery', 'delivery', 'ack']);
+    expect(t.map((e) => e.kind)).toEqual(['start', 'delivery', 'delivery', 'ack', 'mute']);
+    expect(t[4]).toMatchObject({ who: 'Anna', device: 'push' });
     expect(t[1]).toMatchObject({ who: 'Anna', channel: 'push', state: 'sent' });
     expect(t[2]).toMatchObject({ who: 'Babcia Ela', channel: 'sms', state: 'delivered' });
     expect(t[3]).toMatchObject({ who: 'Tomek', device: 'telegram' });

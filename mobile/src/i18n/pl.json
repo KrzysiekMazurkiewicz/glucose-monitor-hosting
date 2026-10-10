@@ -32,7 +32,8 @@
   "units": {
     "insulin": "{{v}} j",
     "carbs": "{{v}} g",
-    "basal": "{{v}} j/h"
+    "basal": "{{v}} j/h",
+    "insulinShort": "j"
   },
   "rule": {
     "no_data": "Brak danych",
@@ -154,10 +155,15 @@
       "title": "Alarm testowy",
       "never": "Jeszcze nie było testu na tym telefonie.",
       "sent": "Wysłano o {{time}} – czekamy, aż go potwierdzisz.",
-      "sentLive": "Wysłano o {{time}} – alarm zadzwoni w ciągu minuty."
+      "queued": "Zlecony o {{time}} – serwer wyśle go w ciągu kilkunastu sekund.",
+      "waiting": "Wysłany o {{time}} – czekam, aż telefon potwierdzi odbiór.",
+      "delivered": "Dotarł do tego telefonu o {{done}} (wysłany {{time}}).",
+      "confirmed": "Dotarł; o {{done}} kliknięto w nim „Zajmuję się” (wysłany {{time}}).",
+      "late": "Test z {{time}} nie dotarł do tego telefonu. Sprawdź internet i powiadomienia, potem wyślij go jeszcze raz.",
+      "missed": "Ostatni test ({{time}}) nie dotarł do tego telefonu. Sprawdź, czy alarmy są włączone, i wyślij go jeszcze raz."
     },
     "sendTest": "Wyślij alarm testowy",
-    "sentInfo": "Wysłane. Alarm testowy przyjdzie w ciągu minuty – także przy wyciszonym telefonie. Kliknij w nim „Zajmuję się”.",
+    "sentInfo": "Wysłane. Alarm testowy przyjdzie w ciągu kilkunastu sekund – także przy wyciszonym telefonie. Kliknij w nim „Zajmuję się”.",
     "alarms": {
       "title": "Alarmy na tym telefonie",
       "ok": "Włączone – telefon dzwoni przy alarmach.",
@@ -182,7 +188,11 @@
     "loop": "Pętla {{app}} · {{ago}}",
     "alarmAckedBy": "Od {{time}} · {{who}} się tym zajmuje",
     "alarmSince": "Od {{time}}",
-    "keepAlive": "Telefon może uśpić GlucareHub i wyłączyć cukier na blokadzie. Dotknij, żeby to poprawić w Ustawieniach."
+    "keepAlive": "Telefon może uśpić GlucareHub i wyłączyć cukier na blokadzie. Dotknij, żeby to poprawić w Ustawieniach.",
+    "stats": "Dziś: w zakresie {{tir}}% · min {{min}} · max {{max}}",
+    "sensor": "sensor: {{n}}. dzień",
+    "pump": "pompa: {{n}}%",
+    "phone": "telefon z danymi: {{n}}%"
   },
   "person": {
     "per5": "{{d}} {{unit}} na 5 min",
@@ -220,7 +230,10 @@
     "snoozedTitle": "Odłożone do {{time}}",
     "snoozedText": "Alarm wróci o {{time}}, jeśli cukier dalej będzie bardzo niski.",
     "backToday": "Wróć do Dziś",
-    "close": "Zamknij"
+    "close": "Zamknij",
+    "mute": "Wycisz ten alarm",
+    "muteHint": "Do końca tego alarmu: zadzwoni znowu dopiero, gdy minie i wróci. Bardzo niskiego cukru i braku danych nie da się wyciszyć.",
+    "muted": "Wyciszony do końca tego alarmu."
   },
   "alerts": {
     "title": "Alarmy",
@@ -237,7 +250,8 @@
     "liveAcked": "{{who}} się tym zajmuje.",
     "liveOpen": "Nikt jeszcze nie kliknął „Zajmuję się”.",
     "none": "Brak alarmów.",
-    "valueAt": "Start: {{v}}"
+    "valueAt": "Start: {{v}}",
+    "liveMuted": "Wyciszony do końca tego alarmu: bez powtórzeń, rodzina wie. Zadzwoni znowu, gdy minie i wróci."
   },
   "timeline": {
     "start": "Start: {{v}} {{arrow}}",
@@ -269,7 +283,9 @@
       "failed": "Nie udało się wysłać",
       "skipped": "Nie wysłane (kanał niepotwierdzony, brak telefonu albo limit)"
     },
-    "notSent": "Ten alarm do nikogo nie wyszedł, np. kanały odbiorców nie są jeszcze potwierdzone. Sprawdź odbiorców w panelu WWW."
+    "notSent": "Ten alarm do nikogo nie wyszedł, np. kanały odbiorców nie są jeszcze potwierdzone. Sprawdź odbiorców w panelu WWW.",
+    "mute": "{{who}}: Wycisz ten alarm",
+    "muteSub": "Z telefonu {{device}} · bez powtórzeń do końca alarmu"
   },
   "shifts": {
     "title": "Dyżury",
@@ -314,15 +330,17 @@
     "account": "KONTO",
     "recipients": "Odbiorcy i telefony",
     "modes": "Tryby",
-    "iceSchool": "Karta ICE i pakiet szkolny",
     "journal": "Dziennik",
-    "report": "Raport 14 dni",
+    "report": "Raport",
     "thisPhone": "Ten telefon i alarm testowy",
     "settings": "Ustawienia",
     "plans": "Plany",
     "planLine": "{{person}}: {{plan}} do {{date}}",
     "fullPanel": "Pełny panel w przeglądarce",
-    "help": "Pomoc"
+    "help": "Pomoc",
+    "alarmSettings": "Ustawienia alarmów",
+    "ice": "Karta ICE",
+    "school": "Pakiet szkolny"
   },
   "recipients": {
     "title": "Odbiorcy i telefony",
@@ -355,7 +373,7 @@
     "dark": "Ciemny",
     "system": "Jak system",
     "lock": "Blokada odciskiem palca",
-    "lockHint": "Nie blokuje alarmów ani „Zajmuję się”.",
+    "lockHint": "Po wyjściu z aplikacji na dłużej niż minutę trzeba ją odblokować (odcisk albo PIN telefonu). Nie blokuje alarmów ani „Zajmuję się”.",
     "liveLock": "Cukier na blokadzie",
     "liveLockHint": "Stałe powiadomienie z cukrem wszystkich osób, odświeżane przy każdym odczycie.",
     "unitsLabel": "Jednostka",
@@ -377,7 +395,9 @@
     "deleteWord": "USUŃ",
     "deleteButton": "Usuń konto",
     "version": "Wersja {{v}} · dane przykładowe",
-    "versionLive": "Wersja {{v}} · serwer {{server}}"
+    "versionLive": "Wersja {{v}} · serwer {{server}}",
+    "lockNotEnrolled": "Najpierw dodaj odcisk palca albo blokadę ekranu w ustawieniach telefonu.",
+    "lockCancelled": "Blokada nie została włączona."
   },
   "live": {
     "deleteWeb": "W tej wersji konto usuniesz w panelu WWW, w ustawieniach konta.",
@@ -438,11 +458,12 @@
     "updateChannel": "Informacje o alarmach",
     "alarmLabel": "ALARM",
     "alarmTestLabel": "ALARM TESTOWY",
-    "alarmSilence": "Wycisz",
+    "alarmSilence": "Wycisz dźwięk",
     "alarmOpenApp": "Otwórz aplikację",
     "alarmClose": "Zamknij",
     "alarmSending": "Wysyłam…",
-    "alarmFailed": "Nie udało się wysłać. Sprawdź internet i spróbuj jeszcze raz."
+    "alarmFailed": "Nie udało się wysłać. Sprawdź internet i spróbuj jeszcze raz.",
+    "alarmMuteHint": "Do końca tego alarmu: zadzwoni znowu dopiero, gdy minie i wróci."
   },
   "alarms": {
     "section": "ALARMY NA TYM TELEFONIE",
@@ -471,5 +492,201 @@
     "enableFailed": "Nie udało się zmienić ustawienia ({{code}}).",
     "offNotice": "Alarmy na tym telefonie są wyłączone. Dotknij, żeby je włączyć w Ustawieniach – wtedy telefon zadzwoni przy alarmie.",
     "actFailed": "Nie udało się zapisać ({{code}}). Spróbuj jeszcze raz."
+  },
+  "alertSettings": {
+    "title": "Ustawienia alarmów",
+    "sub": "Progi dotyczą osoby: dostaje je cała rodzina (telefony, Telegram, SMS).",
+    "blocked": "Zmiana alarmów w aplikacji jest zablokowana w panelu WWW (Powiadomienia › Telefony z aplikacją). Tutaj tylko podgląd.",
+    "demo": "Wersja pokazowa: zmiany zostają tylko na tym ekranie.",
+    "rulesH": "Kiedy alarm",
+    "off": "Wyłączony",
+    "free": "za darmo",
+    "lower": "Niższy próg: {{rule}}",
+    "higher": "Wyższy próg: {{rule}}",
+    "desc": {
+      "no_data": "Gdy przez {{t}} nie przyjdzie żaden odczyt.",
+      "urgent_low": "Poniżej {{t}}. Zawsze, także w godzinach ciszy.",
+      "low": "Poniżej {{t}}.",
+      "high": "Powyżej {{t}} przez co najmniej 30 min.",
+      "fast_drop": "Spadek szybszy niż {{t}}.",
+      "loop_stale": "AAPS albo Loop bez statusu od {{t}}.",
+      "sensor_ending": "{{t}} przed końcem sensora.",
+      "phone_battery": "Telefon wysyłający dane ma mniej niż {{t}} baterii."
+    },
+    "quietH": "Godziny ciszy",
+    "quiet": "Godziny ciszy",
+    "quietHint": "W tych godzinach dzwonią tylko: brak danych, bardzo niski i niski cukier.",
+    "quietFrom": "Od",
+    "quietTo": "Do",
+    "earlier": "Wcześniej: {{what}}",
+    "later": "Później: {{what}}",
+    "muteLow": "Niski cukier też cicho w nocy",
+    "muteLowHint": "Bardzo niski cukier i brak danych dzwonią zawsze.",
+    "saved": "Zapisane.",
+    "noPlan": "Plan tej osoby nie obejmuje tej zmiany. Bez planu można tylko wyłączać alarmy; „Brak danych” i „Bardzo niski cukier” są za darmo.",
+    "outOfRange": "Ten próg jest poza zakresem tej reguły.",
+    "failed": "Nie udało się zapisać ({{code}}). Sprawdź internet i spróbuj jeszcze raz."
+  },
+  "lock": {
+    "title": "GlucareHub jest zablokowany",
+    "prompt": "Odblokuj GlucareHub",
+    "unlock": "Odblokuj",
+    "failed": "Nie odblokowano. Dotknij „Odblokuj” i użyj odcisku palca albo PIN-u telefonu.",
+    "alarmsWork": "Alarmy dzwonią także przy zablokowanej aplikacji."
+  },
+  "cards": {
+    "loading": "Wczytuję…",
+    "failed": "Nie udało się wczytać ({{code}}). Sprawdź internet i spróbuj jeszcze raz.",
+    "openPanel": "Uzupełnij w panelu WWW",
+    "call": "Zadzwoń: {{who}}",
+    "share": "Udostępnij link",
+    "createFailed": "Nie udało się utworzyć linku ({{code}})."
+  },
+  "ice": {
+    "title": "Karta ICE",
+    "sub": "Najważniejsze informacje dla ratownika. Edycja w panelu WWW.",
+    "noPlan": "Karta ICE nie jest w planie żadnej osoby na tym koncie.",
+    "empty": "{{person}}: karta ICE nie jest jeszcze wypełniona. Uzupełnij ją w panelu WWW (Opieka › Karta ICE).",
+    "born": "Data urodzenia: {{date}}",
+    "type": {
+      "type1": "Cukrzyca typu 1",
+      "type2": "Cukrzyca typu 2",
+      "other": "Inny typ cukrzycy",
+      "unspecified": ""
+    },
+    "helps": "Co pomaga",
+    "equipment": "Sprzęt",
+    "allergies": "Alergie",
+    "medications": "Leki",
+    "doctor": "Lekarz",
+    "contacts": "Kontakty",
+    "notes": "Uwagi",
+    "linkH": "Link i kod QR dla ratownika",
+    "linkHint": "Ratownik zeskanuje kod albo otworzy link i zobaczy pola publiczne karty, bez logowania.",
+    "views": "Otwarty {{n}} razy",
+    "noLink": "Nie ma jeszcze linku do tej karty.",
+    "inactive": "Link jest wstrzymany, bo konto czeka na usunięcie.",
+    "createLink": "Utwórz link",
+    "consentH": "Utworzyć link do karty?",
+    "consentText": "Każdy, kto ma link albo zeskanuje kod, zobaczy pola publiczne karty (bez logowania). Link wyłączysz w panelu WWW.",
+    "create": "Tak, utwórz link",
+    "qrLabel": "Kod QR karty ICE"
+  },
+  "school": {
+    "title": "Pakiet szkolny",
+    "sub": "Karta dla nauczycielki i link z cukrem na żywo. Edycja w panelu WWW.",
+    "noPlan": "Pakiet szkolny nie jest w planie żadnej osoby na tym koncie.",
+    "empty": "{{person}}: karta szkolna nie jest jeszcze wypełniona. Uzupełnij ją w panelu WWW (Opieka › Pakiet szkolny).",
+    "classLine": "Klasa {{c}}",
+    "lowH": "Niski cukier (poniżej {{t}})",
+    "highH": "Wysoki cukier (powyżej {{t}})",
+    "glucagon": "Glukagon",
+    "contacts": "Kontakty do rodziców",
+    "showValue": "Nauczycielka widzi liczbę cukru.",
+    "hideValue": "Nauczycielka widzi tylko stan i strzałkę, bez liczby.",
+    "linkH": "Link dla nauczycielki",
+    "linkHint": "Nauczycielka zeskanuje kod albo otworzy link: zobaczy cukier na żywo i tę kartę, bez logowania.",
+    "expires": "Ważny do {{date}}.",
+    "expired": "Link wygasł {{date}}. Utwórz nowy.",
+    "viewed": "Ostatnio otwarty: {{ago}}.",
+    "neverViewed": "Jeszcze nie otwarty.",
+    "noLink": "Nie ma jeszcze linku dla nauczycielki.",
+    "createLink": "Utwórz link",
+    "qrLabel": "Kod QR pakietu szkolnego"
+  },
+  "journal": {
+    "title": "Dziennik",
+    "sub": "Posiłki, insulina, ruch i notatki z ostatnich 7 dni. Wpis to notatka – nie trafia do pompy ani pętli.",
+    "add": "Dodaj wpis",
+    "kind": {
+      "meal": "Posiłek",
+      "insulin": "Insulina",
+      "activity": "Ruch",
+      "note": "Notatka",
+      "hba1c": "HbA1c"
+    },
+    "fromNs": "z Nightscouta",
+    "mealRise": "cukier {{rise}} po {{min}} min",
+    "activityDrop": "spadek o {{drop}}",
+    "empty": "Brak wpisów z ostatnich 7 dni.",
+    "today": "Dziś",
+    "yesterday": "Wczoraj",
+    "titleField": "Nazwa (np. obiad)",
+    "carbsField": "Węglowodany (g)",
+    "insulinField": "Insulina (j)",
+    "minutesField": "Czas (min)",
+    "noteField": "Notatka",
+    "when": "Kiedy",
+    "now": "teraz",
+    "ago": "−{{n}} min",
+    "save": "Zapisz",
+    "saved": "Zapisano w dzienniku.",
+    "deleted": "Usunięto.",
+    "delete": "Usuń wpis",
+    "missing": {
+      "meal": "Wpisz węglowodany albo nazwę posiłku.",
+      "insulin": "Wpisz dawkę insuliny.",
+      "activity": "Wpisz czas ruchu albo jego nazwę.",
+      "note": "Wpisz treść notatki.",
+      "range": "Ta wartość jest poza zakresem (węglowodany do 500 g, insulina do 100 j, ruch do 24 h)."
+    },
+    "noPlan": "Dodawanie wpisów nie jest w planie tej osoby. Widać tylko wpisy zapisane wcześniej.",
+    "failed": "Nie udało się zapisać ({{code}})."
+  },
+  "report": {
+    "title": "Raport",
+    "sub": "Statystyki z archiwum odczytów. Pełny raport do druku jest w panelu WWW.",
+    "days": "{{n}} dni",
+    "tir": "W zakresie 70–180",
+    "tirVs": "{{d}} pp względem poprzednich {{n}} dni",
+    "bands": {
+      "0": "Bardzo nisko (<54)",
+      "1": "Nisko (54–69)",
+      "2": "W zakresie (70–180)",
+      "3": "Wysoko (181–250)",
+      "4": "Bardzo wysoko (>250)"
+    },
+    "mean": "Średnia",
+    "gmi": "GMI",
+    "cv": "Zmienność (CV)",
+    "sensor": "Sensor działał",
+    "hypos": "Niedocukrzenia",
+    "hyposLine": "{{n}} · w nocy {{night}} · poniżej 54: {{severe}}",
+    "hyposHint": "Epizody co najmniej 15 min poniżej 70.",
+    "hba1c": "Ostatnie HbA1c: {{v}}% ({{date}})",
+    "agpH": "Profil doby (AGP)",
+    "agpP": "Mediana i zakresy 25–75% oraz 5–95% dla każdej pół godziny doby.",
+    "agpAlt": "Profil AGP: mediana i zakresy percentyli dla każdej pół godziny doby",
+    "median": "mediana",
+    "iqr": "25–75%",
+    "p95": "5–95%",
+    "dailyH": "Dni",
+    "dailyLine": "w zakresie {{tir}}% · średnia {{mean}} · {{min}}–{{max}}",
+    "noReadings": "brak odczytów",
+    "insightsH": "Wnioski",
+    "insightsP": "Reguły z danych, nie diagnoza – omów je z lekarzem.",
+    "insightsNone": "Za mało danych na wnioski.",
+    "insight": {
+      "low_data": "Za mało danych: sensor działał {{pct}}% czasu. Wnioski mogą być niepewne.",
+      "tir_change": "Czas w zakresie: {{from}}% → {{to}}% względem poprzedniego okresu.",
+      "hypo_change": "Niedocukrzenia: {{from}} → {{to}} względem poprzedniego okresu.",
+      "hypo_night": "Niedocukrzenia głównie w nocy: {{night}} z {{total}}.",
+      "low_time": "Najniżej zwykle około {{time}} (dolne 5% odczytów: {{value}}).",
+      "high_time": "Najwyżej zwykle około {{time}} (mediana {{value}}).",
+      "breakfast_high": "Poranki powyżej zakresu w {{days}} z {{total}} dni.",
+      "meal_rise": "{{part}}: cukier rośnie po posiłku średnio o {{rise}}.",
+      "cv_high": "Duża zmienność cukru (CV {{cv}}%) – cel ≤ 36%.",
+      "good": "Dobry okres: {{tir}}% czasu w zakresie, bez sygnałów ostrzegawczych."
+    },
+    "parts": {
+      "breakfast": "Po śniadaniach",
+      "lunch": "Po obiadach",
+      "dinner": "Po kolacjach",
+      "night": "Wieczorem i w nocy"
+    },
+    "noData": "Za mało odczytów w tym okresie.",
+    "openPanel": "Pełny raport w panelu WWW",
+    "noPlan": "Raport nie jest w planie tej osoby.",
+    "emptyDays": "Dni bez odczytów: {{n}}"
   }
 }

@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useActiveAlarm, useNow, usePeople } from '@/data/hooks';
 import { useFormat } from '@/i18n/format';
 import { useSession } from '@/state/session';
-import { actionable } from '@/live/alarms';
+import { actionable, muteAllowed } from '@/live/alarms';
 import { useAlarmAction } from '@/live/useAlarmAction';
 import { useReadingView } from '@/ui/glucose';
 import { Button, Card, Txt } from '@/ui/primitives';
@@ -31,6 +31,8 @@ function Ringing({ alarm, person, now, live }: { alarm: ActiveAlarm; person: Per
   const v = useReadingView(person, now);
   const act = useAlarmAction();
   const done = live && act.result?.ok && act.result.action !== 'undo';
+  // „Wycisz ten alarm”: do końca epizodu, nie przy bardzo niskim cukrze i braku danych (serwer i tak odrzuca)
+  const canMute = live && !done && actionable(alarm.id) && muteAllowed(alarm.rule) && !alarm.muted;
   const back = () => (router.canGoBack() ? router.back() : router.replace('/'));
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: '#9b1c1c' }}>
@@ -66,6 +68,11 @@ function Ringing({ alarm, person, now, live }: { alarm: ActiveAlarm; person: Per
           <Txt size={16} color="#ffffff">
             {live ? tr('today.alarmSince', { time: time(alarm.since) }) : tr('alarm.since', { time: time(alarm.since) })}
           </Txt>
+          {alarm.muted ? (
+            <Txt size={16} weight="bold" color="#ffffff">
+              {tr('alarm.muted')}
+            </Txt>
+          ) : null}
           {alarm.ackedBy ? (
             <Txt size={16} color="#ffffff">
               {tr('alerts.liveAcked', { who: alarm.ackedBy })}
@@ -96,9 +103,17 @@ function Ringing({ alarm, person, now, live }: { alarm: ActiveAlarm; person: Per
           ) : (
             <Button label={tr('alarm.ack')} variant="onAlarm" size="xl" onPress={ack} />
           )}
+          {canMute ? (
+            <View style={{ gap: 4 }}>
+              <Button label={tr('alarm.mute')} variant="onAlarmOutline" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'mute')} />
+              <Txt size={13} color="#fde8e8">
+                {tr('alarm.muteHint')}
+              </Txt>
+            </View>
+          ) : null}
           <View style={{ flexDirection: 'row', gap: 10 }}>
             {live ? (
-              done && act.result?.action === 'ack' ? (
+              done && (act.result?.action === 'ack' || act.result?.action === 'mute') ? (
                 <Button label={tr('common.undo')} variant="onAlarmOutline" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'undo')} style={{ flex: 1 }} />
               ) : actionable(alarm.id) && !alarm.ackedBy && !done ? (
                 <Button label={tr('alarm.snooze')} variant="onAlarmOutline" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'snooze')} style={{ flex: 1 }} />

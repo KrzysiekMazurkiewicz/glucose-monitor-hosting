@@ -77,6 +77,8 @@ data class LiveStrings(
   val alarmLabel: String,
   val alarmTestLabel: String,
   val alarmSilence: String,
+  /** pod przyciskiem „Wycisz ten alarm”: do kiedy */
+  val alarmMuteHint: String,
   val alarmOpenApp: String,
   val alarmClose: String,
   val alarmSending: String,
@@ -116,7 +118,8 @@ data class LiveStrings(
         updateChannel = o.optString("updateChannel", "Alarm updates"),
         alarmLabel = o.optString("alarmLabel", "ALARM"),
         alarmTestLabel = o.optString("alarmTestLabel", "TEST ALARM"),
-        alarmSilence = o.optString("alarmSilence", "Silence"),
+        alarmSilence = o.optString("alarmSilence", "Stop the sound"),
+        alarmMuteHint = o.optString("alarmMuteHint", "Until this alarm ends: it rings again only after it ends and comes back."),
         alarmOpenApp = o.optString("alarmOpenApp", "Open the app"),
         alarmClose = o.optString("alarmClose", "Close"),
         alarmSending = o.optString("alarmSending", "Sending…"),

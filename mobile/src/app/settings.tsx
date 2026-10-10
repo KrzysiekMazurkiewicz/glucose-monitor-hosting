@@ -8,6 +8,7 @@ import { LiveViewCard } from '@/features/LiveViewCard';
 import { AppearancePicker, LanguagePicker, SwitchRow, VersionLine } from '@/features/settingsParts';
 import { liveSupported } from '@/live/live';
 import { useFormat } from '@/i18n/format';
+import { useAppLock } from '@/state/appLock';
 import { useSession } from '@/state/session';
 import { Field } from '@/ui/field';
 import { BottomSheet, Screen, ScreenTitle, TopBar } from '@/ui/layout';
@@ -23,7 +24,8 @@ export default function Settings() {
   const live = source === 'live';
   const phones = usePhones().data ?? [];
   const people = usePeople().data ?? [];
-  const [lock, setLock] = useState(false);
+  const appLock = useAppLock();
+  const [lockNote, setLockNote] = useState<string | null>(null);
   const [lockScreen, setLockScreen] = useState(true);
   const [revoked, setRevoked] = useState<string[]>([]);
   const [sheet, setSheet] = useState<'logout' | 'delete' | null>(null);
@@ -37,7 +39,18 @@ export default function Settings() {
       <Card style={{ paddingVertical: 4 }}>
         <LanguagePicker label={tr('settings.language')} />
         <AppearancePicker />
-        <SwitchRow title={tr('settings.lock')} hint={tr('settings.lockHint')} value={lock} onChange={setLock} />
+        <SwitchRow
+          title={tr('settings.lock')}
+          hint={lockNote ?? tr('settings.lockHint')}
+          value={appLock.enabled}
+          onChange={(on) => {
+            setLockNote(null);
+            void appLock.setEnabled(on).then((r) => {
+              if (r === 'not_enrolled') setLockNote(tr('settings.lockNotEnrolled'));
+              else if (r === 'cancelled') setLockNote(tr('settings.lockCancelled'));
+            });
+          }}
+        />
         {!(live && liveSupported()) ? <SwitchRow title={tr('settings.liveLock')} hint={tr('settings.liveLockHint')} value={lockScreen} onChange={setLockScreen} /> : null}
       </Card>
 

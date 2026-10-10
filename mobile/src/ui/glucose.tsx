@@ -9,6 +9,7 @@ import {
   fmtValue,
   freshnessOf,
   levelOf,
+  todayStats,
   unitLabel,
   type Level,
 } from '@/domain/glucose';
@@ -52,31 +53,13 @@ function useWidth(initial = 300) {
   return { width, onLayout: (e: { nativeEvent: { layout: { width: number } } }) => setWidth(Math.max(1, Math.round(e.nativeEvent.layout.width))) };
 }
 
-/** last 3 hours as a thin line over the 70–180 band */
-export function Sparkline({ person, now, height = 48 }: { person: Person; now: number; height?: number }) {
-  const t = useTheme();
-  const { width, onLayout } = useWidth();
-  const g = useMemo(() => chartGeometry(person.readings, now, 3, width - 6, height - 6), [person.readings, now, width, height]);
-  const lastValue = person.readings[person.readings.length - 1]?.[1];
-  const stale = freshnessOf(person.readings[person.readings.length - 1]?.[0] ?? null, now) === 'stale';
-  const dot = lastValue == null || stale ? t.muted : levelColors(t, levelOf(lastValue)).value;
-  return (
-    <View onLayout={onLayout} style={{ height }} importantForAccessibility="no-hide-descendants">
-      <Svg width={width} height={height}>
-        <Rect x={0} y={g.y180 + 3} width={width} height={g.y70 - g.y180} fill={t.chartBand} />
-        {g.segments.map((d, i) => (
-          <Path key={i} d={d} x={3} y={3} fill="none" stroke={stale ? t.muted : t.primary} strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" />
-        ))}
-        {g.last ? <Circle cx={g.last.x + 3} cy={g.last.y + 3} r={4} fill={dot} /> : null}
-      </Svg>
-    </View>
-  );
-}
-
 const HOURS_TICK: Record<number, number> = { 3: 1, 6: 2, 12: 3, 24: 6 };
 
-/** the person's chart: band 70–180, lines 70/180/250, colour by range, meal and insulin markers, hour ticks */
-export function GlucoseChart({ person, now, hours, height = 200 }: { person: Person; now: number; hours: 3 | 6 | 12 | 24; height?: number }) {
+/**
+ * the person's chart: band 70–180, lines 70/180/250, colour by range, meal and insulin markers, hour ticks. `compact` (the Today card): no 250 line and the
+ * markers along the top edge, so they never cover the 70 / 180 labels of a short chart
+ */
+export function GlucoseChart({ person, now, hours, height = 200, compact }: { person: Person; now: number; hours: 3 | 6 | 12 | 24; height?: number; compact?: boolean }) {
   const t = useTheme();
   const { t: tr } = useFormat();
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
@@ -114,7 +97,7 @@ export function GlucoseChart({ person, now, hours, height = 200 }: { person: Per
             </ClipPath>
           </Defs>
           <Rect x={0} y={g.y180} width={width} height={g.y70 - g.y180} fill={t.chartBand} />
-          <Line x1={0} y1={g.y250} x2={width} y2={g.y250} stroke={t.border} strokeDasharray="4 4" />
+          {!compact ? <Line x1={0} y1={g.y250} x2={width} y2={g.y250} stroke={t.border} strokeDasharray="4 4" /> : null}
           <Line x1={0} y1={g.y180} x2={width} y2={g.y180} stroke={t.chartGrid} />
           <Line x1={0} y1={g.y70} x2={width} y2={g.y70} stroke={t.chartGrid} />
           {g.segments.map((d, i) => (
@@ -128,12 +111,22 @@ export function GlucoseChart({ person, now, hours, height = 200 }: { person: Per
           ))}
           {g.last && lastValue != null ? <Circle cx={g.last.x - 3} cy={g.last.y} r={4.5} fill={levelColors(t, levelOf(lastValue)).value} /> : null}
           {markers.map((m, i) => (
-            <Circle key={`e${i}`} cx={xOf(m.at)} cy={m.kind === 'meal' ? height - 10 : height - 24} r={5} fill={m.kind === 'meal' ? t.meal : t.insulin} stroke={t.surface} strokeWidth={2} />
+            <Circle
+              key={`e${i}`}
+              cx={xOf(m.at)}
+              cy={compact ? (m.kind === 'meal' ? 6 : 16) : m.kind === 'meal' ? height - 10 : height - 24}
+              r={compact ? 4 : 5}
+              fill={m.kind === 'meal' ? t.meal : t.insulin}
+              stroke={t.surface}
+              strokeWidth={2}
+            />
           ))}
         </Svg>
-        <Txt size={11} color={t.muted} style={{ position: 'absolute', left: 4, top: g.y250 - 16 }}>
-          250
-        </Txt>
+        {!compact ? (
+          <Txt size={11} color={t.muted} style={{ position: 'absolute', left: 4, top: g.y250 - 16 }}>
+            250
+          </Txt>
+        ) : null}
         <Txt size={11} color={t.muted} style={{ position: 'absolute', left: 4, top: g.y180 - 16 }}>
           180
         </Txt>
@@ -163,7 +156,7 @@ export function MedicalNotice() {
   );
 }
 
-/** a person on the Today screen: value, arrow, change, age, chip, last 3 hours; the loop line for the owner */
+/** a person on the Today screen: value, arrow, change, age, chip, 3-hour chart with hours, today's numbers; loop and equipment lines for the owner */
 export function PersonCard({ person, now, onPress, showLoop }: { person: Person; now: number; onPress?: () => void; showLoop?: boolean }) {
   const t = useTheme();
   const { t: tr, ago, locale } = useFormat();
@@ -171,6 +164,15 @@ export function PersonCard({ person, now, onPress, showLoop }: { person: Person;
   const num = (n: number) => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(n);
   const c = levelColors(t, v.level);
   const dot = v.freshness === 'fresh' ? t.success : v.freshness === 'aging' ? t.warning : t.muted;
+  const today = todayStats(person.readings, now);
+  const d = person.device;
+  const gear = d
+    ? [
+        d.sensorDay != null ? tr('today.sensor', { n: d.sensorDay }) : null,
+        d.pumpBattery != null ? tr('today.pump', { n: d.pumpBattery }) : null,
+        d.phoneBattery != null ? tr('today.phone', { n: d.phoneBattery }) : null,
+      ].filter(Boolean).join(' · ')
+    : '';
   const body = (
     <Card style={{ gap: 6 }}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -208,7 +210,17 @@ export function PersonCard({ person, now, onPress, showLoop }: { person: Person;
           {tr('live.unreachable')}
         </Txt>
       ) : null}
-      <Sparkline person={person} now={now} />
+      <GlucoseChart person={person} now={now} hours={3} height={96} compact />
+      {today ? (
+        <Txt size={14} color={t.muted}>
+          {tr('today.stats', { tir: today.tir, min: fmtValue(today.min, person.units, locale), max: fmtValue(today.max, person.units, locale) })}
+        </Txt>
+      ) : null}
+      {showLoop && gear ? (
+        <Txt size={14} color={t.muted}>
+          {gear}
+        </Txt>
+      ) : null}
       {showLoop && person.loop ? (
         <View style={{ flexDirection: 'row', gap: 14, flexWrap: 'wrap' }}>
           <Txt size={14} color={t.muted}>

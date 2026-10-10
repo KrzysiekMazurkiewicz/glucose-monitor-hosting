@@ -1,3 +1,4 @@
+import type { AlertPersonDto, AlertRuleDto, IceCardDto, ReportDto, SchoolCardDto } from '@/api/dto';
 import type { Direction, Reading } from '@/domain/glucose';
 import type { ActiveAlarm, AlarmHistoryItem, Person, PhoneDevice, Recipient } from '@/domain/people';
 
@@ -137,3 +138,97 @@ export const sampleWeek: [string, string][] = [
 ];
 
 export const SAMPLE_FAMILY = { owner: 'Anna K.', caregiverName: 'Babcia Ela', smsPhone: '+48 ••• ••• 214' };
+
+/** default rules of the server (alerts.ts › RULE_DEFS) for the demo alarm settings */
+const SAMPLE_RULES: AlertRuleDto[] = [
+  { rule: 'no_data', enabled: true, threshold: 20, unit: 'min', min: 10, max: 120, free: true, breaksQuiet: true, telegram: true, email: true, sms: true, push: true, active: false },
+  { rule: 'urgent_low', enabled: true, threshold: 54, unit: 'mgdl', min: 40, max: 65, free: true, breaksQuiet: true, telegram: true, email: false, sms: true, push: true, active: false },
+  { rule: 'low', enabled: true, threshold: 70, unit: 'mgdl', min: 55, max: 100, free: false, breaksQuiet: true, telegram: true, email: false, sms: true, push: true, active: false },
+  { rule: 'high', enabled: true, threshold: 250, unit: 'mgdl', min: 140, max: 400, free: false, breaksQuiet: false, telegram: true, email: false, sms: false, push: true, active: false },
+  { rule: 'fast_drop', enabled: false, threshold: 30, unit: 'rate', min: 15, max: 60, free: false, breaksQuiet: false, telegram: true, email: false, sms: false, push: true, active: false },
+  { rule: 'loop_stale', enabled: true, threshold: 30, unit: 'min', min: 15, max: 180, free: false, breaksQuiet: false, telegram: true, email: false, sms: false, push: true, active: false },
+  { rule: 'sensor_ending', enabled: true, threshold: 24, unit: 'h', min: 2, max: 72, free: false, breaksQuiet: false, telegram: true, email: true, sms: false, push: true, active: false },
+  { rule: 'phone_battery', enabled: true, threshold: 20, unit: 'pct', min: 5, max: 50, free: false, breaksQuiet: false, telegram: true, email: false, sms: false, push: true, active: false },
+];
+
+/** alarm settings of the sample family (demo: changes stay on the phone) */
+export function sampleAlertPeople(people: Person[]): AlertPersonDto[] {
+  return people.map((p) => ({
+    subscriptionId: p.id, subdomain: p.name.toLowerCase(), units: p.units, quiet: { enabled: true, start: '22:00', end: '07:00', muteLow: false }, rules: SAMPLE_RULES,
+  }));
+}
+
+/** the sample ICE card (Zosia only: Kuba's is not filled in) */
+export function sampleIce(people: Person[]): IceCardDto[] {
+  return people.map((p, i) => ({
+    subscriptionId: p.id,
+    subdomain: p.name.toLowerCase(),
+    saved: i === 0,
+    link: i === 0 ? { url: 'https://app.glucarehub.com/i/demo-zosia', createdAt: null, lastViewedAt: null, viewCount: 2, active: true } : null,
+    card: {
+      fullName: i === 0 ? 'Zosia Kowalska' : p.name,
+      birthDate: i === 0 ? '2016-04-12' : null,
+      diabetesType: i === 0 ? 'type1' : 'unspecified',
+      helps: i === 0 ? 'Przy niskim cukrze: 3 tabletki glukozy albo 200 ml soku, po 15 min sprawdzić znowu. Glukagon w plecaku, przednia kieszeń.' : '',
+      equipment: i === 0 ? 'Pompa insulinowa, sensor CGM na ramieniu' : '',
+      allergies: i === 0 ? 'Brak' : '',
+      medications: i === 0 ? 'Insulina (pompa)' : '',
+      doctorName: i === 0 ? 'dr Nowak, poradnia diabetologiczna' : '',
+      doctorPhone: i === 0 ? '+48221234567' : '',
+      contacts: i === 0 ? [{ name: 'Anna', relation: 'mama', phone: '+48600100200' }, { name: 'Tomek', relation: 'tata', phone: '+48600100300' }] : [],
+      notes: '',
+      lang: 'pl',
+    },
+  }));
+}
+
+/** the sample school package (Zosia, class 3b, link valid for 3 months) */
+export function sampleSchool(people: Person[], now: number): SchoolCardDto[] {
+  return people.slice(0, 1).map((p) => ({
+    subscriptionId: p.id,
+    subdomain: p.name.toLowerCase(),
+    units: p.units,
+    saved: true,
+    link: { url: 'https://app.glucarehub.com/s/demo-zosia', createdAt: null, viewedAt: new Date(now - 2 * HOUR).toISOString(), expiresAt: new Date(now + 90 * 24 * HOUR).toISOString() },
+    card: {
+      childName: 'Zosia',
+      className: '3b',
+      condition: 'Cukrzyca typu 1, pompa insulinowa',
+      lowText: '3 tabletki glukozy albo sok, zostać przy Zosi, po 15 min sprawdzić znowu. Nie wysyłać samej do sekretariatu.',
+      highText: 'Woda i dostęp do toalety. Zadzwonić do rodzica, jeśli powyżej 300 przez godzinę.',
+      glucagon: 'Plecak, przednia kieszeń',
+      contacts: [{ name: 'Anna (mama)', phone: '+48600100200' }, { name: 'Tomek (tata)', phone: '+48600100300' }],
+      lowThreshold: 70,
+      highThreshold: 250,
+      showValue: true,
+    },
+  }));
+}
+
+/** a sample 14-day report: a good fortnight with a dip at night and a rise after breakfast */
+export function sampleReport(personId: string, days: 14 | 30 | 90, now: number): ReportDto {
+  const agp = Array.from({ length: 48 }, (_, i) => {
+    const h = i / 2;
+    const m = 125 + 35 * Math.sin(((h - 5) / 24) * 2 * Math.PI) + (h >= 7 && h <= 10 ? 30 : 0);
+    return [Math.round(m - 55), Math.round(m - 25), Math.round(m), Math.round(m + 30), Math.round(m + 75)];
+  });
+  const daily = Array.from({ length: Math.min(days, 14) }, (_, i) => {
+    const d = new Date(now - i * 24 * HOUR);
+    return { date: d.toISOString().slice(0, 10), mean: 128 + ((i * 7) % 25), tir: 64 + ((i * 11) % 22), min: 58 + ((i * 5) % 20), max: 210 + ((i * 13) % 70) };
+  });
+  return {
+    subscriptionId: personId,
+    units: 'mg/dl',
+    days,
+    stats: { readings: 3800, expected: 4032, bands: [1, 3, 72, 18, 6], mean: 141, gmi: 6.7, cv: 31, activePct: 94, hypos: { count: 3, night: 2, severe: 0 } },
+    previous: days === 90 ? null : { readings: 3700, expected: 4032, bands: [2, 4, 66, 20, 8], mean: 150, gmi: 6.9, cv: 34, activePct: 92, hypos: { count: 5, night: 2, severe: 1 } },
+    agp,
+    daily,
+    hba1c: { value: 6.8, at: new Date(now - 40 * 24 * HOUR).toISOString() },
+    insights: [
+      { code: 'tir_change', tone: 'good', params: { from: 66, to: 72 } },
+      { code: 'hypo_night', tone: 'warn', params: { night: 2, total: 3 } },
+      { code: 'breakfast_high', tone: 'info', params: { days: 5, total: 14 } },
+    ],
+  };
+}

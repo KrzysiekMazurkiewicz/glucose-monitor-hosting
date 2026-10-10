@@ -94,10 +94,13 @@ object AlarmNotifier {
     } else {
       b.setCategory(if (m.level == "reminder") NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_STATUS)
     }
+    // najwyżej trzy przyciski (Android): alarm, który da się wyciszyć (niski, wysoki…), dzwoni raz, więc trzeci to „Wycisz ten alarm” (serwer); krytyczny
+    // (bez wyciszania, dźwięk w pętli) ma „Wycisz dźwięk” (tylko ten telefon)
     if (m.hasButtons) {
       b.addAction(0, m.ack, actionIntent(ctx, m, "ack"))
       if (m.snooze.isNotEmpty()) b.addAction(0, m.snooze, actionIntent(ctx, m, "snooze"))
-      if (m.ringing && !quiet) b.addAction(0, s.alarmSilence, actionIntent(ctx, m, "silence"))
+      if (m.canMute) b.addAction(0, m.mute, actionIntent(ctx, m, "mute"))
+      else if (m.ringing && !quiet) b.addAction(0, s.alarmSilence, actionIntent(ctx, m, "silence"))
     }
     val n = b.build()
     if (m.insistent && !quiet) n.flags = n.flags or Notification.FLAG_INSISTENT
@@ -121,7 +124,7 @@ object AlarmNotifier {
   }
 
   /**
-   * Akcja z przycisku powiadomienia albo ekranu alarmu (blokujące: sieć, wątek tła). `silence` – tylko cisza; `ack` / `snooze` – zapis na serwerze,
+   * Akcja z przycisku powiadomienia albo ekranu alarmu (blokujące: sieć, wątek tła). `silence` – tylko cisza; `ack` / `snooze` / `mute` – zapis na serwerze,
    * w trakcie „Wysyłam…”, potem wynik serwera albo – bez sieci – alarm zostaje (cicho) z dopiskiem o błędzie i przyciskami do ponowienia.
    * Zwraca komunikat dla ekranu alarmu albo null, gdy się nie udało.
    */
@@ -190,7 +193,7 @@ object AlarmNotifier {
   }
 }
 
-/** przycisk w powiadomieniu alarmu: „Zajmuję się”, „Drzemka”, „Wycisz” – bez otwierania aplikacji */
+/** przycisk w powiadomieniu alarmu: „Zajmuję się”, „Drzemka”, „Wycisz ten alarm” albo „Wycisz dźwięk” – bez otwierania aplikacji */
 class AlarmActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val m = AlarmMessage.fromJson(intent.getStringExtra(AlarmNotifier.EXTRA_ALARM)) ?: return

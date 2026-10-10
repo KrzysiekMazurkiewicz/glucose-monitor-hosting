@@ -122,6 +122,11 @@ class AlarmActivity : Activity() {
     if (m.hasButtons) {
       actions.addView(button(m.ack, true) { act("ack") })
       if (m.snooze.isNotEmpty()) actions.addView(button(m.snooze, false) { act("snooze") })
+      // „Wycisz ten alarm” (do końca epizodu, cała rodzina) – nie przy bardzo niskim cukrze i braku danych (serwer nie daje etykiety)
+      if (m.canMute) {
+        actions.addView(button(m.mute, false) { act("mute") })
+        actions.addView(text(s.alarmMuteHint, 13f, false, 4))
+      }
     }
     if (m.ringing) actions.addView(button(s.alarmSilence, false) { silence() })
     actions.addView(button(s.alarmOpenApp, false) { openApp() })

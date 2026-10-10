@@ -57,6 +57,8 @@ export interface ActiveAlarm {
   alsoNotified: string[];
   /** who pressed "On it" for this episode (live data); null when nobody did or it was undone */
   ackedBy?: string | null;
+  /** "Mute this alarm": no repeats until the episode ends (live data) */
+  muted?: boolean;
 }
 
 export interface AlarmHistoryItem {

@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { Modal, Pressable, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Dimensions, Keyboard, Modal, Pressable, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
 import { SafeAreaView, type Edge } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { ArrowLeft } from 'lucide-react-native';
@@ -77,13 +77,28 @@ export function ScreenTitle({ children, sub }: { children: string; sub?: string 
   );
 }
 
+/**
+ * okienko od dołu; z polem tekstowym podnosi się nad klawiaturę (okno Modal na Androidzie nie zmienia rozmiaru, więc klawiatura zasłaniałaby pole –
+ * test 0.4.0 na emulatorze, dziennik)
+ */
 export function BottomSheet({ visible, onClose, title, children }: { visible: boolean; onClose: () => void; title: string; children: ReactNode }) {
   const t = useTheme();
+  const [keyboard, setKeyboard] = useState(0);
+  useEffect(() => {
+    if (!visible) return;
+    // od górnej krawędzi klawiatury do dołu ekranu: z paskiem systemu pod klawiaturą (sama wysokość klawiatury go pomija)
+    const show = Keyboard.addListener('keyboardDidShow', (e) => setKeyboard(Math.max(e.endCoordinates.height, Dimensions.get('screen').height - e.endCoordinates.screenY)));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboard(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, [visible]);
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
       <View style={{ flex: 1, justifyContent: 'flex-end' }}>
         <Pressable accessibilityLabel={title} onPress={onClose} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: t.overlay }} />
-        <SafeAreaView edges={['bottom']} style={{ backgroundColor: t.surface, borderTopLeftRadius: radius.xl + 2, borderTopRightRadius: radius.xl + 2 }}>
+        <SafeAreaView edges={['bottom']} style={{ backgroundColor: t.surface, borderTopLeftRadius: radius.xl + 2, borderTopRightRadius: radius.xl + 2, marginBottom: visible ? keyboard : 0 }}>
           <View accessibilityViewIsModal style={{ padding: 20, paddingBottom: 12, gap: 12 }}>
             <Txt size={20} weight="extrabold" accessibilityRole="header">
               {title}

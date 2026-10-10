@@ -30,6 +30,16 @@ export interface AppDeviceDto {
   pushTokenSet: boolean;
   createdAt: Iso;
   lastSeenAt: Iso;
+  /** GET only: the last test alarm of the account on this phone (servers before 0.4: missing) */
+  lastTest?: LastTestDto | null;
+}
+
+/** queued → sent → delivered (the phone confirmed it) → confirmed ("On it"); failed / skipped / missed = it did not reach this phone */
+export interface LastTestDto {
+  id: string;
+  at: Iso;
+  status: 'queued' | 'sent' | 'delivered' | 'confirmed' | 'failed' | 'skipped' | 'missed';
+  updatedAt: Iso;
 }
 
 export interface GlucoseTreatmentDto {
@@ -90,19 +100,49 @@ export type AlertChannelKind = 'telegram' | 'sms' | 'push' | 'email';
 export interface AlertRuleDto {
   rule: AlertRule;
   enabled: boolean;
+  /** mg/dL for glucose rules, minutes, hours, % or mg/dL/min × 10 (`unit`) */
   threshold: number;
+  telegram: boolean;
+  email: boolean;
+  sms: boolean;
+  push: boolean;
+  /** free in every plan (no_data, urgent_low) */
+  free: boolean;
+  /** comes through quiet hours */
+  breaksQuiet: boolean;
+  unit: 'min' | 'mgdl' | 'rate' | 'h' | 'pct';
+  min: number;
+  max: number;
   /** the condition holds right now (an episode is on) */
   active: boolean;
+  /** "Mute this alarm": the running episode does not repeat until it ends (servers before 0.4: missing) */
+  muted?: boolean;
+}
+
+export interface AlertQuietDto {
+  enabled: boolean;
+  /** HH:MM in the person's time zone */
+  start: string;
+  end: string;
+  muteLow: boolean;
 }
 
 export interface AlertPersonDto {
   subscriptionId: string;
   subdomain: string;
+  units: 'mg/dl' | 'mmol';
+  quiet: AlertQuietDto;
   rules: AlertRuleDto[];
 }
 
+/** PUT /v1/me/alerts?subscriptionId=… – rules left out stay as they are; `telegram` and `email` are required for every rule sent */
+export interface AlertsUpdateDto {
+  rules?: { rule: AlertRule; enabled: boolean; threshold?: number; telegram: boolean; email: boolean; sms?: boolean; push?: boolean }[];
+  quiet?: { enabled: boolean; start: string; end: string; muteLow?: boolean };
+}
+
 export interface AlertEventDto {
-  action: 'ack' | 'undo' | 'snooze' | 'delivered';
+  action: 'ack' | 'undo' | 'snooze' | 'mute' | 'delivered';
   by: string;
   channel?: AlertChannelKind;
   via?: AlertChannelKind | 'panel';
@@ -153,6 +193,8 @@ export interface AlertRecipientDto {
 /** GET /v1/me/alerts */
 export interface AlertsDto {
   recipients: AlertRecipientDto[];
+  /** phones may change rules and quiet hours (a switch in the web panel); missing on older servers = allowed */
+  appEdit?: boolean;
   items: AlertPersonDto[];
   history: AlertHistoryDto[];
 }
@@ -187,4 +229,116 @@ export interface MeDto {
   email: string;
   role: 'customer' | 'admin';
   locale: string | null;
+}
+
+/** GET /v1/me/ice → items[] (Karta ICE; edycja w panelu WWW) */
+export interface IceCardDto {
+  subscriptionId: string;
+  subdomain: string;
+  card: {
+    fullName: string;
+    birthDate: string | null;
+    diabetesType: 'type1' | 'type2' | 'other' | 'unspecified';
+    helps: string;
+    equipment: string;
+    allergies: string;
+    medications: string;
+    doctorName: string;
+    doctorPhone: string;
+    contacts: { name: string; relation: string; phone: string }[];
+    notes: string;
+    lang: 'pl' | 'en';
+  };
+  saved: boolean;
+  /** link for a stranger (paramedic); `active` false while the account waits for deletion */
+  link: { url: string; createdAt: Iso | null; lastViewedAt: Iso | null; viewCount: number; active: boolean } | null;
+}
+
+/** GET /v1/me/school → items[] (Pakiet szkolny; edycja w panelu WWW) */
+export interface SchoolCardDto {
+  subscriptionId: string;
+  subdomain: string;
+  units: 'mg/dl' | 'mmol';
+  card: {
+    childName: string;
+    className: string;
+    condition: string;
+    lowText: string;
+    highText: string;
+    glucagon: string;
+    contacts: { name: string; phone: string }[];
+    lowThreshold: number;
+    highThreshold: number;
+    showValue: boolean;
+  };
+  saved: boolean;
+  /** the teacher's link; after `expiresAt` it gives 404 and a new one is needed */
+  link: { url: string; createdAt: Iso | null; viewedAt: Iso | null; expiresAt: Iso } | null;
+}
+
+export type JournalKind = 'meal' | 'insulin' | 'activity' | 'note' | 'hba1c';
+
+/** GET /v1/me/journal → items[]: the family's own entries and (read-only) entries from Nightscout */
+export interface JournalEntryDto {
+  /** uuid of an own entry or `ns:<kind>:<epoch ms>` */
+  id: string;
+  source: 'own' | 'nightscout';
+  editable: boolean;
+  at: Iso;
+  kind: JournalKind;
+  title: string | null;
+  carbs: number | null;
+  insulin: number | null;
+  minutes: number | null;
+  value: number | null;
+  note: string | null;
+  tags: string[];
+  response?: {
+    meal?: { before: number; peak: number; peakAfterMin: number; rise: number; complete: boolean } | null;
+    activity?: { before: number; lowest: number; drop: number; wentLow: boolean; complete: boolean } | null;
+  };
+}
+
+/** GET /v1/me/journal?subscriptionId=…&days=… */
+export interface JournalDto {
+  subscriptionId: string;
+  units: 'mg/dl' | 'mmol';
+  items: JournalEntryDto[];
+}
+
+/** POST /v1/me/journal – required by kind: meal title or carbs, insulin, activity minutes or title, note note or title */
+export interface JournalEntryInputDto {
+  kind: JournalKind;
+  at: Iso;
+  title?: string | null;
+  carbs?: number | null;
+  insulin?: number | null;
+  minutes?: number | null;
+  note?: string | null;
+}
+
+export interface PeriodStatsDto {
+  readings: number;
+  expected: number;
+  /** % of readings <54, 54–69, 70–180, 181–250, >250 mg/dL */
+  bands: number[];
+  mean: number | null;
+  gmi: number | null;
+  cv: number | null;
+  activePct: number;
+  hypos: { count: number; night: number; severe: number };
+}
+
+/** GET /v1/me/reports?subscriptionId=…&days=14|30|90 (the fields the app shows) */
+export interface ReportDto {
+  subscriptionId: string;
+  units: 'mg/dl' | 'mmol';
+  days: 14 | 30 | 90;
+  stats: PeriodStatsDto;
+  previous: PeriodStatsDto | null;
+  /** 48 half-hours of the local day: percentiles [5, 25, 50, 75, 95] mg/dL or null */
+  agp: (number[] | null)[];
+  daily: { date: string; mean: number | null; tir: number | null; min: number | null; max: number | null }[];
+  hba1c: { value: number; at: Iso } | null;
+  insights: { code: string; tone: 'good' | 'warn' | 'info'; params: Record<string, string | number> }[];
 }

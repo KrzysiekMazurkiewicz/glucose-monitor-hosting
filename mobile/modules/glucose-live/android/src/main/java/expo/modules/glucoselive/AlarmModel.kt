@@ -47,12 +47,15 @@ data class AlarmMessage(
   /** etykiety przycisków w języku odbiorcy; puste = bez przycisków (np. przypomnienie o sensorze) */
   val ack: String,
   val snooze: String,
+  /** „Wycisz ten alarm” (do końca epizodu, zapis na serwerze); puste = ten alarm nie da się wyciszyć (bardzo niski cukier, brak danych) */
+  val mute: String = "",
 ) {
   /** prawdziwy alarm albo test: dzwoni (kanał alarmowy), ma pełny ekran i potwierdza odbiór */
   val ringing: Boolean get() = (kind == "alarm" || kind == "test") && (level == "critical" || level == "alarm")
   /** dźwięk w pętli aż do reakcji: tylko prawdziwy alarm krytyczny */
   val insistent: Boolean get() = kind == "alarm" && level == "critical"
   val hasButtons: Boolean get() = (kind == "alarm" || kind == "test") && token.isNotEmpty() && act.isNotEmpty() && ack.isNotEmpty()
+  val canMute: Boolean get() = hasButtons && mute.isNotEmpty()
   val wantsReceipt: Boolean get() = (kind == "alarm" || kind == "test") && token.isNotEmpty() && receipt.isNotEmpty() && dev.isNotEmpty()
 
   val channel: String
@@ -66,7 +69,7 @@ data class AlarmMessage(
   fun toJson(): String = JSONObject()
     .put("kind", kind).put("level", level).put("id", id).put("key", key).put("rule", rule).put("title", title).put("body", body)
     .put("locale", locale).put("at", at).put("token", token).put("act", act).put("receipt", receipt).put("dev", dev)
-    .put("ack", ack).put("snooze", snooze)
+    .put("ack", ack).put("snooze", snooze).put("mute", mute)
     .toString()
 
   companion object {
@@ -78,7 +81,7 @@ data class AlarmMessage(
           kind = o.getString("kind"), level = o.optString("level"), id = o.getString("id"), key = o.getString("key"), rule = o.optString("rule"),
           title = o.optString("title"), body = o.optString("body"), locale = o.optString("locale", "pl"), at = o.optLong("at"),
           token = o.optString("token"), act = o.optString("act"), receipt = o.optString("receipt"), dev = o.optString("dev"),
-          ack = o.optString("ack"), snooze = o.optString("snooze"),
+          ack = o.optString("ack"), snooze = o.optString("snooze"), mute = o.optString("mute"),
         )
       }.getOrNull()
     }
@@ -99,7 +102,7 @@ object AlarmModel {
     return AlarmMessage(
       kind = kind, level = data["level"] ?: "update", id = id, key = key, rule = data["rule"] ?: "", title = title, body = data["body"] ?: "",
       locale = data["locale"] ?: "pl", at = parseIso(data["at"]), token = data["token"] ?: "", act = data["act"] ?: "", receipt = data["receipt"] ?: "",
-      dev = data["dev"] ?: "", ack = data["ack"] ?: "", snooze = data["snooze"] ?: "",
+      dev = data["dev"] ?: "", ack = data["ack"] ?: "", snooze = data["snooze"] ?: "", mute = data["mute"] ?: "",
     )
   }
 
@@ -114,7 +117,7 @@ object AlarmModel {
     }
   }
 
-  /** POST /v1/alerts/act: `ack` (Zajmuję się), `snooze` (Drzemka), `undo` (Cofnij) */
+  /** POST /v1/alerts/act: `ack` (Zajmuję się), `snooze` (Drzemka), `mute` (Wycisz ten alarm – do końca epizodu), `undo` (Cofnij) */
   fun actBody(m: AlarmMessage, action: String): String = JSONObject().put("token", m.token).put("action", action).toString()
 
   /** POST /v1/app/receipt */

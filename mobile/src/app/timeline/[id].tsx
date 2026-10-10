@@ -102,6 +102,8 @@ function describe(e: TimelineEvent, tr: Tr, fmt: (mgdl: number) => string, start
       return { title: tr('timeline.ack', { who: e.who }), sub: tr('timeline.ackSub', { device: e.device }) };
     case 'snooze':
       return { title: tr('timeline.snooze', { who: e.who }), sub: tr('timeline.snoozeSub', { device: e.device }) };
+    case 'mute':
+      return { title: tr('timeline.mute', { who: e.who }), sub: tr('timeline.muteSub', { device: e.device }) };
     case 'end':
       return { title: tr('timeline.end', { v: fmt(e.value), arrow: e.arrow }), sub: tr('timeline.endSub') };
     case 'delivery':
@@ -115,7 +117,7 @@ function describe(e: TimelineEvent, tr: Tr, fmt: (mgdl: number) => string, start
 
 function dotOf(e: TimelineEvent, t: Theme): string {
   if (e.kind === 'delivery') return e.state === 'delivered' ? t.success : e.state === 'failed' ? t.danger : e.state === 'skipped' ? t.muted : t.primary;
-  return { start: t.alarm, push: t.primary, smsPlanned: t.warning, sms: t.warning, ack: t.success, snooze: t.warning, end: t.success }[e.kind];
+  return { start: t.alarm, push: t.primary, smsPlanned: t.warning, sms: t.warning, ack: t.success, snooze: t.warning, mute: t.warning, end: t.success }[e.kind];
 }
 
 function Row({ event, last, label, t, time }: { event: TimelineEvent; last: boolean; label: ReturnType<typeof describe>; t: Theme; time: string }) {

@@ -28,6 +28,16 @@ describe('PersonCard', () => {
     expect(screen.getByText('Brak nowych danych: ostatni odczyt 34 min temu')).toBeTruthy();
   });
 
+  it('today since midnight (time in range, lowest, highest) and, for the owner, the sensor day and batteries', async () => {
+    const [zosia] = samplePeople(now);
+    const { rerender } = await render(<PersonCard person={zosia!} now={now} />);
+    expect(screen.getByText(/^Dziś: w zakresie \d+% · min \d+ · max \d+$/)).toBeTruthy();
+    expect(screen.getByLabelText('Wykres cukru z ostatnich 3 godzin')).toBeTruthy();
+    expect(screen.queryByText(/sensor: /)).toBeNull();
+    await rerender(<PersonCard person={zosia!} now={now} showLoop />);
+    expect(screen.getByText(/^sensor: \d+\. dzień/)).toBeTruthy();
+  });
+
   it('shows the loop line only when asked (owner view)', async () => {
     const [zosia] = samplePeople(now);
     const { rerender } = await render(<PersonCard person={zosia!} now={now} />);

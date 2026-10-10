@@ -1,5 +1,5 @@
 import { api } from '@/api/client';
-import type { AppDeviceDto } from '@/api/dto';
+import type { AlertRule, AppDeviceDto, LastTestDto } from '@/api/dto';
 import { liveNative, type AlarmNativeStatus, type LiveNative } from '../../modules/glucose-live';
 import { ensureNotificationPermission, syncPushToken } from './live';
 
@@ -20,7 +20,14 @@ export async function setPhoneAlarms(on: boolean, native: LiveNative | null = li
 
 export const sendTestAlarm = () => api<{ id: string; queued: boolean }>('POST', '/v1/app/device/test-alarm');
 
-export type AlarmAction = 'ack' | 'snooze' | 'undo';
+export type AlarmAction = 'ack' | 'snooze' | 'undo' | 'mute';
+
+/**
+ * „Wycisz ten alarm” (do końca epizodu: bez powtórzeń i eskalacji, kolejny epizod dzwoni od nowa) – tylko alarmy z przyciskami poza bardzo niskim cukrem
+ * i brakiem danych (tam „Zajmuję się” celowo wygasa po 30 min; serwer odrzuca `not_mutable`). Wyciszony „niski” nie ucisza „bardzo niskiego”.
+ */
+const MUTABLE: ReadonlySet<AlertRule> = new Set<AlertRule>(['low', 'high', 'fast_drop', 'loop_stale']);
+export const muteAllowed = (rule: AlertRule) => MUTABLE.has(rule);
 export const actOnAlarm = (id: string, action: AlarmAction) =>
   api<{ ok: boolean; reason: string; message: string }>('POST', `/v1/app/alerts/${encodeURIComponent(id)}/act`, { action });
 
@@ -65,3 +72,30 @@ export function alarmReadiness(device: Pick<AppDeviceDto, 'alarmsEnabled' | 'pus
 
 /** telefon zadzwoni: wszystkie rzeczy blokujące są w porządku */
 export const willRing = (items: ReadinessItem[]) => items.every((i) => i.ok || !i.blocking);
+
+/** test, który po tylu minutach nadal nie dotarł (`sent`, `queued`), uznajemy za niedoręczony */
+export const TEST_LATE_MS = 3 * 60_000;
+
+/**
+ * Wynik ostatniego alarmu testowego na tym telefonie (GET /v1/app/device → `lastTest`; właściciel 10.10.2026: wynik ma zostać po ponownym wejściu na ekran).
+ * `pending` = jeszcze w drodze: ekran odpytuje serwer co kilka sekund. Klucze tekstów `check.test.*`, `at` / `doneAt` do godziny w tekście.
+ */
+export function testState(t: LastTestDto | null | undefined, now: number): { tone: 'ok' | 'warn' | 'bad'; key: string; at: number; doneAt: number; pending: boolean } | null {
+  if (!t) return null;
+  const at = Date.parse(t.at);
+  const doneAt = Date.parse(t.updatedAt);
+  const late = now - at > TEST_LATE_MS;
+  switch (t.status) {
+    case 'delivered':
+      return { tone: 'ok', key: 'check.test.delivered', at, doneAt, pending: false };
+    case 'confirmed':
+      return { tone: 'ok', key: 'check.test.confirmed', at, doneAt, pending: false };
+    case 'queued':
+    case 'sent':
+      return late
+        ? { tone: 'bad', key: 'check.test.late', at, doneAt, pending: false }
+        : { tone: 'warn', key: t.status === 'queued' ? 'check.test.queued' : 'check.test.waiting', at, doneAt, pending: true };
+    default:
+      return { tone: 'bad', key: 'check.test.missed', at, doneAt, pending: false };
+  }
+}

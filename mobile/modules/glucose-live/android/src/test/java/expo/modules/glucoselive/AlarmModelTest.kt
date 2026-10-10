@@ -74,6 +74,20 @@ class AlarmModelTest {
   }
 
   @Test
+  fun `Wycisz ten alarm tylko z etykieta z serwera (bez bardzo niskiego cukru i braku danych)`() {
+    assertFalse(AlarmModel.parse(critical)!!.canMute)
+    val low = AlarmModel.parse(critical + mapOf("level" to "alarm", "rule" to "low", "mute" to "🔕 Wycisz ten alarm"))!!
+    assertTrue(low.canMute)
+    assertEquals("🔕 Wycisz ten alarm", low.mute)
+    assertEquals("mute", JSONObject(AlarmModel.actBody(low, "mute")).getString("action"))
+    assertEquals(low, AlarmMessage.fromJson(low.toJson()))
+    // bez tokenu akcji przycisk i tak nie ma czego wysłać
+    assertFalse(AlarmModel.parse(critical + mapOf("level" to "alarm", "mute" to "🔕 Wycisz", "token" to ""))!!.canMute)
+    // stara wersja aplikacji zapisana w intencji (bez pola) – bez wyciszania
+    assertEquals("", AlarmMessage.fromJson(JSONObject(low.toJson()).apply { remove("mute") }.toString())!!.mute)
+  }
+
+  @Test
   fun `alarm przechodzi przez intencje bez strat`() {
     val m = AlarmModel.parse(critical)!!
     assertEquals(m, AlarmMessage.fromJson(m.toJson()))
