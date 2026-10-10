@@ -33,15 +33,16 @@ Notatniki tylko bez wyników komórek: przed pierwszym commitem notatnika `nbstr
    .venv/bin/python -m ghml.inventory --osoba osoba-testowa-1 [--wojewodztwo mazowieckie]
    ```
 
-## Etap 1: zbiór danych w wersji 1
+## Etap 1: zbiór danych
 
 ```sh
 .venv/bin/python -m ghml.build --osoba osoba-testowa-1
 ```
 
-Buduje `ml/data/<osoba>/dataset-v1.parquet` (siatka 5 min miesięcy rozwojowych: cechy, etykiety, znaczniki, fałd) i opis
-`dataset-v1.json` ze skrótem sha256. `known_at` liczy się według `ml/data/<osoba>/known_at.json` (przedziały importu
-i 95. percentyl opóźnienia po imporcie, zamrażane przy pierwszym przebiegu). Miesięcy potwierdzenia nie buduje (PLAN 1.1).
+Buduje `ml/data/<osoba>/dataset-v2.parquet` (siatka 5 min okresu rozwojowego: cechy, etykiety na 30 i 60 min, znaczniki,
+fałd) i opis `dataset-v2.json` ze skrótem sha256. Od 10.10.2026 okres rozwojowy kończy się 9.10.2026 (PLAN 7, zmiana podziału);
+v1 kończył się w kwietniu 2026. `known_at` liczy się według `ml/data/<osoba>/known_at.json` (przedziały importu
+i 95. percentyl opóźnienia po imporcie, zamrażane przy pierwszym przebiegu). Danych potwierdzenia (od 10.10.2026, prospektywnie) nie buduje (PLAN 1.1).
 
 Testy z PLAN 9: 1 i 2 w `tests/test_no_future.py`, 3 w `tests/test_golden.py`, 4 w `tests/test_normalize_stage1.py`,
 5 w `tests/test_labels*.py`, 6 w `tests/test_alerts_sim.py`. Wzorce testu 3 odświeża `tests/golden/generate.sh`
@@ -54,13 +55,17 @@ z Nightscouta 15.0.8; po zmianie `alerts.ts` trzeba je odświeżyć.
 .venv/bin/python -m ghml.track1 --osoba osoba-testowa-1
 ```
 
-Liczy na miesiącach rozwojowych (surowe dokumenty obcięte do końca kwietnia 2026, zanim cokolwiek się policzy): punkty
-odniesienia z PLAN 4, regresję logistyczną, LightGBM, alarm z prognozy i TCN z insuliną i posiłkami na fałdach, regułę
-progu (2.6), ocenę łączną z fałdów z analizami czułości 8a i 8b, krzywe kompromisu z przedziałami przy tych samych
-budżetach (`ghml/curves.py`) i ryzyko nocy (3.4). Wynik w `ml/data/<osoba>/`: `karta-v0.md` z wykresami, `wyniki-v0.json`,
+Liczy na okresie rozwojowym (surowe dokumenty obcięte do 9.10.2026, zanim cokolwiek się policzy):
+- punkty odniesienia z PLAN 4;
+- regresję logistyczną, LightGBM, alarm z prognozy, TCN z insuliną i posiłkami i odtworzony TCN v2 właściciela, na 10 fałdach;
+- regułę progu (2.6) i ocenę łączną z fałdów z analizami czułości 8a i 8b;
+- krzywe kompromisu z przedziałami przy tych samych budżetach (`ghml/curves.py`);
+- ocenę według definicji właściciela (`ghml/owner_eval.py`) i porównanie sposobów ustawiania progu (`ghml/thresholds.py`);
+- ryzyko nocy (3.4). Wynik w `ml/data/<osoba>/`: `karta-v0.md` z wykresami, `wyniki-v0.json`,
 losowe przypadki 8a do przeglądu w `przeglad-8a/` i przebieg w MLflow (`ml/mlruns/`, eksperyment `tor1-karta-v0`).
-Uczenie TCN (procesor, 3 ziarna, około 25 min) zapisuje się w `ml/data/<osoba>/cache/`; zmiana zbioru, sekwencji albo sieci
-liczy je od nowa. Testy kodu etapu 2: `tests/test_stage2.py`; sekwencje TCN w testach 1 i 2 (`tests/test_no_future.py`).
+Sieci uczą się w osobnym procesie (`ghml/models/tcn_run.py`), bo torch i LightGBM nie mogą działać w jednym procesie.
+Uczenie odbywa się na GPU Maca (MPS), a zmienna `GHML_URZADZENIE=cpu` wybiera procesor, który da inne liczby. Wynik zapisuje się
+w `ml/data/<osoba>/cache/`; zmiana zbioru, wejścia, sieci albo urządzenia liczy go od nowa. Testy kodu etapu 2: `tests/test_stage2.py`; sekwencje TCN w testach 1 i 2 (`tests/test_no_future.py`).
 
 ## Układ
 
