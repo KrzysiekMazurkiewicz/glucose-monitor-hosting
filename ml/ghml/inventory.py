@@ -732,11 +732,12 @@ def _month_ticks(ax, months: list[str]) -> None:
     ax.set_xticklabels(months[::step], rotation=45, ha="right")
 
 
-def _cut_line(ax, months: list[str], cut_month: str | None) -> None:
+def _cut_line(ax, months: list[str], cut_month: str | None, label: bool = True) -> None:
     if cut_month in months:
         x = months.index(cut_month) + 0.5
         ax.axvline(x, color=INK2, linewidth=1, linestyle=(0, (4, 3)))
-        ax.annotate("cięcie", (x, 1), xycoords=("data", "axes fraction"), xytext=(4, -10), textcoords="offset points", fontsize=8, color=INK2)
+        if label:
+            ax.annotate("cięcie", (x, 1), xycoords=("data", "axes fraction"), xytext=(4, 2), textcoords="offset points", fontsize=8, color=INK2, va="bottom")
 
 
 def chart_coverage(cov: pd.DataFrame, dsc: pd.DataFrame, path: Path, cut_month: str | None) -> None:
@@ -755,7 +756,7 @@ def chart_coverage(cov: pd.DataFrame, dsc: pd.DataFrame, path: Path, cut_month: 
                 ax.bar(i, v, width=0.72, color=C1, alpha=a, linewidth=0)
         ax.axhline(80, color=MUTED, linewidth=0.8, linestyle=(0, (2, 2)))
         ax.set_ylim(0, 105)
-        _cut_line(ax, months, cut_month)
+        _cut_line(ax, months, cut_month, label=ax is axes[0])
     _month_ticks(axes[1], months)
     fig.text(0.01, 0.005, "Jaśniejsze słupki: miesiące częściowe. Linia przerywana: 80%.", fontsize=7.5, color=MUTED)
     fig.tight_layout(rect=(0, 0.02, 1, 1))
@@ -765,6 +766,7 @@ def chart_coverage(cov: pd.DataFrame, dsc: pd.DataFrame, path: Path, cut_month: 
 
 def chart_episodes(per: pd.DataFrame, path: Path, cut_month: str | None) -> None:
     import matplotlib.pyplot as plt
+    from matplotlib.ticker import MaxNLocator
 
     months = per["miesiac"].tolist()
     fig, axes = plt.subplots(2, 1, figsize=(9, 5.6), sharex=True, facecolor=SURFACE)
@@ -773,8 +775,9 @@ def chart_episodes(per: pd.DataFrame, path: Path, cut_month: str | None) -> None
         x = np.arange(len(months))
         day, night = per[f"{lvl}_dzien"].to_numpy(), per[f"{lvl}_noc"].to_numpy()
         ax.bar(x, day, width=0.72, color=C1, label="dzień 07–22", linewidth=0)
-        ax.bar(x, night, width=0.72, bottom=day, color=C2, label="noc 22–07", linewidth=0, edgecolor=SURFACE)
-        _cut_line(ax, months, cut_month)
+        ax.bar(x, night, width=0.72, bottom=day, color=C2, label="noc 22–07", linewidth=1.5, edgecolor=SURFACE)
+        ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+        _cut_line(ax, months, cut_month, label=ax is axes[0])
     axes[0].legend(loc="upper left", fontsize=8, frameon=False, ncol=2, labelcolor=INK2)
     _month_ticks(axes[1], months)
     fig.tight_layout()
@@ -789,17 +792,18 @@ def chart_latency(lat: dict[str, pd.DataFrame], months: list[str], path: Path) -
     if not names:
         return
     fig, axes = plt.subplots(len(names), 1, figsize=(9, 2.2 * len(names) + 0.6), sharex=True, facecolor=SURFACE, squeeze=False)
+    from matplotlib.ticker import FuncFormatter
+
     for ax, c in zip(axes[:, 0], names):
-        t = lat[c]
-        src = t.groupby("zrodlo")["n"].sum().idxmax()
-        s = t[t["zrodlo"] == src].set_index("miesiac").reindex(months)
-        _style(ax, f"{c}: opóźnienie zapisu w Nightscoucie, źródło {src} (min, skala log.)")
+        s = lat[c].set_index("miesiac").reindex(months)
+        _style(ax, f"{c}: opóźnienie zapisu w Nightscoucie, wszystkie źródła (min, skala logarytmiczna)")
         x = np.arange(len(months))
         ax.plot(x, s["mediana"].clip(lower=0.05), color=C1, linewidth=2, label="mediana")
         ax.plot(x, s["p95"].clip(lower=0.05), color=C2, linewidth=2, label="95. percentyl")
         ax.set_yscale("log")
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos: fnum(v, 0) if v >= 1 else fnum(v, 1)))
         ax.axhline(60, color=MUTED, linewidth=0.8, linestyle=(0, (2, 2)))
-    axes[0, 0].legend(loc="upper left", fontsize=8, frameon=False, ncol=2, labelcolor=INK2)
+    axes[0, 0].legend(loc="upper right", fontsize=8, frameon=False, ncol=2, labelcolor=INK2)
     _month_ticks(axes[-1, 0], months)
     fig.text(0.01, 0.005, "Linia przerywana: 60 min (próg miesiąca z importem według PLAN 2.2).", fontsize=7.5, color=MUTED)
     fig.tight_layout(rect=(0, 0.02, 1, 1))
@@ -819,8 +823,12 @@ def chart_regimes(daily: pd.DataFrame, path: Path, cut_month: str | None, holida
     _style(ax, "Reżim na osi czasu (kolor: wartość w danym pasie; szare tło: wakacje i ferie)")
     ax.grid(False)
     days = pd.to_datetime(pd.Series(daily.index))
+    x0, x1 = days.min(), days.max() + pd.Timedelta(days=1)
     for lo, hi in holidays:
-        ax.axvspan(pd.Timestamp(lo), pd.Timestamp(hi) + pd.Timedelta(days=1), color=GRID, alpha=0.6, linewidth=0)
+        lo_, hi_ = max(pd.Timestamp(lo), x0), min(pd.Timestamp(hi) + pd.Timedelta(days=1), x1)
+        if lo_ < hi_:
+            ax.axvspan(lo_, hi_, color=GRID, alpha=0.6, linewidth=0)
+    ax.set_xlim(x0, x1)
     palette = [C1, C2, C3, C4]
     for li, col in enumerate(lanes):
         s = daily[col].reset_index(drop=True)
@@ -922,7 +930,8 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     if charts:
         chart_coverage(cov, dsc, out_dir / "inventory-pokrycie.png", cut_month)
         chart_episodes(per, out_dir / "inventory-epizody.png", cut_month)
-        chart_latency(lat, months.names, out_dir / "inventory-opoznienia.png")
+        chart_latency({c: latency_table(df.assign(_wszystkie="wszystkie"), "_wszystkie") for c, df in (("entries", L.entries), ("treatments", L.treatments), ("devicestatus", L.devicestatus))},
+                      months.names, out_dir / "inventory-opoznienia.png")
         hol = [(b.start, b.end) for b in __import__("ghml.school_calendar", fromlist=["BREAKS"]).BREAKS
                if b.kind == "wakacje" or (b.kind == "ferie" and (voivodeship is None or voivodeship in b.regions))]  # fmt: skip
         chart_regimes(daily, out_dir / "inventory-rezim.png", cut_month, hol)
