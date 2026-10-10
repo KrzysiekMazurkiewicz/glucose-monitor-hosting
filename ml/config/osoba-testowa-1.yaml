@@ -8,10 +8,15 @@ known_at:
   # w ml/data/<osoba>/known_at.json; tu tylko reguły
   czulosc_treatments_min: [15, 30]
   offline: {udzial_godzin: [0.01, 0.02], opoznienie_min: [15, 60]}
-podzial:
-  rozwojowe: ["2025-08", "2026-04"]
-  faldy: ["2025-11", "2025-12", "2026-03", "2026-04"]
-  potwierdzenie: ["2026-05", "2026-10"]
+podzial:                         # PLAN 2.6 (v4, TRENING.md 1.1, 1.2, 1.10)
+  rozwojowe: ["2025-08", "2026-10"]
+  rozwojowe_do_dnia: "2026-10-09"  # włącznie, koniec dnia Europe/Warsaw = data_end_ms; cięcie po czasie zdarzenia
+  potwierdzenie: {tryb: prospektywne, od_dnia: "2026-10-10"}
+  faldy_strojenia: ["2025-12", "2026-04", "2026-06", "2026-09"]
+  faldy_czyste: ["2026-03", "2026-05", "2026-07", "2026-08"]
+  faldy_opisowe: ["2025-11", "2026-10"]
+  faldy_czesciowo_widziane: ["2026-08", "2026-09"]  # eksperymenty poboczne (PLAN 6.1); adnotacja w karcie
+  walidacja_wewnetrzna_dni: 21     # TRENING.md 1.3: tylko wybór E*/N* i Platt, potem douczanie na całym oknie
   przerwa_dni: 1
   okno_progu_dni_z_danymi: 90
   pelny_miesiac_pokrycie: 0.5
@@ -19,3 +24,10 @@ b0_rodzina: {low: 70, urgent_low: 54, fast_drop: false, tryby: []}
 budzety: {dzien_na_dobe: 1, noc_na_tydzien: 2}
 margines_min: 5
 horyzont_min: 30
+# Stałe skalowania kanałów okna TCN (TRENING.md 4): (przesunięcie, skala), x' = (x - przesunięcie) / skala; nie liczone z danych
+skalowanie_tcn:
+  cgm: [140, 50]
+  d5: [0, 5]
+  iob: [0, 3]
+  cob: [0, 40]
+  iob_activity: [0, 0.02]
