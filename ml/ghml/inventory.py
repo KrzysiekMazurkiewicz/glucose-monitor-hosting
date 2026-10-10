@@ -1327,7 +1327,7 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
         "osoba": person,
         "okres": [months.first_day.isoformat(), months.last_day.isoformat()],
         "miesiace": [{**{k: (None if isinstance(v, float) and not math.isfinite(v) else v) for k, v in r.items()}} for r in
-                     cov.merge(per.drop(columns=["czesciowy"]), on="miesiac").to_dict("records")],  # fmt: skip
+                     cov.merge(per.drop(columns=["czesciowy", "pokrycie", "dni"]), on="miesiac").to_dict("records")],  # fmt: skip
         "epizody": {"l1": len(L1), "l2": len(L2), "l1_wariant_ostry": len(ep["l1_strict"])},
         "ciecie": {k: (int(v) if isinstance(v, (np.integer,)) else v) for k, v in (chosen or {}).items()} | {"powod": cut["powod"]},
         "mde": mde_out,

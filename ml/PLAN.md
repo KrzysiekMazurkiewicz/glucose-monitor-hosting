@@ -2,7 +2,7 @@
 
 Cel: sprawdzić, jaką przewagę daje model w porównaniu z najlepszym alarmem, jaki rodzina może mieć dziś, i przećwiczyć różne sposoby uczenia na ponad roku danych jednej osoby. Tło i źródła: `research/ml-podpowiedzi.md` (sekcja 6: pułapki w danych AAPS; sekcja 8: arena).
 
-Stan na 10.10.2026. Wersja 2, po recenzji trzech niezależnych recenzentów: metodyka i statystyka, realność danych, przewaga produktowa. Danych nie ma w repozytorium i nie wolno ich tu dodawać (sekcja 9).
+Stan na 10.10.2026. Wersja 3: wersja 2 (po recenzji trzech niezależnych recenzentów: metodyka i statystyka, realność danych, przewaga produktowa) uzupełniona o wynik etapu 0 i decyzje właściciela dla osoba-testowa-1 (sekcja 12). Danych nie ma w repozytorium i nie wolno ich tu dodawać (sekcja 9).
 
 ---
 
@@ -88,6 +88,24 @@ Raport zawiera:
 
 **Bramka dla cech pętli:** dane pętli muszą być obecne zarówno w miesiącach uczenia, jak i w miesiącach oceny. Inaczej pomijamy cechy pętli, B5, B6 i M3.
 
+**Wynik etapu 0 dla osoba-testowa-1 (zatwierdzony 10.10.2026, raport w `ml/data/osoba-testowa-1/inventory.md`):**
+- Dane 6.08.2025 – 10.10.2026, CGM co 5 min. Cała historia do 2.10.2026 wstawiona jednym importem (98% entries, treatments i devicestatus), bez `srvCreated`; prawdziwe `known_at` tylko od 2.10.2026 (2.3).
+- Przerwa bez CGM, pętli i wpisów 4.01 – 13.03.2026, przyczyna nieznana, danych nie odzyskamy. Miesiąc z pokryciem CGM poniżej 50% nie liczy się do podziału (styczeń i luty 2026).
+- Sensor: Dexcom G6 przez AAPS do stycznia 2026, Dexcom G7 od 13.03.2026. Pętla AAPS z SMB i Dynamic ISF przez cały okres, tryb hybrydowy. Bramka dla cech pętli: spełniona.
+- Epizody: poziom 1 424 (dzień 278, noc 146), poziom 2 88 (dzień 47, noc 41). Definicja główna z 2.5; wariant ostrzejszy (odczyt co najmniej 15 min po początku, 319 epizodów poziomu 1) tylko jako analiza czułości.
+- Podział: rozwojowe do końca kwietnia 2026, potwierdzenie maj–październik 2026 (2.6). Potwierdzenie ma 5 pełnych miesięcy i 10 dni, czyli mniej niż 6: świadoma decyzja, żeby miesiące rozwojowe zawierały G7.
+- **Wykrywalny efekt** dla potwierdzenia: 201 epizodów poziomu 1 (dzień 137, noc 64; 117 dni z epizodem), 29 poziomu 2. Test dwustronny 5%, moc 80%:
+
+  | n epizodów poziomu 1 | n | odsetek ostrzeżonych, p_niezgodnych 0,1 / 0,2 / 0,3 (pp) | średnia różnica wyprzedzenia, SD 10 / 15 / 20 min (min) |
+  |---|---|---|---|
+  | wszystkie | 201 | 6,2 / 8,8 / 10,8 | 2,0 / 3,0 / 3,9 |
+  | dzień | 137 | 7,6 / 10,7 / 13,1 | 2,4 / 3,6 / 4,8 |
+  | noc | 64 | 11,1 / 15,7 / 19,2 | 3,5 / 5,2 / 7,0 |
+  | dni z epizodem (ostrożnie, bootstrap blokami dobowymi) | 117 | 8,2 / 11,6 / 14,2 | 2,6 / 3,9 / 5,2 |
+
+  Margines +5 min jest wykrywalny łącznie i w dzień; w nocy tylko przy SD do około 14 min.
+- Pkt 9, B0-rodzina: do czasu podania rzeczywistej konfiguracji domyślne ustawienia GlucareHub (`low` 70, `urgent_low` 54, bez trybów, `fast_drop` wyłączony). Rzeczywiste ustawienia właściciel może podać przed etapem 5. Do 2.10.2026 osoba miała alarmy aplikacji Dexcom G7 i AAPS, nie GlucareHub (sekcja 11).
+
 ### 2.3 Czyszczenie i czas „wiadomo od” (`known_at`)
 
 - **Lista pułapek** z `research/ml-podpowiedzi.md`, sekcja 6:
@@ -101,6 +119,12 @@ Raport zawiera:
 - **`known_at` to filtr widoczności, nie czas zdarzenia.** Cecha w chwili t liczy się z dokumentów, dla których `known_at ≤ t`, każdy ze swoim własnym czasem zdarzenia. Węglowodany zjedzone o 12:00, a wpisane o 12:40, są dla modelu widoczne od 12:40, ale krzywa ich wchłaniania zaczyna się od 12:00.
 - **Źródło `known_at`:** `srvCreated` albo czas z ObjectId `_id`, nie wcześniej niż czas zdarzenia. Dotyczy wszystkich kolekcji, także `entries` (uzupełnianie po utracie sygnału) i `devicestatus` (wysyłka hurtem po powrocie telefonu).
 - **Bloki zaimportowanych danych** (wykryte w 2.2) i dokumenty z `_id` bez czasu: `known_at` = czas zdarzenia + typowe opóźnienie tej kolekcji i tego źródła z okresów bez importu. Udział takich `known_at` raportujemy.
+- **osoba-testowa-1 (decyzja 10.10.2026, wariant B):** zaimportowane jest 98% dokumentów, więc:
+  - `known_at` = czas zdarzenia + 95. percentyl opóźnienia z 7,3 dnia po imporcie, osobno dla entries, devicestatus i treatments;
+  - analiza czułości dla wpisów terapii: opóźnienie +15 i +30 min;
+  - test odporności: symulowane okresy offline telefonu (losowe 1–2% godzin, opóźnienie 15–60 min dla wszystkich kolekcji); wynik nie może się istotnie zmienić;
+  - adnotacja w karcie przewagi: „`known_at` syntetyczne dla 98% danych”;
+  - jeśli właściciel poda adres poprzedniego Nightscouta, eksportujemy z niego według 2.1 („Inny Nightscout”) i przeliczamy przed etapem 5.
 - **Dokumenty edytowane** (`srvModified` − `srvCreated` > 5 min) oznaczamy; wyniki z nimi i bez nich. Zamiar pętli (planowana baza tymczasowa) bierzemy z `devicestatus` w chwili t, nie z końcowego dokumentu w `treatments`.
 - **`devicestatus`:** usuwanie duplikatów tylko dla dokumentów z `suggested.timestamp`, po kluczu (urządzenie, `suggested.timestamp`), ze scaleniem pól i najwcześniejszym `known_at`. Dokumenty bez `openaps` (bateria, pompa) to osobne strumienie.
 - **Duplikaty `treatments` po przejściu v1→v3 albo ponownej synchronizacji AAPS:** klucz `pumpId` + `pumpType` + `pumpSerial` albo (typ, ilość, czas ±1 s). Inaczej aktywna insulina się podwaja.
@@ -108,7 +132,7 @@ Raport zawiera:
   - jedno główne źródło na okres; duplikaty z innych uploaderów ±2 min odrzucamy;
   - granice 20–600 jak w backendzie (`buildReadings`);
   - wartości graniczne sensora (39/40 „LOW”) zostawiamy jako poniżej 54.
-- **Strefa czasowa:** przesunięcie z `utcOffset` (v3) albo z `dateString`; w ostateczności Europe/Warsaw. Wykrywamy wyjazdy. Kontrola zgrania czasów: SMB w `treatments` względem `suggested.timestamp` i `entries.date`.
+- **Strefa czasowa:** przesunięcie z `utcOffset` (v3) albo z `dateString`; w ostateczności Europe/Warsaw. Wykrywamy wyjazdy. Kontrola zgrania czasów: SMB w `treatments` względem `suggested.timestamp` i `entries.date`. **osoba-testowa-1:** zawsze Europe/Warsaw, bo import zapisał `utcOffset` = 0 we wszystkich dokumentach; wyjazdów nie wykrywamy (sekcja 11).
 
 ### 2.4 Wartości w chwili t
 
@@ -149,6 +173,19 @@ Przykład dla 14 miesięcy (m1 to najstarszy). Rzeczywiste cięcie ustala inwent
 
 **Sezonowość, rozstrzygnięta teraz, bez furtki po fakcie:** wynik potwierdzenia jest główny, a raportujemy go także osobno dla miesięcy szkolnych i wakacji. Jeśli dane obejmują lato 2025, cecha „wakacje” ma przykłady w uczeniu.
 
+**Podział dla osoba-testowa-1 (zatwierdzony 10.10.2026):**
+
+| Część | Miesiące | Uwagi |
+|---|---|---|
+| Rozwojowe | sierpień 2025 – kwiecień 2026 | bez danych 4.01 – 13.03.2026; styczeń i luty 2026 nie liczą się do podziału |
+| ↳ fałdy zewnętrzne | listopad 2025, grudzień 2025, marzec 2026, kwiecień 2026 | uczenie na wszystkich wcześniejszych danych, przerwa 1 dzień |
+| Potwierdzenie | maj – październik 2026 | raz, w etapie 5, okno przesuwne co miesiąc |
+
+- Reguła progu i fałdy używają „ostatnich 90 dni z danymi” zamiast 3 poprzednich miesięcy kalendarzowych: dni bez danych się nie liczą, więc przerwa nie skraca okna kalibracji.
+- Pierwsze dni po przerwie to jednocześnie start G7: oznaczamy je jako zmianę reżimu.
+- Wyniki zawsze także według sensora (G6 / G7). Wszystkie miesiące potwierdzenia są na G7.
+- Osoba dorosła z pętlą AAPS: bez cechy kalendarza szkolnego i bez wyników według miesięcy szkolnych. Zostają dzień tygodnia, weekend i polskie święta państwowe.
+
 ## 3. Ocena alarmów (wspólna dla modeli i punktów odniesienia)
 
 ### 3.1 Polityka, którą oceniamy
@@ -171,8 +208,11 @@ Porównujemy te dwie polityki w parach, na tych samych epizodach.
    - **nieznany:** wynik nieznany (2.5); poza wszystkimi miarami, tylko liczony.
 3. **Alarmy w trakcie epizodu** i w czasie potwierdzania jego końca nie są liczone.
 4. **Epizod użytecznie ostrzeżony:** alarm był co najmniej 15 min przed początkiem epizodu i przed pierwszą interwencją. Wyprzedzenie: od pierwszego takiego alarmu do początku epizodu, 0 dla nieostrzeżonych, najwyżej 45 min.
-5. **Koszt (punkty pracy, osobno dzień i noc):** liczymy tylko wyraźnie fałszywe. Proponowane budżety, do zatwierdzenia: **dzień co najwyżej 1 na dobę, noc co najwyżej 2 na tydzień**. Liczymy na godziny z danymi.
+5. **Koszt (punkty pracy, osobno dzień i noc):** liczymy tylko wyraźnie fałszywe. Budżety, zatwierdzone 10.10.2026: **dzień co najwyżej 1 na dobę, noc co najwyżej 2 na tydzień**. Liczymy na godziny z danymi.
 6. **Pełny koszt dla rodziny,** raportowany zawsze: wszystkie dodatkowe powiadomienia P_model ponad samo B0-rodzina (także trafne i ponowienia), na noc i na dzień, plus rozkład 5 najgorszych nocy.
+7. **Analizy czułości dla niewpisanego leczenia niskich** (osoba-testowa-1 prawie go nie wpisuje: 63 `Carb Correction`, 0 celów `Hypo`). Wynik główny bez zmian.
+   - (a) Klasa „prawdopodobnie leczony” rozpoznawana z kształtu CGM: szybki wzrost po minimum poniżej 80, bez bolusa, SMB i wpisanych węglowodanów.
+   - (b) Próg klasy „prawie” 90 zamiast 80.
 
 ### 3.3 Główna miara i reguła decyzji (propozycja do zatwierdzenia przed etapem 3)
 
@@ -183,7 +223,7 @@ Porównujemy te dwie polityki w parach, na tych samych epizodach.
 - analiza czułości z blokami tygodniowymi i sesjami sensora;
 - test McNemara na epizodach, w których polityki się różnią, jako kontrola.
 
-**Margines znaczącej przewagi:** średnio co najmniej **+5 min na epizod**. To mniej więcej tyle, co ostrzeżenie co czwartego epizodu 20 min wcześniej.
+**Margines znaczącej przewagi** (zatwierdzony 10.10.2026): średnio co najmniej **+5 min na epizod**. To mniej więcej tyle, co ostrzeżenie co czwartego epizodu 20 min wcześniej.
 
 **Trzy możliwe wyniki:**
 
@@ -364,10 +404,23 @@ ml/
 - Zmiany reżimu (sensor, wersja AAPS, ustawienia, wzrost dziecka): analiza czułości z wyłączeniem okresów wokół zmian, a jeśli sensor się zmieniał, wyniki według typu sensora.
 - Pętla zapobiega wielu niskim. Model uczy się przewidywać te, którym pętla nie zapobiegła. P2 to porównanie polityk alarmowych, nie dowód, że model prognozuje lepiej niż AAPS.
 - Zapobieżone niskie (interwencje) i spadki od ucisku mają osobne klasy i analizy czułości, żeby nie zniekształcały wyniku w żadną stronę.
+- **Strefa czasowa:** u osoba-testowa-1 zawsze Europe/Warsaw (import zapisał `utcOffset` = 0). Wyjazdów nie wykrywamy, więc doby w podróży mogą być przesunięte.
+- **Dawne alarmy:** do 2.10.2026 osoba-testowa-1 miała alarmy aplikacji Dexcom G7 i AAPS, nie GlucareHub. Niskie w historii kształtowały tamte alarmy i reakcje na nie, a nie B0-rodzina. Alarm w stylu Dexcom Urgent Low Soon odtwarza B3-ULS.
+- **Syntetyczne `known_at`** dla 98% danych (2.3): test „bez przyszłości” na prawdziwych czasach wstawienia jest możliwy tylko na danych od 2.10.2026 i w trybie cichym. Okresy offline telefonu w historii są niewidoczne; ich wpływ szacuje test odporności z 2.3.
+- **Sensor:** zmiana Dexcom G6 → G7 tuż po przerwie w danych (13.03.2026). Miesiące rozwojowe są głównie na G6, potwierdzenie w całości na G7, więc wyniki zawsze także według sensora.
 
-## 12. Do ustalenia przed startem
+## 12. Ustalenia (zatwierdzone 10.10.2026, po etapie 0)
 
-1. Skąd są dane tej osoby: instancja GlucareHub (subdomena), inny Nightscout czy pliki? Czy historia była przenoszona z innego hostingu?
-2. Gdzie liczymy: tylko QNAP czy także Colab (dane trafiłyby wtedy do Google)?
-3. Zatwierdzenie propozycji z 3.2 i 3.3: budżet fałszywych alarmów (dzień 1 na dobę, noc 2 na tydzień), margines +5 min na epizod, trzy możliwe wyniki.
-4. Zgoda osoby, której dane dotyczą (to tylko do odhaczenia; prawo jest osobnym tematem).
+1. **Źródło danych osoba-testowa-1:** instancja GlucareHub, nocna kopia odtworzona lokalnie. Historia do 2.10.2026 przeniesiona jednym importem z poprzedniego Nightscouta. Nie wiadomo, czy tamten jeszcze działa; jeśli właściciel poda adres, eksport według 2.1 i przeliczenie przed etapem 5.
+2. **`known_at`:** wariant B z 2.3: czas zdarzenia + 95. percentyl opóźnienia po imporcie, osobno na kolekcję; analiza czułości +15 i +30 min dla wpisów terapii; test odporności z symulowanymi okresami offline; adnotacja w karcie.
+3. **Strefa czasowa:** zawsze Europe/Warsaw, bez wykrywania wyjazdów (2.3, 11).
+4. **Przerwa 4.01 – 13.03.2026:** przyczyna nieznana, danych nie odzyskamy. Miesiące bez danych nie liczą się do podziału; reguła progu i fałdy liczą „ostatnie 90 dni z danymi”; pierwsze dni po przerwie (start G7) oznaczone jako zmiana reżimu (2.6).
+5. **Cięcie:** rozwojowe do końca kwietnia 2026 (fałdy: listopad, grudzień, marzec, kwiecień), potwierdzenie maj–październik 2026; wykrywalny efekt w 2.2; wyniki zawsze także według sensora.
+6. **Definicja epizodu:** główna z 2.5; wariant ostrzejszy tylko jako analiza czułości.
+7. **Kalendarz:** osoba dorosła, bez cechy kalendarza szkolnego; dzień tygodnia, weekend i polskie święta państwowe zostają.
+8. **B0-rodzina:** domyślne ustawienia GlucareHub (`low` 70, `urgent_low` 54, bez trybów, `fast_drop` wyłączony), rzeczywiste możliwe przed etapem 5.
+9. **Leczenie niskich:** dwie analizy czułości z 3.2 pkt 7; wynik główny bez zmian.
+10. **Budżety fałszywych alarmów** (dzień najwyżej 1 na dobę, noc najwyżej 2 na tydzień) i **margines** +5 min na epizod: zatwierdzone bez zmian. Trzy możliwe wyniki z 3.3: bez zmian.
+11. **Zgoda osoby,** której dane dotyczą: jest.
+
+Otwarte: gdzie liczymy sieci w torze 2 (tylko QNAP czy także Colab; w Colabie dane trafiłyby do Google).
