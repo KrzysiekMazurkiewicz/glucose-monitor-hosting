@@ -215,9 +215,14 @@ object LiveModel {
    */
   fun fallbackDelayMs(pushActive: Boolean): Long = if (pushActive) READING_EVERY_MS else MIN_MS
 
-  /** nagłówek X-GH-Phone przy pobraniu danych: panel WWW pokazuje, czy telefon ma zgodę na powiadomienia i pracę bez oszczędzania baterii */
-  fun phoneStateHeader(notifications: Boolean, batteryUnrestricted: Boolean): String =
-    "notif=${if (notifications) 1 else 0};battery=${if (batteryUnrestricted) 1 else 0}"
+  /**
+   * nagłówek X-GH-Phone przy pobraniu danych: panel WWW pokazuje, czy telefon ma zgodę na powiadomienia i pracę bez oszczędzania baterii,
+   * oraz kiedy dotarł ostatni push (`push` = ile sekund temu; serwer zapisuje to w swoim czasie, więc zegar telefonu nie ma znaczenia)
+   */
+  fun phoneStateHeader(notifications: Boolean, batteryUnrestricted: Boolean, pushAt: Long = 0, now: Long = 0): String {
+    val base = "notif=${if (notifications) 1 else 0};battery=${if (batteryUnrestricted) 1 else 0}"
+    return if (pushAt > 0) "$base;push=${((now - pushAt) / 1000).coerceIn(0, 999_999_999)}" else base
+  }
 
   /**
    * „Wstrzymaj aktywność aplikacji, jeśli nie jest używana” (PackageManagerCompat.getUnusedAppRestrictionsStatus): po kilku miesiącach bez otwierania

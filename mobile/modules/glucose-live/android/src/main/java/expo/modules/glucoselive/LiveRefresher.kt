@@ -47,7 +47,7 @@ object LiveRefresher {
       stopSignedOut(ctx, store)
       return@synchronized
     }
-    when (val r = LiveApi.fetch(api, token, store.etag, userAgent(ctx), phoneState(ctx))) {
+    when (val r = LiveApi.fetch(api, token, store.etag, userAgent(ctx), phoneState(ctx, store))) {
       is LiveFetch.Ok -> {
         store.lastJson = r.body
         store.etag = r.etag
@@ -78,11 +78,11 @@ object LiveRefresher {
     LiveRenderer.signedOut(ctx, store)
   }
 
-  /** zgody telefonu dla panelu WWW (nagłówek X-GH-Phone) */
-  private fun phoneState(ctx: Context): String {
+  /** zgody telefonu i odbiór ostatniego pushu dla panelu WWW (nagłówek X-GH-Phone) */
+  private fun phoneState(ctx: Context, store: LiveStore): String {
     val notif = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
     val battery = ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
-    return LiveModel.phoneStateHeader(notif, battery)
+    return LiveModel.phoneStateHeader(notif, battery, store.pushAt, System.currentTimeMillis())
   }
 
   private fun userAgent(ctx: Context): String {
@@ -143,16 +143,16 @@ class GlucoseWidgetProvider : AppWidgetProvider() {
 
 /**
  * Push z Firebase: serwer wysyła sam sygnał `t=live` (bez wartości cukru) po każdym nowym odczycie i co 15 min; telefon pobiera skrót z serwera.
+ * Test z panelu WWW to `t=live` z `test=1` (starsza aplikacja go nie zna, ale pobiera dane, więc panel i tak widzi, że push dotarł).
  * Działa tylko w wersji zbudowanej z google-services.json (inaczej Firebase nie startuje i zostaje zapasowy budzik).
  */
 class LiveMessagingService : FirebaseMessagingService() {
   override fun onMessageReceived(message: RemoteMessage) {
-    val t = message.data["t"]
-    if (t != "live" && t != "test") return
+    if (message.data["t"] != "live") return
     val store = LiveStore(this)
     store.pushAt = System.currentTimeMillis()
     // test z panelu WWW: widoczne powiadomienie z dźwiękiem; pobranie danych niżej potwierdza w panelu, że push dotarł
-    if (t == "test") LiveRenderer.testNotification(applicationContext, store)
+    if (message.data["test"] == "1") LiveRenderer.testNotification(applicationContext, store)
     if (store.enabled) LiveRefresher.refresh(applicationContext) // wątek roboczy Firebase, kilkanaście sekund na sieć
   }
 

@@ -114,6 +114,10 @@ class LiveModelTest {
   fun `nagłówek zgód telefonu dla panelu`() {
     assertEquals("notif=1;battery=0", LiveModel.phoneStateHeader(true, false))
     assertEquals("notif=0;battery=1", LiveModel.phoneStateHeader(false, true))
+    // odbiór pushu: sekundy od ostatniego (w dół), bez ujemnych przy przestawionym zegarze; 0 = jeszcze nie było pushu
+    assertEquals("notif=1;battery=1;push=12", LiveModel.phoneStateHeader(true, true, pushAt = 1_000_000, now = 1_012_900))
+    assertEquals("notif=1;battery=1;push=0", LiveModel.phoneStateHeader(true, true, pushAt = 1_000_000, now = 990_000))
+    assertEquals("notif=1;battery=1", LiveModel.phoneStateHeader(true, true, pushAt = 0, now = 1_012_900))
   }
 
   @Test
