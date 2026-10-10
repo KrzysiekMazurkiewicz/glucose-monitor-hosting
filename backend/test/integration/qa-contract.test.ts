@@ -104,7 +104,11 @@ describe('QA R2: statuses 403/422 declared in openapi match real behaviour', () 
     for (const p of may403.slice(1)) expect(Object.keys(spec.paths[p].post.responses), p).toContain('403');
     // aplikacja (B3a): logowanie telefonu daje 403 `email_not_verified` jak logowanie hasłem, a trasy telefonu z sesją przeglądarki 403
     // `app_session_required` (oba sprawdza test/integration/app-auth.test.ts); odświeżanie sesji telefonu 403 nie daje
-    const app403 = [['post', '/v1/app/auth/login'], ['post', '/v1/app/auth/logout'], ['get', '/v1/app/device'], ['put', '/v1/app/device']] as const;
+    const app403 = [
+      ['post', '/v1/app/auth/login'], ['post', '/v1/app/auth/logout'], ['get', '/v1/app/device'], ['put', '/v1/app/device'],
+      // podgląd cukru telefonu (A9): sesja przeglądarki dostaje 403 `app_session_required` (test/integration/app-live.test.ts)
+      ['post', '/v1/app/device/live-token'], ['delete', '/v1/app/device/live-token'], ['get', '/v1/app/live'],
+    ] as const;
     for (const [m, p] of app403) expect(Object.keys(spec.paths[p][m].responses), `${m} ${p}`).toContain('403');
     const isApp403 = (m: string, p: string) => app403.some(([am, ap]) => am === m && ap === p);
     for (const [m, p] of ops((p) => !p.startsWith('/v1/me') && !p.startsWith('/v1/admin/') && p !== '/v1/checkout' && !may403.includes(p))) {

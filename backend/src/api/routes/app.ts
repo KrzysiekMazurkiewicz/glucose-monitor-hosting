@@ -1,9 +1,13 @@
-import type { FastifyInstance } from 'fastify';
+import { createHash } from 'node:crypto';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import { appLogout, getAppDevice, updateAppDevice } from '../../services/app-auth.js';
+import { authenticateLive, getLiveView, issueLiveToken, liveBearerToken, revokeLiveToken } from '../../services/app-live.js';
 import { ProblemError } from '../../services/errors.js';
 import { appDevicePatch } from '../schemas.js';
 import { principalOf } from '../app.js';
+import { ipKey } from '../rate-budgets.js';
+import { resolvePrincipal } from '../session.js';
 
 /**
  * Trasy telefonu z aplikacją mobilną z ważną sesją telefonu (plan-mobile.md, B3a); logowanie i odświeżanie są w routes/auth.ts (bez sesji).
@@ -21,4 +25,42 @@ export async function registerAppRoutes(app: FastifyInstance, ctx: Ctx) {
   });
   app.get('/v1/app/device', async (req) => getAppDevice(ctx, deviceOf(req)));
   app.put('/v1/app/device', async (req) => updateAppDevice(ctx, deviceOf(req), appDevicePatch.parse(req.body ?? {})));
+  // token podglądu na blokadzie i w widżecie (A9): wydaje go tylko sesja telefonu; trafia do usługi telefonu, nie do aplikacji
+  app.post('/v1/app/device/live-token', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return issueLiveToken(ctx, deviceOf(req));
+  });
+  app.delete('/v1/app/device/live-token', async (req, reply) => {
+    await revokeLiveToken(ctx, deviceOf(req));
+    return reply.status(204).send();
+  });
+}
+
+/**
+ * GET /v1/app/live (A9): lekki skrót cukru wszystkich osób konta dla stałego powiadomienia i widżetu. Przyjmuje token podglądu `ghl1.` (usługa telefonu)
+ * albo sesję telefonu `gha1.`; sesja przeglądarki dostaje 403 `app_session_required`. Bez bramki ekranu planu, jak GET /v1/me/glucose (ekran Start).
+ * Rejestrowana poza zakresem tras klienta: token podglądu nie jest sesją i nie wpuszcza nigdzie indziej.
+ */
+export async function registerAppLiveRoutes(app: FastifyInstance, ctx: Ctx) {
+  // usługa pyta co ok. minutę; limit per token (skrót, nie sam token) z zapasem na ponowienia, bez tokenu per IP
+  const liveKey = (req: FastifyRequest) => {
+    const t = liveBearerToken(req.headers.authorization);
+    return t ? `live:${createHash('sha256').update(t).digest('hex').slice(0, 24)}` : ipKey(req);
+  };
+  const liveLimit = { rateLimit: { max: 20, timeWindow: '1 minute', keyGenerator: liveKey } };
+  app.get('/v1/app/live', { config: liveLimit }, async (req, reply) => {
+    const token = liveBearerToken(req.headers.authorization);
+    let accountId: string;
+    if (token) {
+      accountId = (await authenticateLive(ctx, token)).accountId;
+    } else {
+      const p = await resolvePrincipal(ctx, req);
+      if (p.via !== 'app') throw new ProblemError(403, 'app_session_required', 'This route is for the mobile app');
+      accountId = p.accountId;
+    }
+    const view = await getLiveView(ctx, accountId);
+    reply.header('cache-control', 'private, no-store').header('etag', view.etag);
+    if (req.headers['if-none-match'] === view.etag) return reply.status(304).send();
+    return { serverTime: ctx.clock.now().toISOString(), items: view.items };
+  });
 }
