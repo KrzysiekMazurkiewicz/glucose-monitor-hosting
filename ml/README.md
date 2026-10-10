@@ -33,7 +33,24 @@ Notatniki tylko bez wyników komórek: przed pierwszym commitem notatnika `nbstr
    .venv/bin/python -m ghml.inventory --osoba osoba-testowa-1 [--wojewodztwo mazowieckie]
    ```
 
+## Etap 1: zbiór danych w wersji 1
+
+```sh
+.venv/bin/python -m ghml.build --osoba osoba-testowa-1
+```
+
+Buduje `ml/data/<osoba>/dataset-v1.parquet` (siatka 5 min miesięcy rozwojowych: cechy, etykiety, znaczniki, fałd) i opis
+`dataset-v1.json` ze skrótem sha256. `known_at` liczy się według `ml/data/<osoba>/known_at.json` (przedziały importu
+i 95. percentyl opóźnienia po imporcie, zamrażane przy pierwszym przebiegu). Miesięcy potwierdzenia nie buduje (PLAN 1.1).
+
+Testy z PLAN 9: 1 i 2 w `tests/test_no_future.py`, 3 w `tests/test_golden.py`, 4 w `tests/test_normalize_stage1.py`,
+5 w `tests/test_labels*.py`, 6 w `tests/test_alerts_sim.py`. Wzorce testu 3 odświeża `tests/golden/generate.sh`
+(node ≥ 23.6 i `npm ci` w `backend/`): oryginalne `evaluateRule` i `evaluateAlerts` z backendu oraz `ar2.js` i `bgnow.js`
+z Nightscouta 15.0.8; po zmianie `alerts.ts` trzeba je odświeżyć.
+
 ## Układ
 
-`ghml/export.py` eksport i pseudonimizacja, `ghml/normalize.py` czas zdarzenia, `known_at` i odczyty CGM (w etapie 0 tylko to),
-`ghml/labels.py` epizody niskich, `ghml/inventory.py` raport, `ghml/school_calendar.py` wakacje i ferie, `tests/` testy.
+`ghml/export.py` eksport i pseudonimizacja, `ghml/inventory.py` raport etapu 0, `ghml/normalize.py` czyszczenie i `known_at`,
+`ghml/asof.py` wartości w chwili t, `ghml/labels.py` epizody, interwencje i etykiety, `ghml/features.py` cechy,
+`ghml/splits.py` podział, `ghml/baselines.py` B0-rodzina i AR2, `ghml/alerts_sim.py` klasy alarmów, `ghml/build.py` zbiór v1,
+`ghml/school_calendar.py` wakacje i ferie, `config/` konfiguracje osób, `tests/` testy.
