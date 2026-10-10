@@ -2,7 +2,7 @@ import { migrate } from '../db.js';
 import { startWorker } from '../queue/bullmq.js';
 import { buildFromEnv } from '../runtime.js';
 import { createHandlers } from './handlers.js';
-import { createLoops, HEALTH_SERVER_LIMITS, loopSettingsFromEnv, startHealthServer } from './loops.js';
+import { createLiveLoop, createLoops, HEALTH_SERVER_LIMITS, loopSettingsFromEnv, startHealthServer } from './loops.js';
 import { latestQueueHealth } from './queue-health.js';
 import { heartbeatStartupWarning } from './heartbeat-ping.js';
 import { checkTelegramBot } from './telegram-check.js';
@@ -35,6 +35,9 @@ worker.on('failed', (job, err) => ctx.log.error({ job: job?.name, attempt: job?.
 const stop = new AbortController();
 const loops = createLoops(ctx, settings);
 for (const l of loops) l.start(stop.signal);
+// push do telefonów z cukrem na blokadzie (tylko z FCM_SERVICE_ACCOUNT_FILE); poza sondą zdrowia
+const liveLoop = createLiveLoop(ctx);
+liveLoop?.start(stop.signal);
 const health = settings.healthPort ? await startHealthServer(settings.healthPort, loops, () => ctx.clock.now().getTime(), settings.healthHost, HEALTH_SERVER_LIMITS, latestQueueHealth) : null;
 
 // nocny backup per instancja do S3 (godz. wg BACKUP_HOUR_UTC, domyślnie 02:xx UTC) – tylko z S3_BUCKET i BACKUP_PASSPHRASE (AUD-120);
@@ -43,7 +46,7 @@ const backupTimer = startNightlyBackups(ctx, config, () => runBackups(ctx, new M
 
 console.log(JSON.stringify({
   level: 'info', msg: 'orchestrator started', hostId: config.hostId, loops: loops.map((l) => ({ loop: l.name, intervalMs: l.state.intervalMs })),
-  healthPort: settings.healthPort || null, healthHost: settings.healthPort ? settings.healthHost : null, glucoseSource: glucoseStream ? 'changestream' : 'poll',
+  healthPort: settings.healthPort || null, healthHost: settings.healthPort ? settings.healthHost : null, glucoseSource: glucoseStream ? 'changestream' : 'poll', livePush: liveLoop ? 'fcm' : 'off',
 }));
 
 let stopping = false;
@@ -53,7 +56,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     stopping = true;
     stop.abort();
     if (backupTimer) clearInterval(backupTimer);
-    await Promise.all(loops.map((l) => l.stop()));
+    await Promise.all([...loops, ...(liveLoop ? [liveLoop] : [])].map((l) => l.stop()));
     await glucoseStream?.stop();
     health?.close();
     await worker.close();

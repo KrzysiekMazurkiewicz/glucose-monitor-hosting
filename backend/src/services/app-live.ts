@@ -5,8 +5,9 @@ import type { Direction, Reading } from './glucose.js';
 import { liveSubscriptionSql } from './live-subscriptions.js';
 
 /*
- * Cukier na blokadzie i widżet telefonu (plan-mobile.md, A9 na Androidzie bez FCM). Usługa telefonu co ok. minutę pyta GET /v1/app/live, także przy
- * zamkniętej aplikacji. Nie używa sesji telefonu: token odświeżania jest rotowany i jego druga kopia w usłudze odłączyłaby telefon przy ponownym użyciu.
+ * Cukier na blokadzie i widżet telefonu (plan-mobile.md, A9 na Androidzie). Telefon pyta GET /v1/app/live po pushu z Firebase (app-live-push.ts:
+ * po każdym nowym odczycie i co 15 min) albo sam, zapasowo – także przy zamkniętej aplikacji. Nie używa sesji telefonu: token odświeżania jest
+ * rotowany i jego druga kopia w module telefonu odłączyłaby telefon przy ponownym użyciu.
  * Dostaje token podglądu `ghl1.<id telefonu>.<32 losowe bajty>`: tylko do odczytu, tylko na tej trasie, ważny, dopóki telefon ma żywą sesję
  * (nieodłączony, sesja nie wygasła, konto nie usunięte). W bazie tylko SHA-256 (migracja 070). Odpowiedź to lekki skrót: bieżący odczyt, zmiana na 5 min,
  * ostatnie 3 h do mini-wykresu i trwający alarm każdej osoby, z ETag (304, gdy nic się nie zmieniło).
@@ -49,7 +50,7 @@ export function liveBearerToken(authz: string | undefined): string | null {
 export async function issueLiveToken(ctx: Ctx, deviceId: string): Promise<{ token: string }> {
   const token = `${APP_LIVE_PREFIX}${deviceId}.${randomBytes(32).toString('base64url')}`;
   const r = await ctx.db.query(
-    'UPDATE app_devices SET live_token_hash=$2, live_token_at=$3 WHERE id=$1 AND revoked_at IS NULL RETURNING id',
+    'UPDATE app_devices SET live_token_hash=$2, live_token_at=$3, live_pushed_at=NULL, live_push_reading_at=NULL WHERE id=$1 AND revoked_at IS NULL RETURNING id',
     [deviceId, sha(token), ctx.clock.now()],
   );
   if (!r.rows[0]) throw new ProblemError(401, 'session_revoked', 'This phone is signed out: sign in again');
@@ -58,7 +59,7 @@ export async function issueLiveToken(ctx: Ctx, deviceId: string): Promise<{ toke
 
 /** DELETE /v1/app/device/live-token: wyłączenie podglądu na blokadzie; bez tokenu też 204 */
 export async function revokeLiveToken(ctx: Ctx, deviceId: string): Promise<void> {
-  await ctx.db.query('UPDATE app_devices SET live_token_hash=NULL, live_token_at=NULL WHERE id=$1', [deviceId]);
+  await ctx.db.query('UPDATE app_devices SET live_token_hash=NULL, live_token_at=NULL, live_pushed_at=NULL, live_push_reading_at=NULL WHERE id=$1', [deviceId]);
 }
 
 /**

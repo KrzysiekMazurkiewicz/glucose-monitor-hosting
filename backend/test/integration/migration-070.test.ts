@@ -9,7 +9,7 @@ import { seedPlans } from '../../src/seed.js';
 
 /*
  * Migracja 070 (token podglądu telefonu do cukru na blokadzie i widżetu, plan-mobile.md A9) nałożona tak, jak dostanie ją produkcja: baza z migracjami
- * do 069 i telefon. Dwie kolumny NULL bez backfillu, skrót tokenu unikalny, ponowne wykonanie bez zmian, `-- down:` i ponowne nałożenie.
+ * do 069 i telefon. Cztery kolumny NULL bez backfillu, skrót tokenu unikalny, ponowne wykonanie bez zmian, `-- down:` i ponowne nałożenie.
  */
 const FILE = '070_app_live_token.sql';
 const SQL = readFileSync(join(MIGRATIONS_DIR, FILE), 'utf8');
@@ -60,7 +60,7 @@ afterAll(async () => {
 });
 
 const columns = async () => ((await db.query(
-  `SELECT column_name FROM information_schema.columns WHERE table_name='app_devices' AND column_name IN ('live_token_hash','live_token_at') ORDER BY column_name`,
+  `SELECT column_name FROM information_schema.columns WHERE table_name='app_devices' AND column_name IN ('live_token_hash','live_token_at','live_pushed_at','live_push_reading_at') ORDER BY column_name`,
 )).rows as { column_name: string }[]).map((r) => r.column_name);
 const up070 = () => migrate(db, migrationsUpTo(70));
 const account = async () => (await db.query(`INSERT INTO accounts(email, password_hash) VALUES ('owner@example.test', 'x') RETURNING id`)).rows[0].id as string;
@@ -73,13 +73,13 @@ async function insertDevice(accountId: string) {
 }
 
 describe('migracja 070 z bazy sprzed niej', () => {
-  it('dodaje dwie kolumny NULL; istniejące telefony bez tokenu; skrót tokenu unikalny, NULL-e wolno powtarzać', async () => {
+  it('dodaje cztery kolumny NULL; istniejące telefony bez tokenu; skrót tokenu unikalny, NULL-e wolno powtarzać', async () => {
     const acc = await account();
     const before = await insertDevice(acc);
     expect(await columns()).toEqual([]);
     expect(await up070()).toEqual([FILE]);
-    expect(await columns()).toEqual(['live_token_at', 'live_token_hash']);
-    expect((await db.query('SELECT live_token_hash, live_token_at FROM app_devices WHERE id=$1', [before])).rows[0]).toEqual({ live_token_hash: null, live_token_at: null });
+    expect(await columns()).toEqual(['live_push_reading_at', 'live_pushed_at', 'live_token_at', 'live_token_hash']);
+    expect((await db.query('SELECT live_token_hash, live_token_at, live_pushed_at, live_push_reading_at FROM app_devices WHERE id=$1', [before])).rows[0]).toEqual({ live_token_hash: null, live_token_at: null, live_pushed_at: null, live_push_reading_at: null });
     const other = await insertDevice(acc); // dwa telefony bez tokenu
     await db.query(`UPDATE app_devices SET live_token_hash='abc', live_token_at=now() WHERE id=$1`, [before]);
     await expect(db.query(`UPDATE app_devices SET live_token_hash='abc' WHERE id=$1`, [other])).rejects.toMatchObject({ code: '23505' });
@@ -101,12 +101,14 @@ describe('migracja 070 z bazy sprzed niej', () => {
     const stmts = downStatements(SQL);
     expect(stmts).toEqual([
       'DROP INDEX IF EXISTS app_devices_live_token_idx;',
+      'ALTER TABLE app_devices DROP COLUMN IF EXISTS live_push_reading_at;',
+      'ALTER TABLE app_devices DROP COLUMN IF EXISTS live_pushed_at;',
       'ALTER TABLE app_devices DROP COLUMN IF EXISTS live_token_at;',
       'ALTER TABLE app_devices DROP COLUMN IF EXISTS live_token_hash;',
     ]);
     for (const st of stmts) await db.query(st);
     expect(await columns()).toEqual([]);
     await db.query(SQL);
-    expect(await columns()).toEqual(['live_token_at', 'live_token_hash']);
+    expect(await columns()).toEqual(['live_push_reading_at', 'live_pushed_at', 'live_token_at', 'live_token_hash']);
   });
 });

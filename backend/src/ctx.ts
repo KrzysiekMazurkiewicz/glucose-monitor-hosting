@@ -4,7 +4,7 @@ import type { Clock } from './domain/time.js';
 import type { SecretBox } from './crypto/secretbox.js';
 import type { AapsDeps } from './services/aaps/deps.js';
 import type { GlucoseFeed } from './services/glucose-stream.js';
-import type { CgmCloud, TelegramBot, ContainerRuntime, JobQueue, Mailer, MongoAdmin, NightscoutReader, ObjectStorage, PaymentProvider, PushSender, RouteWriter, SmsSender } from './ports.js';
+import type { AppPushSender, CgmCloud, TelegramBot, ContainerRuntime, JobQueue, Mailer, MongoAdmin, NightscoutReader, ObjectStorage, PaymentProvider, PushSender, RouteWriter, SmsSender } from './ports.js';
 
 export interface Logger {
   info(obj: unknown, msg?: string): void;
@@ -42,6 +42,8 @@ export interface Ctx {
   sms?: SmsSender;
   /** Web Push (VAPID); tylko orchestrator z kluczami VAPID; brak = kanał pominięty */
   push?: PushSender;
+  /** push do telefonów z aplikacją (FCM HTTP v1); tylko orchestrator z FCM_SERVICE_ACCOUNT_FILE; brak = cukier na blokadzie odświeża zapasowy budzik telefonu */
+  appPush?: AppPushSender;
   log: Logger;
   sleep: (ms: number) => Promise<void>;
   /** Test seam: wołany po każdym kroku sagi; wyjątek = symulowany crash procesu (bez rollbacku). */

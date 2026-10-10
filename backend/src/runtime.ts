@@ -24,6 +24,8 @@ import { FakeNightscoutReader } from './fakes/fake-nightscout.js';
 import { buildAapsDeps } from './services/aaps/deps.js';
 import { assertProductionConfig } from './production-config.js';
 import type { ContainerRuntime, MongoAdmin, ObjectStorage, RouteWriter } from './ports.js';
+import { readFileSync } from 'node:fs';
+import { FcmSender, parseServiceAccount } from './infra/fcm.js';
 
 const appLog = createConsoleLogger(); // z redakcją sekretów (jak pino w API)
 const log = (level: 'info' | 'warn' | 'error') => appLog[level];
@@ -75,6 +77,14 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
   if (orchestrator && config.sms.accountSid && config.sms.authToken) ctx.sms = new HttpTwilioSms(config.sms.accountSid, config.sms.authToken);
   if (orchestrator && config.push.publicKey && config.push.privateKey && config.push.subject) {
     ctx.push = new WebPushSender({ publicKey: config.push.publicKey, privateKey: config.push.privateKey, subject: config.push.subject });
+  }
+  // push do telefonów z aplikacją (FCM): tylko orchestrator; nieczytelny albo zły plik klucza = ostrzeżenie i bez pushy (jak kanał opcjonalny, Q14)
+  if (orchestrator && config.fcmServiceAccountFile) {
+    try {
+      ctx.appPush = new FcmSender(parseServiceAccount(readFileSync(config.fcmServiceAccountFile, 'utf8')));
+    } catch (e) {
+      logger.warn({ err: (e as Error).message.split(':')[0] }, 'FCM disabled: service account file unreadable or invalid');
+    }
   }
   ctx.aaps = buildAapsDeps(config); // API: availability + pobieranie plików; orchestrator: dyspozytor budowania
   // odczyty glukozy pobiera tylko orchestrator (jedyny proces w sieci instancji); INSTANCE_RUNTIME=fake => dane udawane

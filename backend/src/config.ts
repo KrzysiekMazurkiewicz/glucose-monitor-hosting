@@ -310,6 +310,9 @@ const schema = z.object({
   PUSH_VAPID_PUBLIC_KEY: z.string().trim().optional(),
   PUSH_VAPID_PRIVATE_KEY: z.string().trim().optional(),
   PUSH_VAPID_SUBJECT: z.string().trim().optional(),
+  // Push do telefonów z aplikacją (Firebase Cloud Messaging, plan-mobile.md A9): ścieżka do pliku klucza konta usługi projektu Firebase, zamontowanego
+  // tylko w orchestratorze. Puste = bez pushy (telefon odświeża cukier na blokadzie sam, rzadziej). Zły plik nie zatrzymuje startu (ostrzeżenie w logu).
+  FCM_SERVICE_ACCOUNT_FILE: z.string().trim().optional(),
   // Kanał SMS (Twilio). Token tylko do podpisu webhooków (API) i wysyłki (orchestrator). Puste SID = kanał SMS niedostępny.
   // TWILIO_SENDERS: nadawca per region danych, np. `eu-central=+48500100200,us-east=+14155550100` (numer E.164 albo nazwa alfanumeryczna);
   // TWILIO_FROM = nadawca domyślny (regiony bez wpisu). Region odbiorcy do czasu P14: z prefiksu numeru (+1 → us-east, reszta → eu-central).
@@ -579,6 +582,8 @@ export type AppConfig = {
   alertLimits: { testsPerDay: number; emailsPerAddressPerDay: number };
   /** Web Push (VAPID): klucz publiczny dla frontu, prywatny i nadawca tylko do wysyłki; komplet albo nic, brak (także po błędzie konfiguracji) = kanał push niedostępny */
   push: { publicKey: string | null; privateKey: string | null; subject: string | null };
+  /** ścieżka klucza konta usługi Firebase (push do telefonów z aplikacją); null = wyłączone */
+  fcmServiceAccountFile: string | null;
   /** publiczny adres API (webhooki, akcje z push); domyślnie appUrl */
   publicApiUrl: string;
   /** kanały opcjonalne z niepełną albo błędną konfiguracją w env: niedostępne, ale serwer startuje (nazwy zmiennych, nigdy wartości); panel: „Kanał X: niepełna konfiguracja serwera” */
@@ -862,6 +867,7 @@ export function loadConfig(
     },
     alertLimits: { testsPerDay: e.ALERT_TEST_DAILY_LIMIT, emailsPerAddressPerDay: e.ALERT_EMAIL_DAILY_LIMIT },
     push: channels.push,
+    fcmServiceAccountFile: e.FCM_SERVICE_ACCOUNT_FILE || null,
     publicApiUrl: channels.publicApiUrl,
     channelIssues: channels.issues,
     jwtSecret: e.JWT_SECRET,

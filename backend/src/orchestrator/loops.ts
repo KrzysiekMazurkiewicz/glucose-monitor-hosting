@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { isIP } from 'node:net';
 import type { Ctx } from '../ctx.js';
 import type { QueueHealth } from './queue-health.js';
+import { LIVE_PUSH_EVERY_MS, pushLiveUpdates } from '../services/app-live-push.js';
 import { runCareTick, runMaintenanceTick, runTelegramTick } from './scheduler.js';
 
 /*
@@ -15,7 +16,7 @@ import { runCareTick, runMaintenanceTick, runTelegramTick } from './scheduler.js
  * orchestrator_heartbeats (publiczny status).
  */
 
-export type LoopName = 'maintenance' | 'care' | 'telegram';
+export type LoopName = 'maintenance' | 'care' | 'telegram' | 'live';
 export interface LoopSettings { maintenanceMs: number; careMs: number; telegramTimeoutSec: number; healthPort: number; healthHost: string }
 export interface LoopResult { errors: string[]; /** po ilu ms następny przebieg (domyślnie: reszta interwału) */ nextInMs?: number }
 export interface LoopState {
@@ -158,6 +159,21 @@ export function createLoops(ctx: Ctx, s: LoopSettings): Loop[] {
     }));
   }
   return loops;
+}
+
+/**
+ * Pętla `live` (tylko z kluczem Firebase): push „są nowe dane” do telefonów z cukrem na blokadzie co 15 s (app-live-push.ts). Celowo poza sondą zdrowia
+ * i tabelą orchestrator_heartbeats: to podgląd, nie alarm – awaria FCM nie może oznaczać orchestratora (i alarmów) jako niezdrowego.
+ */
+export function createLiveLoop(ctx: Ctx): Loop | null {
+  if (!ctx.appPush) return null;
+  return new Loop({
+    name: 'live',
+    intervalMs: LIVE_PUSH_EVERY_MS,
+    now: () => ctx.clock.now().getTime(),
+    log: ctx.log,
+    run: async () => ({ errors: (await pushLiveUpdates(ctx)).errors }),
+  });
 }
 
 /**
