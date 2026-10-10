@@ -2,7 +2,7 @@
 
 Cel: sprawdzić, jaką przewagę daje model w porównaniu z najlepszym alarmem, jaki rodzina może mieć dziś, i przećwiczyć różne sposoby uczenia na ponad roku danych jednej osoby. Tło i źródła: `research/ml-podpowiedzi.md` (sekcja 6: pułapki w danych AAPS; sekcja 8: arena).
 
-Stan na 10.10.2026. Wersja 3: wersja 2 (po recenzji trzech niezależnych recenzentów: metodyka i statystyka, realność danych, przewaga produktowa) uzupełniona o wynik etapu 0 i decyzje właściciela dla osoba-testowa-1 (sekcja 12). Danych nie ma w repozytorium i nie wolno ich tu dodawać (sekcja 9).
+Stan na 10.10.2026. **Wersja 4:** wersja 3 z poprawkami z `TRENING.md` sekcja 1 (zebrane w sekcji 13; zmienione miejsca oznaczone „v4”). Wersja 3: wersja 2 (po recenzji trzech niezależnych recenzentów: metodyka i statystyka, realność danych, przewaga produktowa) uzupełniona o wynik etapu 0 i decyzje właściciela dla osoba-testowa-1 (sekcja 12). Danych nie ma w repozytorium i nie wolno ich tu dodawać (sekcja 9).
 
 ---
 
@@ -37,7 +37,7 @@ Stan na 10.10.2026. Wersja 3: wersja 2 (po recenzji trzech niezależnych recenze
 
 ## 1. Zasady (ustalone przed wynikami)
 
-1. **Miesiące potwierdzenia są nietknięte do etapu 5.** Nie liczymy na nich niczego, także punktów odniesienia ani inwentaryzacji wyników (poza zliczeniem epizodów).
+1. **Miesiące potwierdzenia są nietknięte do etapu 5.** Nie liczymy na nich niczego, także punktów odniesienia ani inwentaryzacji wyników (poza zliczeniem epizodów). **v4:** dla osoba-testowa-1 potwierdzenie jest prospektywne: dane od 10.10.2026 (po czasie zdarzenia); wszystko do 9.10.2026 23:59:59 Europe/Warsaw jest rozwojowe (13.1).
 2. **Wstępna rejestracja.** Przed otwarciem miesięcy potwierdzenia zapisujemy w gicie z tagiem: tabelę podziałów, definicje, główną miarę, regułę decyzji, punkty pracy, listę cech, konfigurację zwycięzcy i skrót danych.
 3. **Wybór na gęstych miarach, decyzja na alarmach.** Warianty wybieramy na miarach liczonych dla każdego 5-minutowego kroku (dużo próbek). Symulację alarmów, która ma mało epizodów, robimy tylko dla 2–3 ostatnich kandydatów i do decyzji.
 4. **Zmianę przyjmujemy tylko, gdy wygrywa wyraźnie.** Przedział niepewności zysku musi wykluczać zero, a zysk musi być większy niż wahanie między ziarnami losowości. Inaczej zostaje prostsza wersja. Liczbę wykonanych porównań zapisujemy.
@@ -177,9 +177,13 @@ Przykład dla 14 miesięcy (m1 to najstarszy). Rzeczywiste cięcie ustala inwent
 
 | Część | Miesiące | Uwagi |
 |---|---|---|
-| Rozwojowe | sierpień 2025 – kwiecień 2026 | bez danych 4.01 – 13.03.2026; styczeń i luty 2026 nie liczą się do podziału |
-| ↳ fałdy zewnętrzne | listopad 2025, grudzień 2025, marzec 2026, kwiecień 2026 | uczenie na wszystkich wcześniejszych danych, przerwa 1 dzień |
-| Potwierdzenie | maj – październik 2026 | raz, w etapie 5, okno przesuwne co miesiąc |
+| Rozwojowe (v4) | sierpień 2025 – 9.10.2026 (koniec dnia Europe/Warsaw, `data_end_ms`) | bez danych 4.01 – 13.03.2026; styczeń i luty 2026 nie liczą się do podziału; miesiące V–X 2026 zużyte przez eksperymenty poboczne (6.1) |
+| ↳ fałdy strojenia (v4) | grudzień 2025, kwiecień, czerwiec, wrzesień 2026 | Optuna, wybór E*/N*, wybór konfiguracji (13.2) |
+| ↳ fałdy czyste (v4) | marzec, maj, lipiec, sierpień 2026 | wynik główny karty, przyjmowanie zmian |
+| ↳ fałdy opisowe (v4) | listopad 2025 (krótkie uczenie), październik 2026 do 9.10 (niepełny) | tylko opisowo |
+| Potwierdzenie (v4) | prospektywne od 10.10.2026 | co miesiąc dotrenowanie od zera z zamrożoną konfiguracją i regułą progu; test sekwencyjny z 13.1 |
+
+Wersja 3 (zastąpiona przez v4): rozwojowe VIII 2025 – IV 2026, fałdy XI, XII, III, IV, potwierdzenie V–X 2026.
 
 - Reguła progu i fałdy używają „ostatnich 90 dni z danymi” zamiast 3 poprzednich miesięcy kalendarzowych: dni bez danych się nie liczą, więc przerwa nie skraca okna kalibracji.
 - Pierwsze dni po przerwie to jednocześnie start G7: oznaczamy je jako zmianę reżimu.
@@ -242,6 +246,8 @@ Porównujemy te dwie polityki w parach, na tych samych epizodach.
 **Przegląd przypadków:** 20–30 epizodów, które model złapał, a darmowa polityka nie (i odwrotnie), z wykresami. Służy do kontroli artefaktów i przecieków oraz do opisu w karcie.
 
 ### 3.4 Ryzyko nocy (drugie MVP)
+
+**v4: zamknięte jako wynik negatywny** (karta v0: AUC 0,54; 13.7). Opis poniżej zostaje dla porządku.
 
 - **Kiedy i co:** prognoza o 21:30 na okno 22:00–07:00. Tylko noce z co najmniej 80% pokryciem CGM. Noc, w której o 21:30 trwa już epizod, ma osobną kategorię.
 - **Punkt odniesienia:** regresja logistyczna na cukrze o 21:30, aktywnej insulinie i węglowodanach, wysiłku tego dnia (cel tymczasowy `Activity`, `Exercise`) i „niski wcześniej dziś”.
@@ -317,7 +323,15 @@ Przyjęcie zmiany według zasady 1.4. Sieci uczymy jako prognozy (nie klasyfikat
 - Profil: z dokumentów `Note` (AAPS), w przeciwnym razie z historii kolekcji `profile`; źródło zapisujemy.
 - Trybów GlucareHub (sport, choroba) nie używamy: ich historia ma tylko 90 dni. Odpowiednikiem na cały rok są cele tymczasowe i `Exercise` w Nightscoucie.
 
-Na końcu toru 2: 2–3 najlepsze konfiguracje przechodzą pełną symulację alarmów na fałdach rozwojowych. Wybieramy jedną.
+Na końcu toru 2: 2–3 najlepsze konfiguracje przechodzą pełną symulację alarmów na fałdach rozwojowych. Wybieramy jedną. **v4:** w wersji 1 są to dokładnie dwie: A (alarm z prognozy LightGBM) i B (detektor TCN), 13.4; wynik główny tylko na fałdach czystych.
+
+### 6.1 Eksperymenty poboczne (eksploracyjne) (v4)
+
+Wykonane przez właściciela poza protokołem, przed v4; wyniki są **eksploracyjne** i nie wchodzą do karty.
+- **Zakres:** TCN v1 i v2, Gluformer, GlucoFM, LightGBM (prognoza); uczenie do VII 2026, walidacja VIII – 18.IX 2026, test 19.IX – 10.X 2026 (29 epizodów).
+- **Wyniki:** TCN v2 90–93% „wykrytych” przy 0,5–0,8 fałszywych na dobę, mediana wyprzedzenia 10 min (na walidacji 75–77%); LightGBM najlepsze MAE (16,9 / 25,6 mg/dL). Miara „wykryte” = alarm w dowolnej chwili przed spadkiem, więc większość wykryć to 5–15 min; nieporównywalna z miarą główną (3.2 pkt 4, 3.3).
+- **Zużycie danych:** miesiące V–X 2026 widziane, dlatego nie mogą być potwierdzeniem (13.1); fałdy 2026-08 i 2026-09 wpłynęły na wybór architektury TCN v2 i karta oznacza je jako „częściowo widziane”.
+- **Licencje:** Gluformer i GlucoFM mają licencje niekomercyjne, więc nie do produktu; tylko jako oznaczone porównanie badawcze za zgodą właściciela.
 
 ## 7. Zamrożenie, potwierdzenie, karta przewagi
 
@@ -423,4 +437,26 @@ ml/
 10. **Budżety fałszywych alarmów** (dzień najwyżej 1 na dobę, noc najwyżej 2 na tydzień) i **margines** +5 min na epizod: zatwierdzone bez zmian. Trzy możliwe wyniki z 3.3: bez zmian.
 11. **Zgoda osoby,** której dane dotyczą: jest.
 
-Otwarte: gdzie liczymy sieci w torze 2 (tylko QNAP czy także Colab; w Colabie dane trafiłyby do Google).
+Otwarte: gdzie liczymy sieci w torze 2 (tylko QNAP czy także Colab; w Colabie dane trafiłyby do Google). **v4: rozstrzygnięte w 13.8: wyłącznie lokalnie, bez Colaba w etapach A–I.**
+
+Pkt 5 (cięcie) zastąpiony w v4 przez 13.1–13.2 i 13.10.
+
+## 13. Poprawki wersji 4 (z `TRENING.md` sekcja 1, 10.10.2026)
+
+Gdzie ta sekcja przeczy wcześniejszym, obowiązuje ta sekcja. Etapy A–I i przepis treningowy: `TRENING.md`.
+
+1. **Potwierdzenie prospektywne.** Miesiące maj–październik 2026 przechodzą do rozwojowych. Potwierdzenie liczymy na danych od 10.10.2026 według protokołu z 2.6 (co miesiąc dotrenowanie od zera z zamrożoną konfiguracją i zamrożoną regułą progu). **Test sekwencyjny zarejestrowany z góry:** główna miara jak w 3.3 (różnica wyprzedzenia P_model − P_darmowa na epizod), najwyżej 201 epizodów poziomu 1, spojrzenia po 25, 50, …, 200 epizodach (8 spojrzeń), granice O'Brien–Fleming z funkcją wydatkowania alfa Lan–DeMets, dwustronny 5%; decyzja tylko po przekroczeniu granicy albo po 201 epizodach. Każdy raport podaje numer spojrzenia, granicę i statystykę.
+2. **Trzy poziomy fałdów rozwojowych.**
+   - **Strojenia** (Optuna, wybór liczby epok i drzew, wybór konfiguracji): 2025-12, 2026-04, 2026-06, 2026-09.
+   - **Czyste** (wynik główny karty, przyjmowanie zmian z `TRENING.md` 6.5): 2026-03, 2026-05, 2026-07, 2026-08.
+   - **Opisowe:** 2025-11 (tylko ~9 tygodni uczenia; punkt krzywej uczenia T10) i 2026-10 do 9.10 (niepełny).
+   - Fałdy 2026-08 i 2026-09 wpłynęły na wybór architektury TCN v2 (6.1); karta oznacza je jako „częściowo widziane”. Wynik na wszystkich fałdach raportujemy osobno, z adnotacją; różnica między fałdami strojenia a czystymi to miara optymizmu strojenia.
+   - Zmiana wobec 2.6: strojenie na miesiącach oceny wybranych fałdów zamiast zagnieżdżonego; w zamian wynik główny tylko na fałdach czystych.
+3. **Walidacja wewnętrzna tylko do wyboru długości uczenia, potem douczanie na całym oknie.** Ostatnie 21 dni z danymi przed fałdem (z 1 dniem przerwy po obu stronach) służą wyłącznie do wyboru liczby epok E* (TCN) i liczby drzew (LightGBM) na fałdach strojenia (mediana po fałdach i ziarnach, na gęstej stracie, nie na PR-AUC). Każdy model końcowy jest potem uczony na **całym** oknie uczenia (z ostatnimi 21 dniami) przez dokładnie E* epok / tyle drzew, bez wczesnego zatrzymania. Miesiąc oceny nigdy nie wpływa na uczenie.
+4. **Wersja 1 to jeden kandydat główny i jeden pretendent,** nie trzy składniki: A = alarm z prognozy LightGBM (próg w mg/dL), B = detektor TCN. Każdy oceniany jako P_model = B0-rodzina ∪ model, przeciwnik P_darmowa = B0-rodzina ∪ B3-ULS (zmiana wobec „najlepszej darmowej polityki” z 4). Złożenie modeli i unia z B3-ULS to eksperymenty `TRENING.md` 6.5 nr 10 i 11 (budżet fałszywych alarmów liczony dla całej polityki).
+5. **Etykiety wielohoryzontowe** (`TRENING.md` 3) z przedrostkiem `y_`; głowica klasyfikacyjna jako softmax nad wykluczającymi się przedziałami.
+6. **Reguła progu:** cztery warianty (`TRENING.md` 5.4), wybrane w etapie F na wynikach poza próbą; wyniki klasyfikatorów przed regułą progu sprowadzane do wspólnej skali; próg kalibrowany na 0,75 budżetu, żeby koszt zrealizowany mieścił się w 1,3 × budżet (3.3). Stan alarmu z histerezą, identyczną dla modeli i reguł.
+7. **Ryzyko nocy (Z5, 3.4):** zamknięte jako wynik negatywny (AUC 0,54).
+8. **Obliczenia wyłącznie lokalnie.** W etapach A–I nie używamy Colaba ani żadnej usługi zdalnej; wszystko pochodne z danych osoby (zbiory, OOF, wagi, skalery, wykresy) zostaje w `ml/data/`. Wstępne uczenie na danych publicznych (`TRENING.md` 8) jest poza zakresem etapów A–I. Zastępuje „Gdzie liczyć” z 9.
+9. **Eksperymenty poboczne** (Gluformer, GlucoFM, TCN v1/v2) opisane w 6.1, z adnotacją o licencjach niekomercyjnych i o zużyciu miesięcy V–X 2026.
+10. **Granica dzienna w konfiguracji:** `podzial.rozwojowe: ["2025-08", "2026-10"]`, `podzial.rozwojowe_do_dnia: "2026-10-09"` (koniec dnia Europe/Warsaw), `podzial.potwierdzenie: {tryb: prospektywne, od_dnia: "2026-10-10"}`, `podzial.faldy_strojenia`, `podzial.faldy_czyste`, `podzial.faldy_opisowe`. `Split` i `build.py` honorują granicę dzienną (koniec siatki i `data_end_ms`); cięcie po **czasie zdarzenia**, nigdy przez modyfikację plików w `ml/data/`. Stałe skalowania okna TCN (`TRENING.md` 4) w `skalowanie_tcn` tej samej konfiguracji.
