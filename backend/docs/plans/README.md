@@ -60,6 +60,15 @@ Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (war
 - `p15-integracja-raport.md`: P15 (kanały alarmów: push, SMS, Telegram, e-mail), raport końcowy integracji z P3 i main (`p15-integrate`, 5.10): commity, rozwiązania duplikatów, zmienione asercje, wyniki testów, ryzyka dostarczania alarmów i luki pokrycia, otwarte decyzje.
 - `zbiorczy-dziennik-wiadomosci-team-leada.md`: wszystkie wiadomości lidera do agentów (decyzje koordynacyjne), chronologicznie.
 
+### 6. Aplikacja mobilna Android + iOS (10.10.2026)
+
+`plan-mobile.md`: plan aplikacji mobilnej, **zatwierdzony 10.10.2026**. Decyzje właściciela z 10.10:
+- wersja 1 = właściciel konta + opiekunowie parujący telefon kodem/QR;
+- aplikacja zastępuje SMS: wartość cukru w powiadomieniach, cukier stale na blokadzie (Live Activity / stałe powiadomienie), widżety w pierwszej wersji;
+- SMS tylko w trybie awaryjnym, gdy telefon nie potwierdzi odbioru alarmu (np. brak internetu).
+
+Technologia: React Native + Expo SDK 57. Backend: PR-y B1–B11, migracje 069–073 (planowane). Klikalne makiety: https://claude.ai/artifact/6Ds5R1oV6EeRbxrkPnVr6z
+
 ## Zasady dla kolejnych agentów
 
 - Czytaj plany z tego katalogu (gałąź `plans/2026-10`, po scaleniu `main`), nie z pamięci lidera.
