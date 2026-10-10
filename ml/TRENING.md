@@ -1,8 +1,8 @@
 # Przepis na szkolenie: model ostrzegający o niskim dla jednej osoby
 
-Stan na 10.10.2026. Ten dokument uzupełnia `PLAN.md` (protokół eksperymentu: dane, ocena, reguła decyzji) o **konkretny przepis treningowy**: jakie modele, jakie etykiety, jakie ustawienia, w jakiej kolejności i co ma wyjść na końcu. Gdzie `PLAN.md` i ten plik się różnią, obowiązuje sekcja 1 poniżej (poprawki), a resztę rozstrzyga `PLAN.md`.
+Stan na 10.10.2026, wersja 2 (po recenzji trzech niezależnych recenzentów: metodyka uczenia, zgodność z kodem, wykonalność przez obcego agenta). Ten dokument uzupełnia `PLAN.md` (protokół eksperymentu: dane, ocena, reguła decyzji) o **konkretny przepis treningowy**: jakie modele, jakie etykiety, jakie ustawienia, w jakiej kolejności i co ma wyjść na końcu. Gdzie `PLAN.md` i ten plik się różnią, obowiązuje sekcja 1 poniżej (poprawki do wpisania jako `PLAN.md` v4); resztę rozstrzyga `PLAN.md`.
 
-Osoba: `osoba-testowa-1` (dorosła, AAPS z SMB i Dynamic ISF, Dexcom G6 do stycznia 2026, G7 od marca 2026, ponad rok danych, 424 epizody poziomu 1). Dane leżą tylko w `ml/data/` i nigdy nie trafiają do gita.
+Osoba: `osoba-testowa-1` (dorosła, AAPS z SMB i Dynamic ISF, Dexcom G6 do stycznia 2026, G7 od marca 2026; dane 6.08.2025–9.10.2026 z przerwą 4.01–13.03.2026; około 104 tys. kroków co 5 min; 424 epizody poziomu 1). Dane leżą tylko w `ml/data/` i nigdy nie trafiają do gita.
 
 ---
 
@@ -10,192 +10,213 @@ Osoba: `osoba-testowa-1` (dorosła, AAPS z SMB i Dynamic ISF, Dexcom G6 do stycz
 
 | Źródło | Wynik | Wniosek |
 |---|---|---|
-| Karta v0 (fałdy XI, XII, III, IV; 130 epizodów) | TCN z insuliną i posiłkami: +4,4 min wyprzedzenia na epizod wobec najlepszej darmowej reguły [2,2; 6,8]. LightGBM: +3,7 min [0,7; 7,0]. Oba przekraczają budżet fałszywych alarmów w dzień (1,6–2,0 na dobę zamiast 1) | model pomaga, ale próg ustawiony na starszych miesiącach nie przenosi się na nowsze |
-| Karta v0 | najlepsza darmowa reguła to B3-ULS (prognoza liniowa ≤ 55 w 20 min): 41% epizodów ostrzeżonych ≥ 15 min wcześniej; prognoza AAPS 23% | przeciwnikiem modelu jest prosta reguła, nie AAPS |
-| Karta v0, krzywe przy stałym budżecie | w dzień: alarm z prognozy 45%, TCN 38%, B3-ULS 35%, LightGBM-klasyfikator 32% | próg w mg/dL (alarm z prognozy) przenosi się lepiej niż próg na prawdopodobieństwie |
-| Karta v0 | ryzyko nocy o 21:30: AUC 0,54 | wynik negatywny; nie rozwijamy |
-| Eksperymenty poboczne właściciela (test 19.09–10.10, 29 epizodów) | TCN v2: 90–93% „wykrytych” przy 0,5–0,8 FA/dobę, mediana wyprzedzenia 10 min; LightGBM najlepsze MAE (16,9 / 25,6) | TCN rozpoznaje dobrze, ale większość wykryć przychodzi 5–15 min przed spadkiem; wyniki na walidacji były niższe (75–77%) |
-| Literatura (`research/ml-podpowiedzi.md`, sekcja 7) | ML dodaje do prostych reguł kilka procent, insulina i węglowodany około 2,5%; wygrywają małe modele; zwycięzca BrisT1D to LightGBM na CPU | nie oczekujemy cudu; celem jest kilka **prawdziwych i powtarzalnych** minut wyprzedzenia |
+| Karta v0 (fałdy XI, XII, III, IV; 130 epizodów) | TCN z insuliną i posiłkami: +4,4 min wyprzedzenia na epizod wobec B3-ULS [2,2; 6,8]; LightGBM: +3,7 min [0,7; 7,0]. **Oba mierzone przy koszcie 1,6–2,0 fałszywych na dobę, czyli powyżej budżetu.** | wynik przy różnym koszcie, **nieporównywalny** według `PLAN.md` 9 pkt 4; mówi tylko, że próg na prawdopodobieństwie nie przenosi się między miesiącami |
+| Karta v0, krzywe przy **tym samym** budżecie (dzień, 1 na dobę) | alarm z prognozy 45%, TCN 38%, B3-ULS 35%, LightGBM-klasyfikator 32% epizodów ostrzeżonych ≥ 15 min wcześniej | jedyny wyraźny sygnał to alarm z prognozy (próg w mg/dL); TCN wobec B3-ULS to +3 pp na 130 epizodach, poniżej wykrywalnej różnicy (~11 pp) |
+| Karta v0 | najlepsza darmowa reguła: B3-ULS (41% na fałdach); prognoza AAPS (B5) 23% w dzień | przeciwnikiem modelu jest prosta reguła z samego CGM, nie AAPS |
+| Karta v0 | ryzyko nocy o 21:30: AUC 0,54 | wynik negatywny; zamknięte |
+| Eksperymenty poboczne właściciela (uczenie do VII 2026, walidacja VIII–18.IX, test 19.IX–10.X; 29 epizodów) | TCN v2: 90–93% „wykrytych” przy 0,5–0,8 FA/dobę, mediana wyprzedzenia 10 min; na walidacji 75–77%; LightGBM najlepsze MAE (16,9 / 25,6) | „wykryte” = alarm w dowolnej chwili przed spadkiem, więc większość wykryć to 5–15 min; **miesiące V–X 2026 są zużyte**, a fałdy VIII i IX wpłynęły na wybór architektury TCN v2 |
+| Literatura (`research/ml-podpowiedzi.md`, sekcja 7) | ML dodaje do prostych reguł kilka procent, insulina i węglowodany ~2,5%; wygrywają małe modele; zwycięzca BrisT1D: LightGBM na CPU | nie oczekujemy cudu; celem jest kilka **prawdziwych i powtarzalnych** minut wyprzedzenia |
 
-**Uczciwe oczekiwanie:** dobrze wyszkolony model da rodzinie kilka minut więcej na epizod i kilkanaście punktów procentowych więcej epizodów ostrzeżonych ≥ 15 min wcześniej, przy tym samym koszcie alarmów. Jeśli ktoś pokazuje 93% przy 10 min wyprzedzenia, to miara, nie model, robi wrażenie.
+**Uczciwe oczekiwanie:** dobrze wyszkolony model da rodzinie kilka minut więcej na epizod i kilkanaście punktów procentowych więcej epizodów ostrzeżonych ≥ 15 min wcześniej, przy tym samym koszcie alarmów. Jeśli ktoś pokazuje 93% przy 10 min wyprzedzenia, to miara robi wrażenie, nie model.
 
-## 1. Poprawki do `PLAN.md` v3 (do wpisania jako v4)
+## 1. Poprawki do `PLAN.md` v3 (do wpisania jako v4 w etapie A)
 
-1. **Miesiące potwierdzenia maj–październik 2026 są zużyte.** Eksperymenty poboczne uczyły na danych do lipca, a walidowały i testowały na sierpniu–październiku. Te miesiące przechodzą do rozwojowych. **Potwierdzenie liczymy prospektywnie na danych od 10.10.2026** (tryb cichy, prawdziwe `known_at`). Przy około 35 epizodach miesięcznie moc z `PLAN.md` 2.2 przyjdzie około marca–kwietnia 2027; pierwsza ocena po 25 nowych epizodach, kolejne co 25 (granice sekwencyjne).
-2. **Fałdy rozwojowe:** 2025-11, 2025-12, 2026-03, 2026-04, 2026-05, 2026-06, 2026-07, 2026-08, 2026-09 (październik do 9.10 jako ostatni, niepełny fałd tylko opisowo). Do strojenia (Optuna) używamy 4 fałdów: 2025-12, 2026-04, 2026-06, 2026-09; wynik końcowy zawsze na wszystkich.
-3. **Wczesne zatrzymanie i wybór modelu nigdy na miesiącu oceny.** Walidacja wewnętrzna = ostatnie 21 dni z danymi przed fałdem, z 1 dniem przerwy. Miesiąc oceny służy wyłącznie do liczenia wyniku.
-4. **Główny model to para, nie jeden model** (sekcja 2): prognoza wartości (LightGBM) plus detektor niskich (TCN), z regułą B3-ULS jako podłogą. Sekcja 6 `PLAN.md` („sieci uczymy jako prognozy, nie klasyfikatory”) zostaje dla prognozy wartości; detektor niskich jest klasyfikatorem wielohoryzontowym, bo tego potrzebuje alarm.
-5. **Etykiety wielohoryzontowe** (sekcja 3) obok obecnej `z1`.
-6. **Reguła progu:** do wyboru spośród trzech wariantów (90 dni z danymi, 30 dni, próg dostrajany codziennie z okna 14 dni), na wynikach poza próbą. Wybór zapada przed zamrożeniem i jest wpisywany do konfiguracji.
-7. **Ryzyko nocy (Z5):** zamknięte jako wynik negatywny.
-8. **Obliczenia:** wszystko na komputerze właściciela (CPU) albo na karcie QNAP. **Dane osoby nie idą do Colaba.** Colab tylko do uczenia na danych publicznych (sekcja 8).
-9. **Eksperymenty poboczne** (Gluformer, GlucoFM, TCN v1/v2) zapisane w `PLAN.md` 6.1 jako eksploracyjne, z adnotacją o licencjach niekomercyjnych Gluformera i GlucoFM (nie do produktu).
+1. **Potwierdzenie prospektywne.** Miesiące maj–październik 2026 przechodzą do rozwojowych. Potwierdzenie liczymy na danych od 10.10.2026 według protokołu z `PLAN.md` 2.6 (co miesiąc dotrenowanie od zera z zamrożoną konfiguracją i zamrożoną regułą progu). **Test sekwencyjny zarejestrowany z góry:** główna miara jak w 3.3 (różnica wyprzedzenia P_model − P_darmowa na epizod), najwyżej 201 epizodów poziomu 1, spojrzenia po 25, 50, …, 200 epizodach (8 spojrzeń), granice O'Brien–Fleming z funkcją wydatkowania alfa Lan–DeMets, dwustronny 5%; decyzja tylko po przekroczeniu granicy albo po 201 epizodach. Każdy raport podaje numer spojrzenia, granicę i statystykę.
+2. **Trzy poziomy fałdów rozwojowych.**
+   - **Strojenia** (Optuna, wybór liczby epok i drzew, wybór konfiguracji): 2025-12, 2026-04, 2026-06, 2026-09.
+   - **Czyste** (wynik główny karty, przyjmowanie zmian z 6.5): 2026-03, 2026-05, 2026-07, 2026-08.
+   - **Opisowe:** 2025-11 (tylko ~9 tygodni uczenia; punkt krzywej uczenia T10) i 2026-10 do 9.10 (niepełny).
+   - Fałdy 2026-08 i 2026-09 wpłynęły na wybór architektury TCN v2 (eksperymenty poboczne); karta oznacza je jako „częściowo widziane”. Wynik na wszystkich fałdach raportujemy osobno, z adnotacją; różnica między fałdami strojenia a czystymi to miara optymizmu strojenia.
+   - Zmiana wobec `PLAN.md` 2.6: strojenie na miesiącach oceny wybranych fałdów zamiast zagnieżdżonego; w zamian wynik główny tylko na fałdach czystych.
+3. **Walidacja wewnętrzna tylko do wyboru długości uczenia, potem douczanie na całym oknie.** Ostatnie 21 dni z danymi przed fałdem (z 1 dniem przerwy po obu stronach) służą wyłącznie do wyboru liczby epok E* (TCN) i liczby drzew (LightGBM) na fałdach strojenia (mediana po fałdach i ziarnach, na gęstej stracie, nie na PR-AUC). Każdy model końcowy jest potem uczony na **całym** oknie uczenia (z ostatnimi 21 dniami) przez dokładnie E* epok / tyle drzew, bez wczesnego zatrzymania. Miesiąc oceny nigdy nie wpływa na uczenie.
+4. **Wersja 1 to jeden kandydat główny i jeden pretendent,** nie trzy składniki: A = alarm z prognozy LightGBM (próg w mg/dL), B = detektor TCN. Każdy oceniany jako P_model = B0-rodzina ∪ model, przeciwnik P_darmowa = B0-rodzina ∪ B3-ULS. Złożenie modeli i unia z B3-ULS to eksperymenty 6.5 nr 10 i 11 (budżet fałszywych alarmów liczony dla całej polityki).
+5. **Etykiety wielohoryzontowe** (sekcja 3) z przedrostkiem `y_`; głowica klasyfikacyjna jako softmax nad wykluczającymi się przedziałami.
+6. **Reguła progu:** cztery warianty (sekcja 5.4), wybrane w etapie F na wynikach poza próbą; wyniki klasyfikatorów przed regułą progu sprowadzane do wspólnej skali; próg kalibrowany na 0,75 budżetu, żeby koszt zrealizowany mieścił się w 1,3 × budżet (`PLAN.md` 3.3). Stan alarmu z histerezą, identyczną dla modeli i reguł.
+7. **Ryzyko nocy (Z5):** zamknięte jako wynik negatywny (AUC 0,54).
+8. **Obliczenia wyłącznie lokalnie.** W etapach A–I nie używamy Colaba ani żadnej usługi zdalnej; wszystko pochodne z danych osoby (zbiory, OOF, wagi, skalery, wykresy) zostaje w `ml/data/`. Wstępne uczenie na danych publicznych (sekcja 8) jest poza zakresem etapów A–I.
+9. **Eksperymenty poboczne** (Gluformer, GlucoFM, TCN v1/v2) dopisane jako nowa podsekcja `PLAN.md` 6.1 „Eksperymenty poboczne (eksploracyjne)”, z adnotacją o licencjach niekomercyjnych Gluformera i GlucoFM (nie do produktu) i o zużyciu miesięcy V–X 2026.
+10. **Granica dzienna w konfiguracji:** `podzial.rozwojowe: ["2025-08", "2026-10"]`, `podzial.rozwojowe_do_dnia: "2026-10-09"` (koniec dnia Europe/Warsaw), `podzial.potwierdzenie: {tryb: prospektywne, od_dnia: "2026-10-10"}`, `podzial.faldy_strojenia`, `podzial.faldy_czyste`, `podzial.faldy_opisowe`. `Split` i `build.py` honorują granicę dzienną (koniec siatki i `data_end_ms`); cięcie po **czasie zdarzenia**, nigdy przez modyfikację plików w `ml/data/`.
 
 ## 2. Jaki model: decyzja i uzasadnienie
 
-**Para modeli plus reguła:**
-
 | Składnik | Co robi | Dlaczego |
 |---|---|---|
-| **A. LightGBM, prognoza wartości** | przewiduje zmianę cukru za 30 i 60 min (mediana i kwantyle P10/P90) | najlepsze MAE ze wszystkiego, co testowano; CPU; z P10 powstaje **alarm z prognozy** z progiem w mg/dL, który miał najlepszą krzywą przy stałym budżecie |
-| **B. TCN, detektor niskich** | daje szansę początku epizodu w oknach 15–30, 30–45 i 45–60 min | najdłuższe wyprzedzenie w karcie v0; 40–100 tys. parametrów, 0,5 MB, licencja bez ograniczeń, inferencja poniżej 1 ms na CPU |
-| **C. B3-ULS, reguła** | prognoza liniowa ≤ 55 w 20 min | działa z samego CGM u każdego klienta; podłoga, poniżej której model nie może spaść; też jako cecha do złożenia |
-| **D. Złożenie (stacking)** | regresja logistyczna na wynikach A, B, C poza próbą | tanie, zwykle stabilniejsze niż każdy składnik osobno |
-
-Ostateczną politykę alarmu wybieramy spośród: alarm z prognozy (A), TCN (B), złożenie (D). Kryterium: miara z `PLAN.md` 3.3 na wszystkich fałdach.
+| **A. Alarm z prognozy (kandydat główny)** | LightGBM przewiduje zmianę cukru za 30 i 60 min jako kwantyle P10/P50/P90; alarm, gdy `cgm_t + 50·P10_30 < θ` (θ w mg/dL z reguły progu) | najlepsze MAE ze wszystkiego, co testowano; jedyny sygnał przy stałym budżecie w karcie v0 (45% wobec 35%); próg w mg/dL przenosi się między miesiącami; CPU |
+| **B. Detektor TCN (pretendent)** | szansa początku epizodu w oknach 0–15, 15–30, 30–45, 45–60 min (softmax); wynik do progu `s = p(h1)+p(h2)` | 40–100 tys. parametrów, 0,5 MB, licencja bez ograniczeń, poniżej 1 ms na CPU; w karcie v0 najdłuższe wyprzedzenie, ale przy koszcie powyżej budżetu, więc musi to udowodnić przy tym samym koszcie |
+| **C. B3-ULS (przeciwnik)** | `cgm_t + 20·slope15 ≤ θ` (prognoza liniowa z 15 min na 20 min; θ nominalnie 55, w porównaniach z reguły progu) | działa z samego CGM u każdego klienta; najlepsza darmowa reguła w karcie v0; **zawsze** w P_darmowa |
+| Złożenie (eksperyment 6.5 nr 10) | regresja logistyczna na OOF A, B, C | tylko jeśli A albo B już wygrywa; porównywane wyłącznie na fałdach, gdzie wszystkie polityki mają wynik |
+| Unia z B3-ULS (eksperyment 6.5 nr 11) | P = B0 ∪ B3-ULS ∪ model, próg modelu kalibrowany na budżet **całej** unii | sprawdza, czy model dokłada coś ponad regułę w jednej polityce |
 
 **Czego nie używamy i dlaczego:**
-- Gluformer, GlucoFM: licencje niekomercyjne; architektury na 135M parametrów nie mają sensu dla jednej osoby.
-- Duże transformery: za mało danych (około 60 tys. kroków, 1,3 tys. dodatnich).
-- Chronos-2: tylko jako opcjonalne porównanie badawcze (T9 w `PLAN.md`), nie kandydat do produktu na tym etapie.
-- Klasyfikator LightGBM na `z1`: zostaje jako punkt odniesienia, ale w karcie v0 był najsłabszy z modeli.
+- Gluformer, GlucoFM: licencje niekomercyjne; ~135M parametrów bez sensu dla jednej osoby.
+- Duże transformery: ~104 tys. kroków i ~1,3 tys. dodatnich kroków na głowicę to za mało.
+- Chronos-2: tylko opcjonalne porównanie badawcze (T9), nie kandydat do produktu.
+- Klasyfikator LightGBM na `y_z1`: punkt odniesienia, w karcie v0 najsłabszy z modeli.
 
 ## 3. Etykiety
 
-Wszystkie etykiety z surowego `entries.sgv` po deduplikacji (nigdy z wygładzonego `suggested.bg`), epizody według `PLAN.md` 2.5 (`ghml/labels.py`).
+Z surowego `entries.sgv` po deduplikacji (nigdy z wygładzonego `suggested.bg`), epizody według `PLAN.md` 2.5 (`ghml/labels.py`). **Kolumny etykiet mają przedrostek `y_`;** `d5`, `d15`, `d30` bez przedrostka to cechy CGM z `features.py` (zmiana cukru w ostatnich 5/15/30 min).
 
-| Etykieta | Definicja | Do czego |
+| Etykieta | Definicja | Horyzont maski „wynik nieznany” |
 |---|---|---|
-| `z1` (istniejąca) | początek epizodu poziomu 1 w (t, t+30] | zgodność z kartą v0, klasyfikator odniesienia |
-| `h0` | początek epizodu w (t, t+15] | pełny obraz; alarm z tej głowicy jest „spóźniony” |
-| `h1` | początek epizodu w (t+15, t+30] | **główna głowica alarmu** |
-| `h2` | początek epizodu w (t+30, t+45] | wyprzedzenie 30–45 min |
-| `h3` | początek epizodu w (t+45, t+60] | pomocnicza |
-| `ttl` | minuty do pierwszego odczytu < 70, obcięte na 60 | wariant regresyjny (T1 dla detektora) |
-| `z4_30`, `z4_60` (istniejące) | cukier za 30 i 60 min | prognoza wartości |
-| `d30`, `d60` | `(z4 − cgm_t) / 50` | cel LightGBM i głowicy regresyjnej TCN (zmiana łatwiejsza niż wartość) |
+| `y_z1` (= dzisiejsza `z1`) | początek epizodu poziomu 1 w (t, t+30] | 45 min |
+| `y_h0`, `y_h1`, `y_h2`, `y_h3`, `y_brak` | początek epizodu w (t, t+15], (t+15, t+30], (t+30, t+45], (t+45, t+60], żaden; **dokładnie jedna klasa = 1** (dwa początki epizodów nie mogą być bliżej niż 30 min przy definicji 2.5) | 75 min |
+| `y_d30`, `y_d60` | `(cgm(t+30) − cgm_t) / 50`, `(cgm(t+60) − cgm_t) / 50` (zmiana łatwiejsza niż wartość) | 45 / 75 min |
+| `y_z4_30`, `y_z4_60` (= dzisiejsze `z4_*`) | cukier za 30 i 60 min | 45 / 75 min |
 
-**Wynik detektora do alarmu:** `s = 1 − (1 − h1)(1 − h2)`, czyli „epizod zacznie się 15–45 min od teraz”. Alternatywa do porównania: `s = h1 + h2 + h3`.
+**Wynik detektora:** do progu `s = p(h1) + p(h2)` („epizod zacznie się 15–45 min od teraz”); do utrzymania stanu alarmu `s_on = p(h0) + p(h1) + p(h2)` (żeby alarm nie gasł w ostatnich 15 minutach przed spadkiem).
 
-**Maska wierszy treningowych** (`training_mask` w `labels.py`): poza epizodem i jego 15-minutowym potwierdzeniem końca, bez wyniku nieznanego, z odczytem CGM nie starszym niż 10 min, cukier ≥ 70. Głowice regresyjne: dodatkowo `z4` niepuste.
+**Maska „wynik nieznany” osobno na horyzont:** `wynik_nieznany_45` (jak dziś, `unknown_outcome(horizon_ms=30 min)`) dla `y_z1`, `y_h0`, `y_h1`, `y_d30`; `wynik_nieznany_75` (`horizon_ms=60 min`) dla `y_h2`, `y_h3`, `y_d60`, `y_z4_60`.
+
+**Wiersz treningowy głowicy** = `training_mask` (poza epizodem i jego 15-minutowym potwierdzeniem końca) ∧ ¬nieznany dla jej horyzontu ∧ odczyt CGM nie starszy niż 10 min ∧ `cgm_t ≥ 70`. Dwa ostatnie warunki trzeba dodać (dziś `build.py` dodaje tylko `cgm.notna()`). Wiersze z `cgm_t < 70` poza potwierdzonym epizodem nie uczą, ale są oceniane w symulacji alarmów (trafią zwykle do klasy „prawie”); to zamierzone.
+
+**Dyskretny hazard** (opcjonalny wariant etykiety w 6.5 nr 2): ten sam softmax, ale uczony jako rozkład czasu do początku epizodu; `ttl` tylko opisowo.
 
 ## 4. Cechy
 
-Źródło prawdy: `ghml/features.py`. Każda cecha w chwili t liczona tylko z dokumentów z `known_at ≤ t`.
+Każda cecha w chwili t pochodzi tylko z dokumentów z `known_at ≤ t` (`asof.py`).
 
-**Dla LightGBM (tabela, jeden wiersz na krok):**
-- CGM: `cgm`, `cgm_age_min`, `d5`, `d15`, `d30`, `slope15`, `slope30`, `accel`, `min60`, `max60`, `std60`, `mean120`, `n60`, `below70_now`, `share_below70_24h`, `min_since_low_start`, `in_low_run`;
+**Istnieją w `ghml/features.py`:**
+- CGM (`CGM_KEYS`): `cgm`, `cgm_age_min`, `d5`, `d15`, `d30`, `slope15`, `slope30`, `accel`, `min60`, `max60`, `std60`, `mean120`, `n60`, `below70_now`, `share_below70_24h`, `min_since_low_start`, `in_low_run`;
 - czas: `hour_sin`, `hour_cos`, `dow`, `weekend`, `holiday`, `night`;
-- pętla (`loop_features`): IOB, COB, aktywność insuliny, baza tymczasowa względem profilu, minuty zerowej bazy w 30 min, suma SMB 30/60 min, `eventualBG`, minimum `predBGs` na 30 i 60 min, `sensitivityRatio`, `carbsReq`, cel tymczasowy i powód, wiek `devicestatus`;
-- wpisy terapii (`treatment_features`, do T5 b): bolusy `NORMAL` 30/60/120 min, węglowodany 30/60/120 min, minuty od posiłku, własna aktywna insulina i węglowodany z profilu;
-- sprzęt: wiek wkłucia i sensora, pierwsze 2 h sensora;
-- dodatkowo jako cechy: wyniki reguł B3-ULS i B5 (minimum `predBGs`), bo model może się nauczyć, kiedy im ufać.
+- pętla (`LOOP_KEYS`): `ds_age_min`, `iob`, `basaliob`, `iob_activity`, `cob`, `eventual_bg`, `target_bg`, `sens_ratio`, `variable_sens`, `insulin_req`, `carbs_req`, `carbs_req_within`, `enacted_rate`, `bg_offset`, `pred_{iob,cob,uam,zt}_{min30,min60,at30,at60}`;
+- wpisy (`TR_KEYS`): `carbs_3h`, `bolus_normal_3h`, `smb_30m`, `min_since_carbs`, `tt_active`, `tt_target`, `tt_activity`, `tt_hypo`, `tt_eating_soon`;
+- `sensor` (G6/G7/inne): **tylko do stratyfikacji wyników, nie jako cecha** (dla fałdu 2026-03 sensor oceny nie występuje w uczeniu).
 
-**Dla TCN (sekwencja L = 48 kroków = 4 h, kanały):** `cgm`, `d5`, IOB, COB, aktywność insuliny, baza względem profilu, SMB w kroku, węglowodany w kroku, cel, `hour_sin`, `hour_cos`, plus flaga braku dla każdego kanału, który może brakować (CGM, pętla, wpisy). Skalowanie stałymi (średnia, odchylenie) ustalonymi raz i zapisanymi w konfiguracji, jak w TCN v2 właściciela; nie dopasowywać skalera do danych oceny.
+**Do dodania w etapie B** (z przypadkami w `tests/synth_ns.py` i testami 1–2): `bolus_normal_30m/60m/120m`, `carbs_30m/60m/120m`, `smb_60m`, `zero_basal_min_30` (minuty zerowej bazy w 30 min), `basal_rel` (baza tymczasowa względem profilu z dokumentów `Note`/`profileJson`), `site_age_h`, `sensor_age_h`, `sensor_first2h`, `b3_uls_min_to_55` (minuty do 55 z prognozy liniowej, obcięte na 60; 60 = nie osiąga), `b5_pred_min30` (= `min(pred_iob_min30, pred_cob_min30, pred_uam_min30)` po korekcie `bg_offset`). Własna aktywna insulina i własne COB z profilu (krzywa dwufazowa AAPS, DIA i szczyt z `configuration` albo domyślne 5 h / 75 min) **tylko jeśli zmieścimy się w czasie**; inaczej T5 (b) ogranicza się do okien bolusów i węglowodanów.
 
-**Zestawy do porównania (T5):** (a) CGM + czas; (b) + wpisy terapii; (c) + pętla; (d) + sprzęt. Dla osoby z pętlą zestaw (b) nie może zawierać SMB, baz tymczasowych ani IOB z AAPS.
+**Lista wykluczeń (test jednostkowy sprawdza macierz cech):** do modeli trafiają wyłącznie kolumny z `CGM_KEYS`, `LOOP_KEYS`, `TR_KEYS`, cech czasu i cech „do dodania”. **Nigdy:** `y_*`, `z1`, `z1_poziom2`, `z4_*`, `wynik_nieznany_*`, `w_epizodzie`, `po_zmianie_rezimu` (liczone z całego dnia, czyli z przyszłości), `wiersz_treningowy`, `fald`, `czesc`, `sensor`, `t`.
 
-## 5. Fałdy, walidacja wewnętrzna, próg
+**Zestawy do porównania (T5):** (a) CGM + czas; (b) + wpisy terapii (bolusy `NORMAL`, węglowodany, cele tymczasowe; **bez** SMB, baz tymczasowych i IOB z AAPS); (c) + pętla (`LOOP_KEYS`, `smb_*`, `zero_basal_min_30`, `basal_rel`); (d) + sprzęt (`site_age_h`, `sensor_age_h`, `sensor_first2h`).
+
+**Okno TCN (L = 48 kroków = 4 h):** liczone w całości w chwili t funkcją `window_at(t)` w `asof.py`: kanał w kroku s używa dokumentów o czasie zdarzenia ≤ s i **`known_at ≤ t` dla całego okna** (semantyka produkcji: węglowodany wpisane o 12:40 z datą 12:00 są w oknie liczonym o 13:00 widoczne od kroku 12:00). Stosowanie wierszy siatki jest niedozwolone (każdy wiersz ma własne `known_at`). Kanały: `cgm`, `d5`, `iob`, `cob`, `iob_activity`, `basal_rel`, SMB w kroku, węglowodany w kroku, `target_bg`, `hour_sin`, `hour_cos`, plus flaga braku dla CGM, pętli i wpisów. **Skalowanie stałymi fizjologicznymi wpisanymi w `config/osoba-testowa-1.yaml`** (np. `cgm: (140, 50)`, `d5: (0, 5)`, `iob: (0, 3)`, `cob: (0, 40)`, `iob_activity: (0, 0.02)`), nie liczonymi z danych.
+
+## 5. Fałdy, długość uczenia, wspólna skala, próg
 
 ```
-          ... | uczenie ............................ | 1 dzień | walidacja wewn. 21 dni | 1 dzień | MIESIĄC OCENY |
-                                                     ^ wczesne zatrzymanie i wybór liczby drzew tylko tutaj
-          wyniki poza próbą z WCZEŚNIEJSZYCH miesięcy oceny -> reguła progu dla tego miesiąca
+ ... | uczenie ..................................... | 1 d | walidacja wewn. 21 d | 1 d | MIESIĄC OCENY |
+       ^ model końcowy: całe okno (uczenie + walidacja wewn.) przez E* epok / N* drzew, bez wczesnego zatrzymania
+       walidacja wewnętrzna: (1) wybór E*/N* na fałdach strojenia, (2) mapa skali wyników tego modelu (Platt)
+       wyniki poza próbą (OOF) z WCZEŚNIEJSZYCH miesięcy oceny -> reguła progu dla tego miesiąca
 ```
 
-1. **Fałd = miesiąc oceny.** Uczenie na wszystkim wcześniejszym (z pominięciem miesięcy bez danych), walidacja wewnętrzna = ostatnie 21 dni z danymi przed fałdem, 1 dzień przerwy po obu stronach.
-2. **Wczesne zatrzymanie:** TCN na PR-AUC głowic `h1`+`h2` na walidacji wewnętrznej (cierpliwość 6 epok); LightGBM na stracie walidacji wewnętrznej (`early_stopping_rounds` 200).
-3. **Wyniki poza próbą (OOF):** prognozy modelu na miesiącu oceny zapisujemy do pliku. Z nich liczy się: reguła progu dla kolejnych miesięcy, kalibracja, złożenie (stacking), krzywe i karta.
-4. **Reguła progu** (jeden z trzech wariantów, wybrany w etapie F): próg dla miesiąca k liczony wyłącznie z OOF z miesięcy wcześniejszych, tak, żeby wyraźnie fałszywe mieściły się w budżecie (dzień ≤ 1 na dobę, noc ≤ 2 na tydzień; osobne progi dzień/noc). Dla pierwszego fałdu (listopad) OOF powstaje z fałdu wewnętrznego: uczenie na sierpniu–wrześniu, prognoza na październiku.
-5. **Kalibracja:** Platt (regresja logistyczna na logit wyniku) dopasowana na OOF z wcześniejszych fałdów. Dotyczy komunikatów „X% ryzyka”; alarmu nie zmienia.
+### 5.1 Fałdy
+
+Fałd = miesiąc oceny; uczenie na wszystkim wcześniejszym z pominięciem miesięcy bez danych (2026-01, 2026-02). Poziomy fałdów z sekcji 1.2. Dla fałdu 2025-11 (opisowego) wyniki OOF do reguły progu pochodzą z fałdu wewnętrznego: uczenie na sierpniu–wrześniu, prognoza na październiku 2025.
+
+### 5.2 Długość uczenia (E*, N*)
+
+Na fałdach strojenia, z walidacją wewnętrzną 21 dni: TCN uczony do 40 epok, zapis epoki o najniższej stracie walidacyjnej (Huber + w·BCE, gęsta, nie PR-AUC); LightGBM z `early_stopping_rounds 200` na stracie walidacyjnej. **E* = mediana najlepszej epoki po fałdach strojenia i ziarnach; N* analogicznie.** Harmonogram cosinusowy TCN ma długość E* (nie 40). Potem każdy model (wszystkie fałdy, wszystkie ziarna) uczony na całym oknie przez E* epok / N* drzew. W etapie D raportujemy obie wersje (zatrzymaną i douczoną), potem tylko douczoną.
+
+### 5.3 Wspólna skala wyników klasyfikatorów
+
+Próg dla miesiąca k powstaje z OOF modeli z wcześniejszych miesięcy, czyli **innych** modeli (uczonych na mniejszej liczbie danych). Ich skala logitów różni się od skali modelu k; to główna przyczyna, dla której próg na prawdopodobieństwie nie przenosił się w karcie v0. Dlatego: dla każdego modelu fałdu dopasowujemy Platt (2 parametry) na jego własnej walidacji wewnętrznej (poza próbą dla tego modelu) i **zapisujemy OOF już po tej mapie**. Reguła progu działa na tak skalibrowanych prawdopodobieństwach. Alarm z prognozy (mg/dL) i reguły mapy nie potrzebują.
+
+### 5.4 Reguła progu i stan alarmu
+
+- **Budżety** (`PLAN.md` 3.2): dzień ≤ 1 wyraźnie fałszywy na dobę, noc ≤ 2 na tydzień; osobne progi dzień/noc. **Próg kalibrujemy na 0,75 budżetu.**
+- **Warianty** (wybór w etapie F, tylko na fałdach, gdzie wszystkie warianty są określone, czyli od 2026-03): (1) OOF z ostatnich 90 dni z danymi; (2) 30 dni; (3) codziennie z ostatnich 14 dni, **tylko dla dnia**; (4) próg z 21-dniowej walidacji wewnętrznej **tego samego** modelu (dzień) i z 90 dni OOF (noc). Każdy wariant wymaga ≥ 30 dni OOF (noc: ≥ 60 dni); raportuje też rozrzut progu między miesiącami.
+- **Histereza, ta sama dla modeli i reguł, ustalona przed porównaniami:** włączenie przy `s ≥ θ`; wyłączenie, gdy `s_on < 0,8·θ` przez 2 kolejne kroki (dla A i reguł: prognoza powyżej `θ + 5 mg/dL` przez 2 kroki). Powiadomienie przy włączeniu, ponowienie co 30 min, jak `repeatMin` reguły `low`. `alerts_sim.alarms_from_scores` trzeba rozszerzyć o histerezę, progi dzień/noc i znak wyniku (dla A i reguł „niżej = gorzej”).
+- **Pomocnicza miara gęsta kosztu** (etap D): liczba włączeń na dobę przy progu dającym 1 wyraźnie fałszywy na dobę; wyłapuje migotanie wyniku, którego PR-AUC nie widzi.
 
 ## 6. Przepis treningowy
 
+Wspólne: ziarna `0–4` (stała lista), `torch.manual_seed`, `torch.use_deterministic_algorithms(True)`, stała liczba wątków zapisana w konfiguracji; każdy przebieg w MLflow (`MLFLOW_TRACKING_URI=file:ml/mlruns`) z nazwą `etap/model/fałd/ziarno`, parametrami, skrótem danych i wersją kodu. Przedziały niepewności dla miar gęstych (PR-AUC, MAE): bootstrap blokami dni (południe–południe), 1000 powtórzeń; obok rozrzut ziaren.
+
+**Miara gęsta do wyboru (definicja):** PR-AUC wyniku alarmowego względem etykiety `y_h1 ∨ y_h2`, na wierszach treningowych głowicy (sekcja 3). Wynik alarmowy: dla B `s = p(h1)+p(h2)`; dla A `−(cgm_t + 50·P10_30)`; dla reguł analogicznie ze znakiem „niżej = gorzej”. Ta sama definicja dla wszystkich.
+
 ### 6.1 LightGBM, prognoza wartości (składnik A)
 
-- Cel: `d30` i `d60` osobno; trzy modele na horyzont: `objective = huber` (mediana) oraz `quantile` z `alpha` 0,1 i 0,9.
-- Ustawienia startowe: `learning_rate 0.03`, `num_leaves 31`, `min_data_in_leaf 300`, `feature_fraction 0.8`, `bagging_fraction 0.8`, `bagging_freq 1`, `lambda_l2 5`, `n_estimators 3000` z wczesnym zatrzymaniem. Pięć ziaren przez `seed` bagowania; wynik = średnia.
-- **Alarm z prognozy:** alarm, gdy `cgm_t + 50·P10_30 < θ` (θ w mg/dL, z reguły progu; typowo 70–90). Wariant: minimum z prognoz 30 i 60.
-- Klasyfikator odniesienia na `z1`: `objective = binary`, `scale_pos_weight 3`, `min_data_in_leaf 300`, monotoniczność: malejąca po `cgm`, rosnąca po `−slope15`.
+- Cel: `y_d30` i `y_d60` osobno; trzy modele na horyzont: `objective = quantile` z `alpha` 0,5 (P50, mediana), 0,1 (P10), 0,9 (P90). Wariant Huber tylko w T2 (`alpha` Hubera = 0,3, czyli 15 mg/dL w skali /50; przy domyślnym 1,0 Huber jest w praktyce MSE).
+- Ustawienia startowe: `learning_rate 0.03`, `num_leaves 31`, `min_data_in_leaf 300`, `feature_fraction 0.8`, `bagging_fraction 0.8`, `bagging_freq 1`, `lambda_l2 5`, `monotone_constraints`: `cgm −1`, `slope15 −1` (dla P10). Pięć ziaren przez `seed`; wynik = średnia.
+- **Alarm z prognozy:** alarm, gdy `cgm_t + 50·P10_30 < θ`; wariant: minimum z prognoz 30 i 60.
+- Klasyfikator odniesienia na `y_z1`: `objective = binary`, `scale_pos_weight 3`, `min_data_in_leaf 300`, te same ograniczenia monotoniczności.
 
 ### 6.2 TCN, detektor niskich (składnik B)
 
-Architektura (jak TCN v2 właściciela, z poprawkami):
-- 4 bloki przyczynowych splotów 1D, jądro 3, dylatacje 1-2-4-8, 48–64 kanałów, połączenia resztkowe, dropout 0,1–0,2, GELU albo ReLU;
-- wyjścia z ostatniego kroku: głowica regresyjna (`d30`, `d60`), głowica klasyfikacyjna (`h0`, `h1`, `h2`, `h3`), opcjonalnie `ttl`;
-- około 40–100 tys. parametrów. Większy model nie ma na czym się uczyć.
+Architektura (TCN v2 właściciela z poprawkami): 4 bloki przyczynowych splotów 1D, jądro 3, dylatacje 1-2-4-8, 48–64 kanałów, połączenia resztkowe, dropout 0,1–0,2; z ostatniego kroku głowica regresyjna (`y_d30`, `y_d60`) i **jedna głowica softmax** nad `{y_h0, y_h1, y_h2, y_h3, y_brak}`; 40–100 tys. parametrów.
 
-Strata: `Huber(d30, d60) + w · BCE(h0..h3, pos_weight p)`, startowo `w = 1`, `p = 3`; maska wierszy z sekcji 3.
+Strata: `Huber(d30, d60; delta 0,3) + w · CE(softmax)` z wagami klas (klasa `brak` waga 1, pozostałe `p`, startowo `p = 3`, `w = 1`); maska wierszy z sekcji 3 (osobna na horyzont).
 
-Pętla uczenia:
-- AdamW, `lr 1e-3`, `weight_decay 1e-4`, paczka 512, najwyżej 40 epok;
-- harmonogram: 1 epoka rozgrzewki, potem cosinus do `lr/20`;
-- obcinanie gradientów do normy 1,0;
-- wczesne zatrzymanie na PR-AUC (`h1`+`h2`) walidacji wewnętrznej, cierpliwość 6, zapis najlepszych wag;
-- **5 ziaren**, wynik = średnia logitów; raportujemy rozrzut między ziarnami;
-- **augmentacja tylko w uczeniu:** szum gaussowski ±3 mg/dL na kanale CGM; losowe ukrycie grupy kanałów pętli albo wpisów na całe okno z p = 0,15 (flaga braku = 1). To przygotowuje model na telefon offline i na osoby bez pętli.
+Pętla: AdamW, `lr 1e-3`, `weight_decay 1e-4`, paczka 512; 1 epoka rozgrzewki, potem cosinus do `lr/20` o długości E*; obcinanie gradientów do normy 1,0; 5 ziaren, wynik = średnia logitów; **bez wczesnego zatrzymania w modelach końcowych** (sekcja 5.2).
 
-Czas: około 1 min na model na CPU (8 wątków), czyli 5 ziaren × 9 fałdów ≈ 45 min na jedną konfigurację.
+Augmentacja tylko w uczeniu: szum gaussowski ±3 mg/dL na kanale CGM; losowe ukrycie grupy kanałów pętli albo wpisów na całe okno z p = 0,15 (flaga braku = 1). Cel: odporność na brak `devicestatus` i wpisów (telefon offline), **nie** wnioski o osobach bez pętli.
 
-### 6.3 Strojenie (Optuna)
+Czas: **zmierzyć w etapie D** na pierwszym fałdzie i jednym ziarnie, wpisać do raportu; orientacyjnie 2–5 min na model przy 8 wątkach (okna 104 tys. × 48 × ~15 kanałów przygotowane raz jako tensor float32), czyli 1,5–4 h na konfigurację (5 ziaren × 9 fałdów).
 
-- Osobno dla TCN i LightGBM. Cel: średnia PR-AUC (`h1`+`h2`, a dla LightGBM: MAE `d30` przy `cgm_t < 120` i PR-AUC alarmu z prognozy) na **4 fałdach strojenia** (2025-12, 2026-04, 2026-06, 2026-09), jedno ziarno na próbę.
-- TPE, 150 prób TCN i 150 prób LightGBM, `MedianPruner` po 3 epokach (TCN) / 300 drzewach (LightGBM).
-- Przestrzeń TCN: kanały {32, 48, 64, 96}, dylatacje {1-2-4-8, 1-2-4-8-16}, L {24, 36, 48, 72}, dropout 0–0,3, lr 3e-4–3e-3 (log), weight decay 1e-5–1e-3 (log), `p` 1–5, `w` 0,5–2, szum 0–5 mg/dL, p ukrycia 0–0,3.
+### 6.3 Strojenie (Optuna, osobno dla A i B)
+
+- **Jedna liczba jako cel:** TCN: strata walidacyjna CE głowicy softmax (gęsta); LightGBM: PR-AUC alarmu z prognozy `−(cgm_t + 50·P10_30)` na walidacji wewnętrznej (strojony tylko model P10 dla `y_d30`; parametry przenoszone na P50/P90 i `y_d60`). PR-AUC i MAE raportowane obok.
+- Cel = średnia po **4 fałdach strojenia**; **jedno wspólne ziarno** dla wszystkich prób (ta sama losowość, żeby TPE nie goniło szumu); przerywanie próby po pierwszym fałdzie strojenia, jeśli wynik jest poniżej mediany dotychczasowych; 50 prób na model; 10 najlepszych sprawdzamy dodatkowo 2 ziarnami; **wybór jednej konfiguracji na fałdach strojenia** według średniej minus odchylenie między ziarnami.
+- Przestrzeń TCN: kanały {32, 48, 64, 96}, dylatacje {1-2-4-8, 1-2-4-8-16}, dropout 0–0,3, lr 3e-4–3e-3 (log), weight decay 1e-5–1e-3 (log), `p` 1–5, `w` 0,5–2, szum 0–5 mg/dL, p ukrycia 0–0,3. **L = 48 stałe** (długość okna bada osobno T3).
 - Przestrzeń LightGBM: `num_leaves` 15–127, `min_data_in_leaf` 100–1000, `learning_rate` 0,01–0,1 (log), `feature_fraction` 0,5–1, `lambda_l2` 0–20, `min_gain_to_split` 0–1.
-- Po strojeniu: 5 najlepszych konfiguracji uczymy z 5 ziarnami na **wszystkich** fałdach; wybór = średnia minus jedno odchylenie między ziarnami (karzemy niestabilne).
-- Szacowany czas na CPU: TCN 150 prób × 4 fałdy × ~1 min ≈ 10 h bez przerywania, realnie 4–6 h z przerywaniem; LightGBM podobnie. Jedna noc na komputerze. Na karcie QNAP 3–5× szybciej. Colab niepotrzebny.
+- Dopiero po wyborze: konfiguracja uczona z 5 ziarnami na wszystkich fałdach; **wynik główny na fałdach czystych**, fałdy strojenia osobno.
+- Czas: wyliczyć z pomiaru etapu D (LightGBM uczy w próbie 1 model na fałd; TCN 1 model na fałd). Jeśli pomiar przekracza 6 min/model: 30 prób zamiast 50 i 2 fałdy strojenia (2026-04, 2026-09) zamiast 4; zgłosić.
 
-### 6.4 Złożenie (składnik D)
+### 6.4 Złożenie i unia (eksperymenty, nie wersja 1)
 
-Regresja logistyczna (z regularyzacją L2) na OOF: logit wyniku TCN `s`, `cgm_t + 50·P10_30`, `cgm_t + 50·P50_30`, wynik B3-ULS (minuty do 55 z prognozy liniowej), `slope15`, `night`. Uczona na OOF z wcześniejszych fałdów, oceniana na kolejnych, jak każdy model. Nic więcej: złożenie ma być proste.
+Złożenie: regresja logistyczna L2 na OOF (`logit(s)` TCN po Platt, `cgm_t + 50·P10_30`, `cgm_t + 50·P50_30`, `b3_uls_min_to_55`, `slope15`, `night`), uczona na OOF z wcześniejszych fałdów, określona od fałdu 2026-03 (≥ 90 dni OOF). Porównanie finalistów wyłącznie na wspólnym zbiorze fałdów; dla fałdów bez złożenia liczy się A. Unia: P = B0 ∪ B3-ULS ∪ model, próg modelu kalibrowany na budżet całej unii.
 
-### 6.5 Kolejność eksperymentów toru 2 (po strojeniu)
+### 6.5 Kolejność eksperymentów toru 2 (po strojeniu; każda zmiana jedna naraz, przyjęcie według `PLAN.md` 1.4 na fałdach czystych)
 
-Każda zmiana jedna naraz, przyjęcie według `PLAN.md` 1.4 (przedział wyklucza zero i zysk większy niż rozrzut ziaren):
-1. T5: zestawy cech (a)→(b)→(c)→(d) na TCN i LightGBM;
-2. etykieta: `z1` vs `h1`+`h2` vs `ttl`;
-3. T2: strata regresyjna (Huber vs kwantylowa) i `p` dla BCE;
-4. T3: długość okna L;
-5. T6: okno uczenia (wszystko vs ostatnie 6 miesięcy vs wagi malejące z wiekiem danych, półokres 90 dni);
-6. augmentacja włączona vs wyłączona, osobno test „telefon offline” (`PLAN.md` 12.2);
-7. T8: GRU i LSTM o podobnej liczbie parametrów jako kontrola, 5 ziaren;
-8. T10: krzywa uczenia na ostatnim fałdzie (1, 2, 3, 6, 9 miesięcy);
-9. T9 (opcjonalnie): Chronos-2 small bez treningu z IOB/COB jako kowariatami.
+1. T5: zestawy cech (a)→(b)→(c)→(d) na A i B;
+2. etykieta detektora: `y_z1` (klasyfikator) vs softmax `h0–h3` vs dyskretny hazard;
+3. T2: strata regresyjna (kwantylowa vs Huber delta 0,3) i wagi klas `p`;
+4. T3: długość okna L {24, 36, 48, 72};
+5. T6: okno uczenia (wszystko vs ostatnie 6 miesięcy vs wagi malejące z wiekiem, półokres 90 dni);
+6. augmentacja włączona vs wyłączona, plus test „telefon offline” (`PLAN.md` 12.2);
+7. T8: GRU i LSTM o podobnej liczbie parametrów, 5 ziaren;
+8. T10: krzywa uczenia na fałdzie 2026-08 (uczenie na ostatnich 1, 2, 3, 6 miesiącach i na wszystkim) plus fałd 2025-11 jako punkt;
+9. T9 (opcjonalnie): Chronos-2 small bez treningu z IOB/COB jako kowariatami;
+10. złożenie (6.4);
+11. unia z B3-ULS (6.4).
 
-## 7. Co ma wyjść (kryteria odbioru)
+## 7. Etapy i kryteria odbioru
 
 | Etap | Wynik | Kryterium przejścia |
 |---|---|---|
-| A. Plan v4 | `PLAN.md` z poprawkami z sekcji 1, zatwierdzony przez właściciela | commit z tagiem `plan-v4` |
-| B. Zbiór v2 | `dataset-v2.parquet` dla miesięcy rozwojowych do 9.10.2026, z nowymi etykietami i cechami; testy 1–6 z `PLAN.md` 9 przechodzą także dla sekwencji TCN | wszystkie testy zielone; skrót w `dataset-v2.json` |
-| C. Punkty odniesienia | B0-rodzina, B0-próg, B3, B3-ULS, B4, B5, B6 na wszystkich 9 fałdach z regułą progu | tabela i krzywe zapisane w MLflow |
-| D. Modele bazowe | LightGBM (A) i TCN (B) z ustawieniami startowymi, 5 ziaren, OOF zapisane | PR-AUC i MAE na fałdach, rozrzut ziaren |
-| E. Strojenie | Optuna dla A i B, 5 najlepszych z 5 ziarnami | tabela 10 najlepszych z rozrzutem |
-| F. Reguła progu | porównanie trzech wariantów na OOF: realny koszt dzień/noc i wyprzedzenie względem B3-ULS | wybór wpisany do `config/osoba-testowa-1.yaml` |
-| G. Finaliści | alarm z prognozy, TCN, złożenie: pełna symulacja alarmów (`alerts_sim.py`) na wszystkich fałdach, analizy czułości 8a/8b, przegląd 20–30 przypadków z wykresami | **karta przewagi v1-rozwojowa** |
-| H. Zamrożenie | tag `model-v1`: konfiguracje, wagi, skaler, reguła progu, kalibracja, skrót danych | wagi zapisane bezpiecznie (`state_dict`, ładowanie `weights_only=True`, opcjonalnie ONNX) |
-| I. Tryb cichy | skrypt nocny: nowe dane od 10.10.2026 → wyniki A, B, D, B3-ULS → zapis alarmów bez wysyłania; raport co 25 nowych epizodów | pierwszy raport po około 3–4 tygodniach |
+| **A. Plan v4** | `PLAN.md` z poprawkami z sekcji 1; `config/osoba-testowa-1.yaml` z kluczami z 1.10; `Split`/`build.py` z granicą dzienną i testami | commit **bez tagu**; po zatwierdzeniu przez właściciela tag `plan-v4` |
+| **B. Zbiór v2** | `dataset-v2.parquet` do 9.10.2026 z etykietami `y_*`, maskami na horyzont, nowymi cechami, `window_at(t)`; testy 1–6 także dla okien TCN (test 1: zmiana dokumentów z `known_at > t` o czasie zdarzenia w (t−4 h, t] nie zmienia okna; test 2: ucięcie w t daje to samo okno) | **bramka regresji:** stare miesiące odtwarzają kolumny cech `dataset-v1` bit w bit; brak powtórzonych nazw kolumn; żadna kolumna `y_*` nie trafia do macierzy cech (test); `max(t) ≤ 2026-10-09 23:59:59 Europe/Warsaw`; liczby epizodów na fałd zgodne z `inventory.md`; wszystkie testy zielone; skrót w `dataset-v2.json` |
+| **C. Punkty odniesienia** | B0-rodzina, B0-próg, B1, B3, **B3-ULS**, B4-wierny, B4-5min, B5, B6 na wszystkich fałdach z regułą progu (wariant 1) i histerezą; definicje z sekcji 2 i `PLAN.md` 4; brakujące pisane w `baselines.py`, reguła progu w `splits.py`; B0 liczony na wstępnie pociętych tablicach na fałd (inaczej tik 60 s nie skończy się w rozsądnym czasie) | **odtworzenie karty v0** dla B3-ULS na fałdach XI, XII, III, IV z tolerancją 2 pp (odsetek ostrzeżonych ≥ 15 min) i 0,2 na dobę (koszt); różnica = STOP |
+| **D. Modele bazowe** | A i B z ustawieniami startowymi: najpierw 1 fałd, 1 ziarno, **pomiar czasu**; potem 5 ziaren, wersje zatrzymana i douczona, Platt, OOF do `ml/data/osoba-testowa-1/oof/`; szybka symulacja alarmów przy progu wariantu 1 | PR-AUC, MAE, liczba włączeń na dobę, rozrzut ziaren; STOP, jeśli przewidywany czas etapu > 6 h |
+| **E. Strojenie** | Optuna według 6.3; E*/N*; jedna konfiguracja na model | tabela 10 najlepszych z rozrzutem, osobno fałdy strojenia i czyste |
+| **F. Reguła progu** | cztery warianty na OOF A, B i B3-ULS: realny koszt dzień/noc, odsetek ostrzeżonych ≥ 15 min, różnica wyprzedzenia wobec B3-ULS, rozrzut progu | rekomendacja; wybór wpisuje właściciel do konfiguracji |
+| **G. Finaliści** | A i B jako P_model vs P_darmowa: pełna symulacja alarmów na fałdach czystych (i osobno na strojenia), analizy czułości (a) i (b) z `PLAN.md` 3.2 pkt 7 (w kodzie `alerts_sim`: 8a/8b) oraz „telefon offline”, przegląd 20–30 przypadków z wykresami; potem eksperymenty 6.5 | **karta przewagi v1-rozwojowa**; osobny STOP po eksperymentach |
+| **H. Zamrożenie** | tag `model-v1`: konfiguracje, lista cech, skaler (stałe), reguła progu, Platt, **procedura uczenia** (skrypt, ziarna, E*/N*), wagi odniesienia (`state_dict`), skrót danych; ładowanie `weights_only=True`; ONNX, jeśli się uda | wymagania wstępne: rzeczywista konfiguracja B0-rodzina (`PLAN.md` 12.8) i decyzja o eksporcie ze starego Nightscouta (`PLAN.md` 12.1) |
+| **I. Tryb cichy** | `ghml/silent.py`: co miesiąc dotrenowanie od zera z zamrożoną konfiguracją (`PLAN.md` 2.6), wagi `model-v1` tylko w pierwszym miesiącu i do testu zgodności produkcja–uczenie; próg miesiąca z OOF ostatnich 90 dni z danymi (dla 10–31.10.2026: OOF fałdów VII–IX i opisowego X); liczy A, B, B3-ULS, P_darmowa i P_model dla chwil t ≥ 10.10.2026 z prawdziwym `known_at`; zapisuje alarmy i klasy, **nic nie wysyła**; raport po każdych 25 nowych epizodach z numerem spojrzenia, granicą i statystyką (sekcja 1.1) | pierwszy raport po około 3–4 tygodniach |
 
-**Karta przewagi v1-rozwojowa** (jedna strona): wiersze B0-70 (opisowo), B0-rodzina, P_darmowa (B0 ∪ B3-ULS), P_model dla każdego finalisty; średnia różnica wyprzedzenia na epizod z przedziałem 95%; odsetek ostrzeżonych ≥ 15 min; realny koszt dzień/noc i pełny koszt dla rodziny; krzywe dzień i noc; wyniki według sensora (G6/G7) i według miesiąca; rozrzut ziaren; adnotacja „`known_at` syntetyczne dla 98% danych; miesiące rozwojowe, wynik orientacyjny; potwierdzenie prospektywne od 10.10.2026”.
+**Logistyka danych w trybie cichym:** nowe archiwum `mongodump` dostarcza właściciel do `ml/data/osoba-testowa-1/zrodlo/<data>.archive`; agent odtwarza je do lokalnego Mongo i eksportuje do **osobnego** katalogu `raw-<data>/`; `raw/`, `manifest.json` i `known_at.json` z pierwszego eksportu są tylko do odczytu (przedziały importu zamrożone, dokumenty po 2.10.2026 mają prawdziwe `known_at`). Nic nie jest pobierane z QNAP-a ani z produkcji; flaga `--pozwol-zdalny` jest zakazana.
+
+**Karta przewagi v1-rozwojowa** (jedna strona): wiersze B0-70 (opisowo), B0-rodzina, P_darmowa (B0 ∪ B3-ULS), P_model dla A i B; średnia różnica wyprzedzenia na epizod z przedziałem 95% **po odjęciu opóźnienia dostarczenia** (`PLAN.md` 2.2 pkt 8); odsetek ostrzeżonych ≥ 15 min; realny koszt dzień/noc i pełny koszt dla rodziny; krzywe dzień i noc; wyniki według sensora (G6/G7), według miesiąca, osobno fałdy czyste / strojenia / opisowe; rozrzut ziaren; liczba porównań z OOF wykonanych do tej pory (`PLAN.md` 1.4); adnotacje: „`known_at` syntetyczne dla 98% danych”, „miesiące rozwojowe, wynik orientacyjny”, „fałdy VIII–IX częściowo widziane przez eksperymenty poboczne”, „potwierdzenie prospektywne od 10.10.2026”.
 
 ## 8. Gdzie liczyć
 
 | Zadanie | Gdzie | Uwagi |
 |---|---|---|
-| Etapy B, C, D, F, G, I | komputer właściciela, CPU | minuty do godzin |
-| Strojenie (E) | komputer przez noc albo karta QNAP (kontener z limitem pamięci i CPU, bo obok działa produkcja) | 4–6 h CPU na model |
-| GRU/LSTM, Chronos-2 small | karta QNAP 6 GB | mieści się z zapasem |
-| **Wstępne uczenie na danych publicznych** (AZT1D CC BY 4.0, BrisT1D Open), potem dostrojenie lokalnie | **Colab (T4)** | jedyne sensowne użycie Colaba; wagi wracają na komputer, dane osoby nie wychodzą |
+| Etapy A–I | komputer właściciela, CPU (albo karta QNAP w kontenerze z limitem pamięci i CPU, bo obok działa produkcja) | wszystko pochodne z danych osoby zostaje w `ml/data/` |
+| Strojenie (E) | komputer przez noc albo karta QNAP | po pomiarze czasu z etapu D |
+| GRU/LSTM, Chronos-2 small (T8, T9) | karta QNAP 6 GB | mieści się z zapasem |
+| Wstępne uczenie na danych publicznych (AZT1D CC BY 4.0, BrisT1D Open), potem dostrojenie lokalnie | Colab (T4) | **poza zakresem etapów A–I**; osobna decyzja właściciela; do Colaba trafiają tylko zbiory publiczne i kod, nigdy dane, OOF, wagi ani skalery pochodne z danych osoby |
 | Chronos-2 120M, Gluformer | Colab | tylko badawczo, nie do produktu |
-
-**Zasada:** dane `osoba-testowa-1` nie opuszczają komputera właściciela i QNAP-a. Do Colaba trafiają tylko zbiory publiczne.
 
 ## 9. Najczęstsze błędy, których tu pilnujemy
 
-1. **Przeciek z przyszłości:** cechy z dokumentów po `known_at`, okna CGM „najbliższy” zamiast „ostatni znany”, etykiety sięgające za koniec okresu uczenia. Pilnują testy 1–2 z `PLAN.md` 9; muszą obejmować sekwencje TCN.
-2. **Wczesne zatrzymanie i próg na miesiącu oceny.** Zawyża wynik o kilka punktów. Walidacja wewnętrzna i OOF rozwiązują to strukturalnie.
-3. **Strojenie na jednym okresie.** Dopasowuje ustawienia do 7 tygodni. Cztery fałdy strojenia, wszystkie fałdy do wyniku.
-4. **Porównanie przy różnym koszcie.** Każdy model i każda reguła dostaje próg z tej samej reguły progu i jest oceniany przy tym samym budżecie.
-5. **Wnioski z jednego ziarna.** Rozrzut między ziarnami bywa większy niż różnica między modelami.
-6. **Miara „wykryte gdziekolwiek przed spadkiem”.** Zawyża wyniki wszystkim; alarm 2 minuty przed spadkiem rodzinie nie pomaga. Główna miara: ostrzeżone ≥ 15 min wcześniej i różnica wyprzedzenia na epizod.
-7. **Zapobieżone niskie jako fałszywe alarmy.** Klasy „prawie”, „zapobieżony”, „prawdopodobnie leczony” z `PLAN.md` 3.2 i 12.9.
-8. **Ładowanie wag `.pt` zwykłym `torch.load`.** Wykonuje kod z pliku. Zawsze `weights_only=True` albo ONNX.
-9. **Wnioski o osobach bez pętli** z danych osoby z pętlą. Zakaz z `PLAN.md` 0.
+1. **Przeciek z przyszłości:** cechy z dokumentów po `known_at`, „najbliższy” odczyt zamiast „ostatni znany”, etykiety sięgające za koniec okresu uczenia, okna TCN ze stosu wierszy, `po_zmianie_rezimu` jako cecha. Testy 1–2 z `PLAN.md` 9 i lista wykluczeń z sekcji 4.
+2. **Wczesne zatrzymanie, próg albo wybór konfiguracji na miesiącu oceny.** Walidacja wewnętrzna, OOF i poziomy fałdów rozwiązują to strukturalnie; wynik główny tylko na fałdach czystych.
+3. **Próg z innej skali.** OOF wcześniejszych modeli ma inną skalę logitów niż model oceniany; Platt na walidacji wewnętrznej każdego modelu (5.3).
+4. **Porównanie przy różnym koszcie.** Wszystko przy tym samym budżecie, z tej samej reguły progu i z tą samą histerezą.
+5. **Wnioski z jednego ziarna albo z jednego okresu.** Pięć ziaren, cztery fałdy strojenia, cztery czyste.
+6. **Miara „wykryte gdziekolwiek przed spadkiem”.** Główna miara: ostrzeżone ≥ 15 min wcześniej i różnica wyprzedzenia na epizod.
+7. **Zapobieżone niskie jako fałszywe alarmy.** Klasy z `PLAN.md` 3.2 i analizy czułości (a)/(b).
+8. **Ładowanie wag `.pt` zwykłym `torch.load`.** Zawsze `weights_only=True` albo ONNX.
+9. **Wnioski o osobach bez pętli** z danych osoby z pętlą (`PLAN.md` 0).
+10. **Zbyt optymistyczne szacunki czasu.** Mierzymy, zanim planujemy strojenie.
 
 ## 10. Czego potrzebuje agent wykonawczy
 
-- Python 3.11, pakiety z `requirements.txt` plus: `lightgbm`, `scikit-learn`, `torch` (CPU), `optuna`, `mlflow`; opcjonalnie `onnx`, `onnxruntime`, `chronos-forecasting`.
-- Lokalne Mongo w Dockerze z odtworzoną kopią (`README.md`, etap 0) albo gotowe pliki `ml/data/osoba-testowa-1/raw/*.jsonl`.
+- **Świeży klon** gałęzi `claude/gallant-noether-93ibt1` (nie katalog, w którym działa inna sesja). Gałąź na origin musi być kompletna: kod etapu 2 (B3-ULS i inne punkty odniesienia, reguła progu, LightGBM, alarm z prognozy, karta v0) **wypchnięty przez właściciela przed startem**; jeśli w repo go nie ma, agent pisze go w etapie C według definicji z sekcji 2 i `PLAN.md` 4 i odtwarza liczby karty v0.
+- Python 3.11; `ml/requirements.txt` plus `ml/requirements-ml.txt` z `--extra-index-url https://download.pytorch.org/whl/cpu` i `torch==<wersja>+cpu`, `lightgbm`, `scikit-learn`, `optuna`, `mlflow`; opcjonalnie `onnx`, `onnxruntime`. `MLFLOW_TRACKING_URI=file:ml/mlruns`, Optuna ze składem sqlite w `ml/data/`.
+- Lokalne Mongo w Dockerze z odtworzoną kopią (`README.md`, etap 0) albo gotowe `ml/data/osoba-testowa-1/raw/*.jsonl` (około 1,7 GB), plik `ml/data/_lokalne/osoba-testowa-1.env` (agent go nie otwiera; czyta go kod).
 - Node ≥ 23.6 i `npm ci` w `backend/` tylko do odświeżania wzorców testu 3.
-- Prawo do commitów na gałąź `claude/gallant-noether-93ibt1`; bez pull requestów; nic na `main`.
+- Kopia zapasowa `ml/data/` zrobiona przez właściciela przed startem agenta.
+- Prawo do commitów na gałąź; bez pull requestów; nic na `main`; bez `--force`.
