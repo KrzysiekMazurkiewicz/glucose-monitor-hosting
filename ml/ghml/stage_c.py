@@ -42,14 +42,22 @@ SETTINGS = {"etap2": {"kind": None, "factor": 1.0, "min_days": (0, 0)}, "histere
             "etap_c": {"factor": ev.CAL_FACTOR, "min_days": ev.MIN_OOF_DAYS}}  # fmt: skip
 
 
-def setup(person: str, data_root: Path, log=print) -> dict:
+def setup(person: str, data_root: Path, log=print, ka: dict | None = None) -> dict:
+    """Wszystko do oceny polityk na fałdach. `ka`: inne reguły `known_at` niż zamrożone (kontrola J0.3): wtedy zbiór i widoki
+    liczą się od nowa w pamięci, z tymi regułami."""
     cfg = load_config(person)
     split = Split.from_config(cfg)
     pdir = data_root / person
     dev_end = split.data_end_ms
-    ds = pd.read_parquet(pdir / "dataset-v2.parquet")
     raw = {c: [d for d in nz.iter_raw(pdir / "raw" / f"{c}.jsonl") if (nz.event_time_ms(d, c) or 0) <= dev_end] for c in ("entries", "treatments", "devicestatus")}
-    prep = prepare(raw["entries"], raw["treatments"], raw["devicestatus"], policy_from(json.loads((pdir / "known_at.json").read_text())))
+    if ka is None:
+        ds = pd.read_parquet(pdir / "dataset-v2.parquet")
+        ka = json.loads((pdir / "known_at.json").read_text())
+    else:
+        from ghml.build import frame
+
+        ds = frame(person, data_root, log=log, ka_override=ka)[0]
+    prep = prepare(raw["entries"], raw["treatments"], raw["devicestatus"], policy_from(ka))
     rules = {"urgent_low": cfg["b0_rodzina"]["urgent_low"], "low": cfg["b0_rodzina"]["low"]}
     b0 = bl.simulate_b0_fast(prep.cgm["t"], prep.cgm["sgv"], prep.cgm["known"], int(ds["t"].min()), dev_end, rules=rules)
     b0_70 = bl.simulate_b0_fast(prep.cgm["t"], prep.cgm["sgv"], prep.cgm["known"], int(ds["t"].min()), dev_end, rules={"low": 70})
@@ -65,7 +73,8 @@ def setup(person: str, data_root: Path, log=print) -> dict:
     for e in (epf, epf2):
         e["poziom"] = e["fald"].map(levels)
     return {"cfg": cfg, "split": split, "pdir": pdir, "ds": ds, "ctx": ctx, "scores": scores, "folds": folds, "month": month, "epf": epf,
-            "epf2": epf2, "levels": levels, "cal": t1.calibration_masks(ctx, split, ctx.t >= per[0][2]), "b0": b0, "b0_70": b0_70, "dev_end": dev_end}  # fmt: skip
+            "epf2": epf2, "levels": levels, "cal": t1.calibration_masks(ctx, split, ctx.t >= per[0][2]), "b0": b0, "b0_70": b0_70, "dev_end": dev_end,
+            "prep": prep}  # fmt: skip
 
 
 def policy(S: dict, key: str, setting: str) -> dict:
@@ -76,13 +85,18 @@ def policy(S: dict, key: str, setting: str) -> dict:
                          kind=kind, factor=p["factor"], min_days=p["min_days"], budgets=bud)  # fmt: skip
 
 
+def present_levels(S: dict) -> tuple[str, ...]:
+    return tuple(lvl for lvl in LEVELS if lvl in set(S["levels"].values()))
+
+
 def masks(S: dict) -> dict[str, np.ndarray]:
     epf = S["epf"]
     out = {}
-    for lvl in ("wszystkie",) + LEVELS[:3]:
+    for lvl in ("wszystkie",) + present_levels(S):
         base = np.ones(len(epf), dtype=bool) if lvl == "wszystkie" else (epf["poziom"] == lvl).to_numpy()
         out[lvl], out[f"{lvl}: dzień"], out[f"{lvl}: noc"] = base, base & ~epf["noc"].to_numpy(), base & epf["noc"].to_numpy()
-    out[CARD_MASK] = epf["fald"].isin(CARD_FOLDS).to_numpy()
+    if set(CARD_FOLDS) <= set(S["folds"]):
+        out[CARD_MASK] = epf["fald"].isin(CARD_FOLDS).to_numpy()
     return out
 
 
@@ -106,10 +120,10 @@ def stage2_gate(a: dict, ref: dict) -> dict:
 
 def level_summary(res: dict, S: dict) -> dict:
     out = {}
-    by_level = {lvl: [f for f in S["folds"] if S["levels"][f] == lvl] for lvl in LEVELS[:3]}
+    by_level = {lvl: [f for f in S["folds"] if S["levels"][f] == lvl] for lvl in present_levels(S)}
     for name, m in masks(S).items():
         out[name] = t1.summary(res, S["epf"], m)
-    out["koszt"] = {lvl: t1.cost_on(res, S["folds"] if lvl == "wszystkie" else by_level[lvl]) for lvl in ("wszystkie",) + LEVELS[:3]}
+    out["koszt"] = {lvl: t1.cost_on(res, S["folds"] if lvl == "wszystkie" else by_level[lvl]) for lvl in ("wszystkie",) + present_levels(S)}
     out["progi"] = {f: {k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in p.items()} for f, p in res["progi"].items()}
     out["klasy"] = res["klasy"]
     return out

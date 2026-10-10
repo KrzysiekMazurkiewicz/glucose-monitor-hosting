@@ -173,9 +173,10 @@ def tag_exists(tag: str) -> bool:
     return r.returncode == 0
 
 
-def frame(person: str, data_root: Path = DATA_ROOT, *, retro: bool = False, log=print) -> tuple[pd.DataFrame, dict]:
+def frame(person: str, data_root: Path = DATA_ROOT, *, retro: bool = False, log=print, ka_override: dict | None = None) -> tuple[pd.DataFrame, dict]:
     """Zbiór w pamięci, bez zapisu: część rozwojowa albo (`retro`) potwierdzenie wsteczne osoby 2. Zwraca (ramka, opis).
-    `known_at.json` jest zamrożony; gdy go nie ma, liczy się wyłącznie z dokumentów części rozwojowej."""
+    `known_at.json` jest zamrożony; gdy go nie ma, liczy się wyłącznie z dokumentów części rozwojowej. `ka_override`: inne
+    reguły `known_at` (np. syntetyczne według osoby 1 w kontroli J0.3), tylko w pamięci."""
     cfg = load_config(person)
     split = Split.from_config(cfg)
     pdir = data_root / person
@@ -184,8 +185,10 @@ def frame(person: str, data_root: Path = DATA_ROOT, *, retro: bool = False, log=
     end = split.retro_to_ms if retro else split.data_end_ms
     raw = raw_until(pdir, end)
     ka_path = pdir / "known_at.json"
-    ka_new = not ka_path.exists()
-    if ka_new:
+    ka_new = ka_override is None and not ka_path.exists()
+    if ka_override is not None:
+        ka = ka_override
+    elif ka_new:
         dev_raw = {c: [d for d in raw[c] if (nz.event_time_ms(d, c) or 0) <= split.data_end_ms] for c in COLLECTIONS}
         ka = known_at_from_data(dev_raw, cfg["known_at"]["percentyl"])
     else:
