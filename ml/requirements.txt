@@ -1,4 +1,4 @@
-# Etapy 0–1 (eksport, inwentaryzacja, zbiór danych), Python 3.11. Kolejne etapy dopiszą LightGBM, scikit-learn, PyTorch, Optuna, MLflow (ml/PLAN.md, sekcja 9).
+# Etapy 0–2 (eksport, inwentaryzacja, zbiór danych, tor 1 i karta v0), Python 3.11. Tor 2 dopisze Optunę i Chronos (ml/PLAN.md, sekcja 9).
 pymongo==4.18.3
 numpy==2.4.6
 pandas==2.3.3
@@ -9,3 +9,8 @@ pytest==8.4.2
 nbstripout==0.9.1
 pyarrow==22.0.0
 PyYAML==6.0.3
+lightgbm==4.7.0
+scikit-learn==1.9.1
+scipy==1.17.1
+mlflow-skinny==3.17.0
+torch==2.14.1
