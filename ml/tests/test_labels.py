@@ -202,3 +202,20 @@ def test_regime_flag_ignores_single_readings_of_other_source():
     flag = regime_change_flag(grid_t, grid_t, cls)
     flagged_days = sorted({days[int((t - day0) // 86_400_000)] for t in grid_t[flag]})
     assert flagged_days == [dt.date(2026, 3, 8), dt.date(2026, 3, 9), dt.date(2026, 3, 10)]
+
+
+def test_night_labels_censored_episode_does_not_last_forever():
+    import datetime as dt
+
+    from ghml.labels import night_labels
+
+    start = int(dt.datetime(2026, 3, 1, 12, 0, tzinfo=TZ).timestamp() * 1000)
+    tt = start + np.arange(0, 5 * 288) * 5 * MIN_MS  # pięć dób co 5 min
+    vv = np.full(tt.size, 120.0)
+    vv[:6] = 60  # epizod na samym początku, zamknięty przerwą (koniec nieznany)
+    tt = np.concatenate([tt[:6], tt[20:]])
+    vv = np.concatenate([vv[:6], vv[20:]])
+    eps = find_episodes(tt, vv, threshold=LEVEL1)
+    assert eps[0].censored
+    nl = night_labels(tt, eps)
+    assert (nl["kategoria"] == "trwa").sum() == 0 and (nl["kategoria"] == "zwykla").sum() >= 3
