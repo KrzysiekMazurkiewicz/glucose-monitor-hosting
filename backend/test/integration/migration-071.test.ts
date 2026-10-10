@@ -9,7 +9,7 @@ import { seedPlans } from '../../src/seed.js';
 
 /*
  * Migracja 071 (stan telefonów w panelu WWW: ostatnie pobranie danych, zgody telefonu, test z panelu) nałożona tak, jak dostanie ją produkcja:
- * baza z migracjami do 070 i telefon. Cztery kolumny NULL bez backfillu, ponowne wykonanie bez zmian, `-- down:` i ponowne nałożenie.
+ * baza z migracjami do 070 i telefon. Pięć kolumn NULL bez backfillu, ponowne wykonanie bez zmian, `-- down:` i ponowne nałożenie.
  */
 const FILE = '071_app_device_status.sql';
 const SQL = readFileSync(join(MIGRATIONS_DIR, FILE), 'utf8');
@@ -59,7 +59,7 @@ afterAll(async () => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
-const COLS = ['live_fetched_at', 'phone_state', 'test_requested_at', 'test_sent_at'];
+const COLS = ['live_fetched_at', 'phone_state', 'push_received_at', 'test_requested_at', 'test_sent_at'];
 const columns = async () => ((await db.query(
   `SELECT column_name FROM information_schema.columns WHERE table_name='app_devices' AND column_name = ANY($1) ORDER BY column_name`, [COLS],
 )).rows as { column_name: string }[]).map((r) => r.column_name);
@@ -74,14 +74,14 @@ async function insertDevice(accountId: string) {
 }
 
 describe('migracja 071 z bazy sprzed niej', () => {
-  it('dodaje cztery kolumny NULL; istniejące telefony bez zmian; phone_state przyjmuje JSON', async () => {
+  it('dodaje pięć kolumn NULL; istniejące telefony bez zmian; phone_state przyjmuje JSON', async () => {
     const acc = await account();
     const before = await insertDevice(acc);
     expect(await columns()).toEqual([]);
     expect(await up071()).toEqual([FILE]);
     expect(await columns()).toEqual(COLS);
-    expect((await db.query('SELECT live_fetched_at, phone_state, test_requested_at, test_sent_at FROM app_devices WHERE id=$1', [before])).rows[0])
-      .toEqual({ live_fetched_at: null, phone_state: null, test_requested_at: null, test_sent_at: null });
+    expect((await db.query('SELECT live_fetched_at, phone_state, push_received_at, test_requested_at, test_sent_at FROM app_devices WHERE id=$1', [before])).rows[0])
+      .toEqual({ live_fetched_at: null, phone_state: null, push_received_at: null, test_requested_at: null, test_sent_at: null });
     await db.query(`UPDATE app_devices SET phone_state='{"notifications":true}'::jsonb, live_fetched_at=now() WHERE id=$1`, [before]);
     expect((await db.query('SELECT phone_state FROM app_devices WHERE id=$1', [before])).rows[0].phone_state).toEqual({ notifications: true });
   });
@@ -103,6 +103,7 @@ describe('migracja 071 z bazy sprzed niej', () => {
     expect(stmts).toEqual([
       'ALTER TABLE app_devices DROP COLUMN IF EXISTS test_sent_at;',
       'ALTER TABLE app_devices DROP COLUMN IF EXISTS test_requested_at;',
+      'ALTER TABLE app_devices DROP COLUMN IF EXISTS push_received_at;',
       'ALTER TABLE app_devices DROP COLUMN IF EXISTS phone_state;',
       'ALTER TABLE app_devices DROP COLUMN IF EXISTS live_fetched_at;',
     ]);

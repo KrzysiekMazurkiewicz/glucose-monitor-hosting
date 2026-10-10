@@ -24,6 +24,7 @@ const INFRA: Record<string, ProcessorId[] | { internal: string } | { notActive: 
   'telegram.ts': ['telegram'],
   'twilio.ts': ['twilio'],
   'web-push.ts': ['webpush'],
+  'fcm.ts': ['fcm'],
   's3-storage.ts': { notActive: 'S3_* is empty in production (the old per-instance backups write nothing without it, TEST-MODE-QNAP.md); the day it is switched on it becomes an entry here' },
   'docker-guard-main.ts': { internal: 'local Docker socket proxy' },
   'docker-guard.ts': { internal: 'local Docker socket proxy' },
@@ -67,6 +68,7 @@ describe('the list of recipients and processors', () => {
       'api.telegram.org': 'telegram', 'core.telegram.org': 'telegram (documentation link)', 't.me': 'telegram (link to the bot)',
       'share2.dexcom.com': 'dexcom', 'shareous1.dexcom.com': 'dexcom',
       'api.github.com': 'GitHub: AAPS release list, no customer data (docs/legal/PRZEPLYWY-DANYCH.md)', 'github.com': 'GitHub: AAPS sources, no customer data',
+      'fcm.googleapis.com': 'fcm', 'oauth2.googleapis.com': 'fcm (access token for the server key)', 'www.googleapis.com': 'fcm (name of the OAuth scope, not called)',
       'glucarehub.com': 'our own domain', 'checkout.fake.invalid': 'test double', 'billing.fake.invalid': 'test double', 'ns.invalid': 'test double',
     };
     expect([...calls].filter((h) => !(h in KNOWN)).sort()).toEqual([]);
@@ -83,6 +85,13 @@ describe('the list of recipients and processors', () => {
     const hosts = read('backend/src/domain/push-endpoint.ts');
     for (const h of ['fcm.googleapis.com', 'push.services.mozilla.com', 'web.push.apple.com', 'notify.windows.com']) expect(hosts, h).toContain(h);
     for (const lang of ['en', 'pl', 'de'] as const) for (const op of ['Google', 'Mozilla', 'Apple', 'Microsoft']) expect(LOCALES[lang].privacy_proc_webpush, `${lang}: ${op}`).toContain(op);
+  });
+
+  it('what the policy says the mobile app gets through Firebase (a signal and the token, no glucose value) is what the backend sends, pinned by a backend test', () => {
+    const sends = [...read('backend/src/services/app-live-push.ts').matchAll(/sender\.send\(d\.push_token, (\{[^}]*\})/g)].map((m) => m[1]);
+    expect(sends).toEqual(["{ t: 'live' }", "{ t: 'live', test: '1' }"]);
+    expect(read('backend/test/integration/app-live-push.test.ts')).toContain("data: { t: 'live' }, opts:");
+    for (const lang of ['en', 'pl', 'de'] as const) expect(LOCALES[lang].privacy_proc_fcm, lang).toMatch(/Firebase/);
   });
 
   it('what the policy says an SMS contains is pinned by a backend test (no glucose value), and the person label is the instance name', () => {

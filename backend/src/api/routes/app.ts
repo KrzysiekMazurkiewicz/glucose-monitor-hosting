@@ -61,7 +61,7 @@ export async function registerAppLiveRoutes(app: FastifyInstance, ctx: Ctx) {
       accountId = p.accountId;
       deviceId = p.deviceId;
     }
-    // panel WWW pokazuje, kiedy telefon ostatnio pobrał dane (potwierdzenie pushu) i jego zgody z nagłówka X-GH-Phone
+    // panel WWW pokazuje, kiedy telefon ostatnio pobrał dane, kiedy dotarł do niego push i jego zgody (nagłówek X-GH-Phone)
     if (deviceId) await touchLiveFetch(ctx, deviceId, req.headers['x-gh-phone']);
     const view = await getLiveView(ctx, accountId);
     reply.header('cache-control', 'private, no-store').header('etag', view.etag);

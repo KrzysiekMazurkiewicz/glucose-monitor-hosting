@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { AlertChannelDto, AlertChannelKind, AlertDeliveryDto, AlertEventDto, AlertHistoryDto, AlertPersonDto, AlertRecipientDto, AlertRuleDto, AlertsDto, ProblemDetails } from '@/api/types';
+import type { AlertChannelDto, AlertChannelKind, AlertDeliveryDto, AlertEventDto, AlertHistoryDto, AlertPersonDto, AlertRecipientDto, AlertRuleDto, AlertsDto, AppDeviceStatusDto, AppDevicesDto, ProblemDetails } from '@/api/types';
 import { currentPushSubscription, pushSupport, subscribePush, unsubscribePush } from '@/lib/push';
 import { Input } from '@/components/ui/input';
 import { useLive } from '@/components/Live';
@@ -20,7 +20,8 @@ import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { alertsText, type AlertsText } from './alertsText';
 import { useAccountMe } from './hooks';
-import { personName } from './model';
+import { agoText, personName } from './model';
+import { phoneLink, phoneTest, phoneTestRunning, RECEIPTS_FROM, type PhoneTest } from './phones';
 import { PersonPicker, usePerson } from './PersonPicker';
 import { Qr } from './SourcesPage';
 import { fill } from './text';
@@ -28,7 +29,8 @@ import { fill } from './text';
 /*
  * Opieka › Powiadomienia – GET/PUT /v1/me/alerts, POST /v1/me/alerts/test, POST /v1/me/alerts/telegram/link, the recipients
  * (POST /v1/me/alerts/recipients, PATCH/DELETE …/:id) with their channels (POST/PATCH/DELETE …/:id/channels, P15: Telegram, SMS, push,
- * e-mail), push of this device (PUT/DELETE /v1/me/push-subscriptions: the owner's devices are the one push channel). Rules of the person (safety rules free and through quiet hours), each with
+ * e-mail), push of this device (PUT/DELETE /v1/me/push-subscriptions: the owner's devices are the one push channel), phones with the GlucareHub app
+ * (GET /v1/me/devices, POST …/:id/test, DELETE …/:id). Rules of the person (safety rules free and through quiet hours), each with
  * its threshold and channels; quiet hours, a test and the history with deliveries per channel. The orchestrator evaluates and sends –
  * an extra to the CGM app alarms. An e-mail or SMS of a recipient gets alarms only once the address is confirmed (AUD-006): the list says what each such channel waits for,
  * sends the request again (…/channels/:id/resend) and takes the code from the confirmation SMS (…/channels/:id/verify).
@@ -471,16 +473,165 @@ function channelAsk(A: AlertsText, r: AlertRecipientDto, c: AlertChannelDto, dev
  * the question before removing a person or a channel (AUD-153; Telegram, SMS and e-mail too – owner's decision 9.10.2026): what goes with it, "Cancel" first (it gets
  * the focus) – at night the trash cans of a person and of a channel sit next to each other, and the push channel stands for every device of the account
  */
-function RemoveConfirm({ A, title, body, onCancel, onGo }: { A: AlertsText; title: string; body: string; onCancel: () => void; onGo: () => void }) {
+function RemoveConfirm({ A, title, body, go, onCancel, onGo }: { A: AlertsText; title: string; body: string; go?: string; onCancel: () => void; onGo: () => void }) {
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onCancel(); }}>
       <DialogContent title={title} description={body} data-testid="alerts-remove-confirm">
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="secondary" onClick={onCancel} data-testid="alerts-remove-cancel">{A.cancel}</Button>
-          <Button variant="outlineDanger" onClick={onGo} data-testid="alerts-remove-go">{A.removeAsk.go}</Button>
+          <Button variant="outlineDanger" onClick={onGo} data-testid="alerts-remove-go">{go ?? A.removeAsk.go}</Button>
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/* ------------------------------------------------------------------ phones with the app */
+
+/** the list with the server's clock minus the computer's (`offset`), taken when it arrives */
+type Phones = AppDevicesDto & { offset: number };
+
+/** what the panel says about the last test of a phone (none when it was not asked for) */
+function testLine(P: AlertsText['phones'], t: PhoneTest, d: AppDeviceStatusDto, hm: (ms: number) => string): { text: string; tone: 'ok' | 'warn' | 'muted'; hint?: string } | null {
+  switch (t.kind) {
+    case 'none': return null;
+    case 'sending': return { text: P.sending, tone: 'muted' };
+    case 'waiting': return { text: fill(P.waiting, { time: hm(t.at) }), tone: 'muted' };
+    case 'delivered': return { text: fill(d.notifications === false ? P.deliveredQuiet : P.delivered, { time: hm(t.at) }), tone: 'ok' };
+    case 'noAnswer': return { text: fill(P.noAnswer, { time: hm(t.at) }), tone: 'warn', hint: P.noAnswerHint };
+    case 'notSent': return { text: fill(P.notSent, { time: hm(t.at) }), tone: 'warn' };
+    case 'oldApp': return { text: fill(P.oldApp, { time: hm(t.at), min: RECEIPTS_FROM }), tone: 'warn' };
+    case 'unconfirmed': return { text: fill(P.unconfirmed, { time: hm(t.at) }), tone: 'muted' };
+  }
+}
+
+/**
+ * phones with the GlucareHub app (owner's request 10.10.2026: what runs on the phone must show on the account): what the server sees of each phone,
+ * a test push the phone confirms, disconnecting. A server without GET /v1/me/devices (404, e.g. during a rollback) hides the card.
+ */
+function AppPhones({ A, lang }: { A: AlertsText; lang: string }) {
+  const P = A.phones;
+  const api = useApi();
+  const { toast } = useLive();
+  const { busy, problem, run } = useRun();
+  const list = useAsync<Phones>(async (signal) => {
+    const r = await api.listAppDevices({ signal });
+    return { ...r, offset: Date.parse(r.serverTime) - Date.now() };
+  }, [api]);
+  const [clock, setClock] = useState(() => Date.now());
+  const [wait, setWait] = useState<{ id: string; n: number } | null>(null);
+  const [removing, setRemoving] = useState<AppDeviceStatusDto | null>(null);
+  const { data, reload, setData } = list;
+  const now = clock + (data?.offset ?? 0);
+  const running = !!data?.items.some((d) => phoneTestRunning(phoneTest(d, now)));
+  // a test under way: every 3 s until the phone answers; otherwise every 30 s (the "connected" line, a phone that just signed in)
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setClock(Date.now());
+      reload();
+    }, running ? 3000 : 30_000);
+    return () => window.clearInterval(id);
+  }, [running, reload]);
+
+  if (list.status === 'error' && list.error.status === 404) return null;
+  if (!data) return list.status === 'error' ? <ProblemAlert problem={list.error} onRetry={reload} className="mb-0!" /> : null;
+
+  const time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const hm = (ms: number) => clockHm(time, new Date(ms).toISOString());
+  const since = (ms: number) => agoText(new Date(ms).toISOString(), now, P.ago);
+  const nameOf = (d: AppDeviceStatusDto) => d.label ?? (d.platform === 'ios' ? P.ios : P.android);
+  const test = (d: AppDeviceStatusDto) => run(async () => {
+    setWait(null);
+    try {
+      const r = await api.testAppDevice(d.id);
+      setClock(Date.now());
+      setData({ ...data, items: data.items.map((x) => (x.id === r.id ? r : x)) });
+    } catch (e) {
+      const p = toProblem(e);
+      if (p.code !== 'test_throttled') {
+        if (p.code === 'device_not_found') reload();
+        throw e;
+      }
+      setWait({ id: d.id, n: p.retryAfterSeconds ?? 30 });
+    }
+  });
+  const remove = (d: AppDeviceStatusDto) => {
+    setRemoving(null);
+    void run(async () => {
+      await api.revokeAppDevice(d.id);
+      toast(P.removed);
+      reload();
+    });
+  };
+  const state = (ok: boolean | null, on: string, off: string) => (ok === null
+    ? <span className="text-muted">{P.unknown}</span>
+    : <span className={ok ? 'text-ok' : 'font-semibold text-warn'}>{ok ? `✓ ${on}` : `! ${off}`}</span>);
+
+  return (
+    <div className="flex flex-col gap-2 border-t border-border pt-3" data-testid="alerts-phones">
+      <span className="flex items-center gap-2 text-[0.9rem] font-bold"><Smartphone aria-hidden="true" className="h-4 w-4 text-primary" />{P.h}</span>
+      {data.items.length === 0 ? <p className="m-0 text-[0.85rem] text-muted" data-testid="alerts-phones-none">{P.none}</p> : (
+        <ul className="m-0 flex list-none flex-col gap-2 p-0">
+          {data.items.map((d) => {
+            const os = `${d.platform === 'ios' ? P.ios : P.android}${d.osVersion ? ` ${d.osVersion}` : ''}`;
+            const meta = [os, d.appVersion ? fill(P.app, { v: d.appVersion }) : null, d.role === 'caregiver' ? P.caregiver : null].filter(Boolean).join(' · ');
+            const link = phoneLink(d, now);
+            const t = phoneTest(d, now);
+            // a test result is news for an hour, then the rows above tell the story
+            const line = d.test.requestedAt && now - Date.parse(d.test.requestedAt) < 60 * 60_000 ? testLine(P, t, d, hm) : null;
+            const got = d.lastPushReceivedAt ? Date.parse(d.lastPushReceivedAt) : null;
+            return (
+              <li key={d.id} className="flex flex-col gap-2 rounded-xl bg-surface2 p-3" data-testid="alerts-phone">
+                <div className="flex min-w-0 flex-col">
+                  <b className="text-[0.9rem]">{nameOf(d)}</b>
+                  <span className="text-[0.75rem] text-muted">{meta}</span>
+                </div>
+                <p className={cn('m-0 text-[0.8rem]', link.kind === 'live' ? 'text-ok' : link.kind === 'silent' ? 'font-semibold text-warn' : 'text-muted')} data-testid="alerts-phone-link">
+                  {link.kind === 'live' ? fill(P.linkLive, { ago: since(link.at) })
+                    : link.kind === 'app' ? fill(P.linkApp, { ago: since(link.at) })
+                      : link.at === null ? P.linkNever : fill(P.linkSilent, { ago: since(link.at) })}
+                </p>
+                <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[0.8rem]">
+                  <dt className="text-muted">{P.liveH}</dt>
+                  <dd className="m-0" data-testid="alerts-phone-live">{d.liveView ? <span className="text-ok">✓ {P.liveOn}</span> : <span className="text-muted">{P.liveOff}</span>}</dd>
+                  <dt className="text-muted">{P.pushH}</dt>
+                  <dd className="m-0" data-testid="alerts-phone-push">
+                    {!d.push ? <span className="font-semibold text-warn">! {P.pushNone}</span>
+                      : got !== null ? <span className="text-ok">✓ {fill(P.pushOk, { ago: since(got) })}</span>
+                        : <span className="text-muted">{P.pushRegistered}</span>}
+                  </dd>
+                  <dt className="text-muted">{P.notifH}</dt>
+                  <dd className="m-0" data-testid="alerts-phone-notif">{state(d.notifications, P.notifOn, P.notifOff)}</dd>
+                  <dt className="text-muted">{P.batteryH}</dt>
+                  <dd className="m-0" data-testid="alerts-phone-battery">{state(d.batteryUnrestricted, P.batteryOn, P.batteryOff)}</dd>
+                  <dt className="text-muted">{P.pauseH}</dt>
+                  <dd className="m-0" data-testid="alerts-phone-pause">{state(d.pauseWhenUnused === null ? null : !d.pauseWhenUnused, P.pauseOff, P.pauseOn)}</dd>
+                  <dt className="text-muted">{P.widgetH}</dt>
+                  <dd className="m-0" data-testid="alerts-phone-widget">
+                    {d.widgets === null ? <span className="text-muted">{P.unknown}</span>
+                      : d.widgets > 0 ? <span className="text-ok">✓ {d.widgets > 1 ? fill(P.widgetsOn, { n: d.widgets }) : P.widgetOn}</span>
+                        : <span className="text-muted">{P.widgetNone}</span>}
+                  </dd>
+                </dl>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="secondary" disabled={busy || !d.push || phoneTestRunning(t)} onClick={() => void test(d)} data-testid="alerts-phone-test"><BellRing aria-hidden="true" className="h-4 w-4" />{P.test}</Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setRemoving(d)} data-testid="alerts-phone-remove"><Trash2 aria-hidden="true" className="h-4 w-4" />{P.remove}</Button>
+                </div>
+                {wait?.id === d.id ? <p className="m-0 text-[0.8rem] text-muted" role="status" data-testid="alerts-phone-wait">{fill(P.throttled, { n: wait.n })}</p> : null}
+                {line ? (
+                  <div className="flex flex-col gap-1" role="status" data-testid="alerts-phone-result">
+                    <p className={cn('m-0 text-[0.8rem]', line.tone === 'ok' ? 'font-semibold text-ok' : line.tone === 'warn' ? 'font-semibold text-warn' : 'text-muted')}>{line.tone === 'ok' ? `✓ ${line.text}` : line.text}</p>
+                    {line.hint ? <p className="m-0 text-[0.75rem] text-muted">{line.hint}</p> : null}
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
+      {removing ? <RemoveConfirm A={A} title={fill(P.removeH, { name: nameOf(removing) })} body={P.removeP} go={P.remove} onCancel={() => setRemoving(null)} onGo={() => remove(removing)} /> : null}
+    </div>
   );
 }
 
@@ -664,6 +815,7 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
           {tg.available ? <Button variant="ghost" size="sm" onClick={() => void newLink()} disabled={busy} data-testid="alerts-add-telegram"><MessageCircle aria-hidden="true" className="h-4 w-4 text-[#229ED9]" />{A.addTelegram}</Button> : null}
         </div>
       )}
+      <AppPhones A={A} lang={lang} />
       <PushCard d={d} A={A} onChanged={onChanged} />
       <div className="flex flex-col gap-1 border-t border-border pt-3" data-testid="alerts-sms">
         <span className="flex items-center gap-2 text-[0.9rem] font-bold"><MessageSquare aria-hidden="true" className="h-4 w-4 text-primary" />{A.smsH}</span>

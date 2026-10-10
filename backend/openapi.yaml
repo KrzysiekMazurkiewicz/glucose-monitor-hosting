@@ -3382,16 +3382,23 @@ paths:
         Żywe telefony konta, od najstarszego. Pola pokazują to, co widać z serwera:
         - wersja aplikacji i ostatnia aktywność;
         - `liveView` (cukier na blokadzie i widżet włączone), `push` (telefon zgłosił token Firebase);
-        - `lastPushAt` (ostatni push „są nowe dane” albo test), `lastFetchAt` (ostatnie pobranie danych przez telefon – pobranie zaraz po pushu oznacza, że push dotarł);
-        - zgody zgłoszone przez telefon przy ostatnim pobraniu (`notifications`, `batteryUnrestricted`; null = jeszcze nie zgłosił);
+        - `lastPushAt` (ostatni push „są nowe dane” albo test), `lastFetchAt` (ostatnie pobranie danych przez telefon);
+        - `lastPushReceivedAt`: kiedy push ostatnio dotarł na telefon – telefon zgłasza to przy pobraniu (samo pobranie nie potwierdza pushu, bo bez niego
+          telefon pobiera dane z zapasowego budzika);
+        - stan zgłoszony przez telefon przy ostatnim pobraniu (`notifications`, `batteryUnrestricted`, `pauseWhenUnused`, `widgets`; null = jeszcze nie zgłosił);
         - `test`: prośba o test z panelu i jego wysłanie.
-        Bez bramki ekranu planu.
+        `serverTime` pozwala panelowi liczyć czas bez błędu zegara komputera. Bez bramki ekranu planu.
       responses:
         '200':
           description: Telefony konta
           content:
             application/json:
-              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/AppDeviceStatus' } } } }
+              schema:
+                type: object
+                required: [serverTime, items]
+                properties:
+                  serverTime: { type: string, format: date-time }
+                  items: { type: array, items: { $ref: '#/components/schemas/AppDeviceStatus' } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
@@ -3415,8 +3422,8 @@ paths:
       tags: [me]
       summary: Test pushu na telefon z panelu
       description: |
-        Zapisuje prośbę; push `t=test` wysyła pętla `live` orchestratora (z kluczem Firebase) w ciągu kilkunastu sekund. Telefon pokazuje powiadomienie testowe
-        i pobiera dane, więc panel widzi `test.sentAt` i nowe `lastFetchAt`. 409 `push_not_registered` = telefon nie zgłosił tokenu Firebase;
+        Zapisuje prośbę; push `t=live` z `test=1` wysyła pętla `live` orchestratora (z kluczem Firebase) w ciągu kilkunastu sekund. Telefon pokazuje powiadomienie
+        testowe, a z włączonym cukrem na blokadzie pobiera dane, więc panel widzi `test.sentAt` i nowe `lastFetchAt`. 409 `push_not_registered` = telefon nie zgłosił tokenu Firebase;
         429 `test_throttled` = częściej niż co 30 s (`retryAfterSeconds`); 404 `device_not_found`.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -3797,7 +3804,7 @@ components:
         role: { enum: [owner, caregiver], description: '`caregiver` – telefon opiekuna sparowany kodem (przyjdzie z parowaniem, B8)' }
     AppDeviceStatus:
       type: object
-      required: [id, label, platform, role, appVersion, osVersion, createdAt, lastSeenAt, liveView, push, lastPushAt, lastFetchAt, notifications, batteryUnrestricted, test]
+      required: [id, label, platform, role, appVersion, osVersion, createdAt, lastSeenAt, liveView, push, lastPushAt, lastFetchAt, lastPushReceivedAt, notifications, batteryUnrestricted, pauseWhenUnused, widgets, test]
       properties:
         id: { type: string, format: uuid }
         label: { type: [string, 'null'] }
@@ -3811,8 +3818,16 @@ components:
         push: { type: boolean, description: telefon zgłosił token Firebase }
         lastPushAt: { type: [string, 'null'], format: date-time }
         lastFetchAt: { type: [string, 'null'], format: date-time, description: ostatnie pobranie GET /v1/app/live przez telefon }
+        lastPushReceivedAt:
+          type: [string, 'null']
+          format: date-time
+          description: 'kiedy push ostatnio dotarł na telefon (nagłówek X-GH-Phone `push=<sekundy temu>` przy pobraniu, zapis w czasie serwera); null = telefon nie zgłosił (aplikacja do 0.2.1)'
         notifications: { type: [boolean, 'null'], description: 'zgoda na powiadomienia zgłoszona przez telefon (nagłówek X-GH-Phone przy pobraniu)' }
         batteryUnrestricted: { type: [boolean, 'null'], description: praca bez oszczędzania baterii zgłoszona przez telefon }
+        pauseWhenUnused:
+          type: [boolean, 'null']
+          description: '„Wstrzymaj aktywność aplikacji, jeśli nie jest używana” włączone (Android wstrzyma aplikację po kilku miesiącach bez otwierania); null = telefon nie zgłosił albo nie umie sprawdzić'
+        widgets: { type: [integer, 'null'], minimum: 0, description: widżety GlucareHub na ekranie głównym zgłoszone przez telefon }
         test:
           type: object
           required: [requestedAt, sentAt]

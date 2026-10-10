@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AppPushResult, AppPushSender } from '../../src/ports.js';
+import { withTx } from '../../src/db.js';
 import { pushLiveUpdates, resetLivePushMemory } from '../../src/services/app-live-push.js';
 import { parsePhoneState } from '../../src/services/app-devices.js';
+import { eraseAccount } from '../../src/services/retention.js';
 import { createHarness, type Harness } from '../helpers/harness.js';
 
 /*
  * Telefony z aplikacją w panelu WWW (polecenie właściciela 10.10.2026): lista z tym, co widać z serwera, test pushu z panelu (wysyła pętla `live`),
- * potwierdzenie: telefon pobrał dane po pushu (live_fetched_at, zgody z nagłówka X-GH-Phone), odłączenie z panelu.
+ * potwierdzenie: telefon zgłasza przy pobraniu, kiedy push do niego dotarł (nagłówek X-GH-Phone, razem ze zgodami), odłączenie z panelu.
  */
 
 let h: Harness | undefined;
@@ -37,10 +39,11 @@ describe('GET /v1/me/devices', () => {
     const a = await ownerWithPhone(h);
     const empty = await h.api('GET', '/v1/me/devices', { token: a.token });
     expect(empty.status).toBe(200);
+    expect(empty.json.serverTime).toBe(h.clock.now().toISOString());
     expect(empty.json.items).toEqual([expect.objectContaining({
       id: a.phone.deviceId, label: 'moto g86 5G', platform: 'android', role: 'owner', appVersion: '0.2.1',
-      liveView: false, push: false, lastPushAt: null, lastFetchAt: null, notifications: null, batteryUnrestricted: null,
-      test: { requestedAt: null, sentAt: null },
+      liveView: false, push: false, lastPushAt: null, lastFetchAt: null, lastPushReceivedAt: null, notifications: null, batteryUnrestricted: null,
+      pauseWhenUnused: null, widgets: null, test: { requestedAt: null, sentAt: null },
     })]);
 
     const live = (await h.api('POST', '/v1/app/device/live-token', { token: a.phone.accessToken })).json.token as string;
@@ -53,6 +56,17 @@ describe('GET /v1/me/devices', () => {
     h.clock.advance(60_000);
     await h.api('GET', '/v1/app/live', { token: live });
     expect((await h.api('GET', '/v1/me/devices', { token: a.token })).json.items[0]).toMatchObject({ lastFetchAt: h.clock.now().toISOString(), notifications: true });
+    // odbiór pushu: telefon mówi, ile sekund temu dotarł; zapis w czasie serwera i tylko do przodu (starszy odbiór nie cofa)
+    h.clock.advance(60_000);
+    await h.api('GET', '/v1/app/live', { token: live, headers: { 'x-gh-phone': 'notif=1;battery=1;push=12' } });
+    const received = new Date(h.clock.now().getTime() - 12_000).toISOString();
+    expect((await h.api('GET', '/v1/me/devices', { token: a.token })).json.items[0]).toMatchObject({ lastPushReceivedAt: received, batteryUnrestricted: true });
+    h.clock.advance(5_000);
+    await h.api('GET', '/v1/app/live', { token: live, headers: { 'x-gh-phone': 'notif=1;battery=1;push=3600' } });
+    expect((await h.api('GET', '/v1/me/devices', { token: a.token })).json.items[0].lastPushReceivedAt).toBe(received);
+    // wstrzymywanie nieużywanej aplikacji i widżety (aplikacja 0.2.2)
+    await h.api('GET', '/v1/app/live', { token: live, headers: { 'x-gh-phone': 'notif=1;battery=1;pause=1;widgets=2' } });
+    expect((await h.api('GET', '/v1/me/devices', { token: a.token })).json.items[0]).toMatchObject({ pauseWhenUnused: true, widgets: 2, notifications: true });
 
     const other = await ownerWithPhone(h, 'Pixel');
     expect((await h.api('GET', '/v1/me/devices', { token: other.token })).json.items.map((d: { label: string }) => d.label)).toEqual(['Pixel']);
@@ -60,7 +74,7 @@ describe('GET /v1/me/devices', () => {
 });
 
 describe('POST /v1/me/devices/:id/test', () => {
-  it('prośba z panelu → push t=test w pętli live → telefon pobiera dane → panel widzi wysłanie i pobranie', async () => {
+  it('prośba z panelu → push testowy w pętli live → telefon pobiera dane → panel widzi wysłanie i pobranie', async () => {
     h = await createHarness();
     const push = new FakeAppPush();
     h.ctx.appPush = push;
@@ -78,12 +92,18 @@ describe('POST /v1/me/devices/:id/test', () => {
     expect(again.json).toMatchObject({ code: 'test_throttled', retryAfterSeconds: 30 });
 
     await pushLiveUpdates(h.ctx);
-    expect(push.sent).toEqual([{ token: 'fcm-1', data: { t: 'test' } }]); // bez podglądu na blokadzie: tylko test
+    expect(push.sent).toEqual([{ token: 'fcm-1', data: { t: 'live', test: '1' } }]); // bez podglądu na blokadzie: tylko test
     await pushLiveUpdates(h.ctx);
     expect(push.sent).toHaveLength(1); // test wysłany raz
     const st = (await h.api('GET', '/v1/me/devices', { token: a.token })).json.items[0];
     expect(st.test).toEqual({ requestedAt: h.clock.now().toISOString(), sentAt: h.clock.now().toISOString() });
     expect(st.lastPushAt).toBe(h.clock.now().toISOString());
+    // telefon pokazuje test i pobiera dane, zgłaszając push sprzed sekundy: panel widzi odbiór po wysłaniu testu („dotarło”)
+    h.clock.advance(2_000);
+    await h.api('GET', '/v1/app/live', { token: a.phone.accessToken, headers: { 'x-gh-phone': 'notif=1;battery=1;push=1' } });
+    const got = (await h.api('GET', '/v1/me/devices', { token: a.token })).json.items[0];
+    expect(got.lastPushReceivedAt).toBe(new Date(h.clock.now().getTime() - 1_000).toISOString());
+    expect(Date.parse(got.lastPushReceivedAt)).toBeGreaterThan(Date.parse(got.test.sentAt));
 
     h.clock.advance(31_000);
     expect((await h.api('POST', `/v1/me/devices/${a.phone.deviceId}/test`, { token: a.token })).status).toBe(202);
@@ -123,10 +143,29 @@ describe('DELETE /v1/me/devices/:id', () => {
   });
 });
 
+describe('usunięcie konta (RODO)', () => {
+  it('anonimizacja kasuje telefony konta: model, wersje, token Firebase i skróty tokenów; cudze zostają', async () => {
+    h = await createHarness();
+    const a = await ownerWithPhone(h);
+    const b = await ownerWithPhone(h, 'Pixel');
+    await h.api('PUT', '/v1/app/device', { token: a.phone.accessToken, body: { pushToken: 'fcm-1' } });
+    await h.api('POST', '/v1/app/device/live-token', { token: a.phone.accessToken });
+    await withTx(h.ctx.db, (tx) => eraseAccount(tx, a.accountId, h!.clock.now()));
+    const left = async (accountId: string) => Number((await h!.ctx.db.query('SELECT count(*)::int AS n FROM app_devices WHERE account_id=$1', [accountId])).rows[0].n);
+    expect(await left(a.accountId)).toBe(0);
+    expect(await left(b.accountId)).toBe(1);
+  });
+});
+
 describe('parsePhoneState', () => {
-  it('notif i battery jako 0/1; reszta pomijana', () => {
+  it('notif i battery jako 0/1, push jako sekundy od ostatniego pushu; reszta pomijana', () => {
     expect(parsePhoneState('notif=1;battery=0')).toEqual({ notifications: true, battery: false });
     expect(parsePhoneState(' battery = 1 ')).toEqual({ battery: true });
+    expect(parsePhoneState('notif=1;battery=1;push=0')).toEqual({ notifications: true, battery: true, pushAgeSec: 0 });
+    expect(parsePhoneState('push=125')).toEqual({ pushAgeSec: 125 });
+    expect(parsePhoneState('push=-5;push=1.5;push=1234567890;push=')).toBeNull();
+    expect(parsePhoneState('pause=0;widgets=3')).toEqual({ pause: false, widgets: 3 });
+    expect(parsePhoneState('pause=yes;widgets=100;widgets=-1')).toBeNull();
     expect(parsePhoneState('notif=yes;x=1')).toBeNull();
     expect(parsePhoneState(undefined)).toBeNull();
     expect(parsePhoneState('a'.repeat(300))).toBeNull();

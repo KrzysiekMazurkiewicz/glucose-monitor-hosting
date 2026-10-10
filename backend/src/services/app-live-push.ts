@@ -72,8 +72,9 @@ export async function pushLiveUpdates(ctx: Ctx): Promise<LivePushReport> {
 }
 
 /**
- * Testy z panelu (POST /v1/me/devices/:id/test): push `t=test` do telefonu, który o niego poproszono i jeszcze go nie dostał; telefon pokazuje
- * powiadomienie testowe i pobiera dane (panel widzi to jako „dotarło”). Także przy wyłączonym cukrze na blokadzie.
+ * Testy z panelu (POST /v1/me/devices/:id/test): push `t=live` z `test=1` do telefonu, który o niego poproszono i jeszcze go nie dostał; telefon
+ * pokazuje powiadomienie testowe i pobiera dane (panel widzi to jako „dotarło”). Także przy wyłączonym cukrze na blokadzie (wtedy bez pobrania).
+ * `t=live` zamiast osobnego typu: aplikacja do 0.2.1 nie zna testu, ale pobiera dane, więc panel i tak potwierdza, że push dotarł.
  */
 async function pushTests(ctx: Ctx, sender: NonNullable<Ctx['appPush']>, now: Date, report: LivePushReport): Promise<void> {
   const rows = (await ctx.db.query(
@@ -86,7 +87,7 @@ async function pushTests(ctx: Ctx, sender: NonNullable<Ctx['appPush']>, now: Dat
     const failed = failedAt.get(key);
     if (failed !== undefined && now.getTime() - failed < RETRY_AFTER_FAILURE_MS) continue;
     try {
-      const r = await sender.send(d.push_token, { t: 'test' }, { ttlSec: 120, collapseKey: 'test', priority: 'high' });
+      const r = await sender.send(d.push_token, { t: 'live', test: '1' }, { ttlSec: 120, collapseKey: 'test', priority: 'high' });
       if (r.ok) {
         failedAt.delete(key);
         report.sent += 1;

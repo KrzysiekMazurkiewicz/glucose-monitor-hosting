@@ -133,6 +133,8 @@ import type {
   OnboardingInput,
   PushSubscriptionInput,
   PushSubscriptionsDto,
+  AppDeviceStatusDto,
+  AppDevicesDto,
   PaymentDto,
   PlansCatalogDto,
   RenewRequest,
@@ -598,6 +600,12 @@ export interface GlucoApi {
   savePushSubscription(body: PushSubscriptionInput): Promise<PushSubscriptionsDto>;
   /** DELETE /v1/me/push-subscriptions – removes this browser's push subscription (unknown endpoint = no-op) */
   deletePushSubscription(endpoint: string): Promise<void>;
+  /** GET /v1/me/devices – phones with the GlucareHub app on this account (404 from a server without it: the panel hides the section) */
+  listAppDevices(o?: CallOptions): Promise<AppDevicesDto>;
+  /** POST /v1/me/devices/:id/test – the server pushes a test to the phone within ~15 s; 409 push_not_registered, 429 test_throttled (`retryAfterSeconds`, every 30 s), 404 device_not_found */
+  testAppDevice(id: string): Promise<AppDeviceStatusDto>;
+  /** DELETE /v1/me/devices/:id – disconnects the phone: it stops getting data and pushes until someone signs in on it again; 404 device_not_found */
+  revokeAppDevice(id: string): Promise<void>;
 }
 
 /** Only exists in mock mode; drives demo scenarios (see features/mock). */

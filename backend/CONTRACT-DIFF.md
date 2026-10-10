@@ -820,14 +820,18 @@ Migracja `070_app_live_token.sql` (kolumny `app_devices.live_token_hash`, `live_
 - **`GET /v1/app/live`** (token podglądu albo sesja telefonu): osoby jak w `GET /v1/me/glucose`, bez bramki ekranu planu (jak ekran Start), na osobę `current` (wartość mg/dL, kierunek, `delta5` – zmiana na 5 min liczona jak w aplikacji, do 0,1 – i czas), `spark` (odczyty z 3 h, bez odczytów z przyszłości) i `alarm` (najważniejszy trwający z `alert_state`, z `ackedBy`). Słaby `ETag` z treści; zgodny `If-None-Match` → 304. Limit 20 na minutę na token podglądu (klucz to skrót tokenu), bez tokenu per IP.
 
 ### 6.73 Telefony z aplikacją w panelu WWW (plan-mobile.md B3b/W1; polecenie właściciela 10.10.2026)
-Migracja `071_app_device_status.sql` (kolumny `app_devices.live_fetched_at`, `phone_state` (jsonb), `test_requested_at`, `test_sent_at`, wszystkie NULL; `-- down:` je usuwa). Trzy nowe ścieżki, trzy operacje: `GET /v1/me/devices`, `DELETE /v1/me/devices/{id}`, `POST /v1/me/devices/{id}/test`, wszystkie bez bramki ekranu planu. Nowe kody: 404 `device_not_found`, 409 `push_not_registered`; 429 `test_throttled` także dla testu na telefon. Testy: `test/integration/app-devices.test.ts`, `test/integration/migration-071.test.ts`.
+Migracja `071_app_device_status.sql` (kolumny `app_devices.live_fetched_at`, `phone_state` (jsonb), `push_received_at`, `test_requested_at`, `test_sent_at`, wszystkie NULL; `-- down:` je usuwa). Trzy nowe ścieżki, trzy operacje: `GET /v1/me/devices`, `DELETE /v1/me/devices/{id}`, `POST /v1/me/devices/{id}/test`, wszystkie bez bramki ekranu planu. Nowe kody: 404 `device_not_found`, 409 `push_not_registered`; 429 `test_throttled` także dla testu na telefon. Testy: `test/integration/app-devices.test.ts`, `test/integration/migration-071.test.ts`.
 - **Lista telefonów** pokazuje to, co widać z serwera:
   - wersję aplikacji i ostatnią aktywność;
   - cukier na blokadzie (`liveView`) i token Firebase (`push`);
-  - ostatni push i ostatnie pobranie danych przez telefon. Pobranie zaraz po pushu oznacza, że push dotarł;
-  - zgody telefonu zgłoszone nagłówkiem `X-GH-Phone: notif=0|1;battery=0|1` przy `GET /v1/app/live`.
+  - ostatni push i ostatnie pobranie danych przez telefon;
+  - `lastPushReceivedAt`: kiedy push ostatnio dotarł na telefon. Samo pobranie tego nie potwierdza, bo bez pushu telefon pobiera dane z zapasowego budzika;
+  - stan telefonu i odbiór pushu zgłoszone nagłówkiem `X-GH-Phone: notif=0|1;battery=0|1;push=<sekundy od ostatniego pushu>;pause=0|1;widgets=<liczba>` przy `GET /v1/app/live`
+    (`pause` = Android wstrzyma nieużywaną aplikację; bez wpisu, gdy telefon nie umie tego sprawdzić)
+    (czas odbioru zapisany w czasie serwera, tylko rośnie; aplikacja do 0.2.1 nie wysyła `push`);
+  - `serverTime` w odpowiedzi listy: panel liczy czas testu bez błędu zegara komputera.
 - **Test z panelu:**
-  - API zapisuje prośbę, a push `t=test` wysyła pętla `live` orchestratora, która ma klucz Firebase; idzie także przy wyłączonym podglądzie;
+  - API zapisuje prośbę, a push `t=live` z `test=1` wysyła pętla `live` orchestratora, która ma klucz Firebase; idzie także przy wyłączonym podglądzie;
   - nie częściej niż co 30 s, a bez tokenu Firebase – 409;
-  - telefon pokazuje powiadomienie testowe i pobiera dane.
+  - telefon (od 0.2.2) pokazuje powiadomienie testowe; telefon z cukrem na blokadzie pobiera dane, także w starszej wersji, bo to zwykłe `t=live`.
 - **Odłączenie z panelu:** `revoked_reason=panel`, token push wyczyszczony, wpis w audycie. Sesja telefonu i token podglądu dają potem 401 `session_revoked`.

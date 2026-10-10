@@ -4,9 +4,10 @@ import { ProblemError } from './errors.js';
 
 /*
  * Telefony z aplikacją na koncie (panel WWW › Powiadomienia › Odbiorcy i kanały; plan-mobile.md B3b/W1, polecenie właściciela 10.10.2026).
- * Lista żywych telefonów z tym, co widać z serwera: wersja, ostatnia aktywność, cukier na blokadzie, token Firebase, ostatni push i ostatnie
- * pobranie danych przez telefon (potwierdzenie, że push dotarł), zgody telefonu zgłoszone przy pobraniu. Test z panelu: API zapisuje prośbę,
- * pętla `live` orchestratora wysyła push `t=test` (tylko orchestrator ma klucz Firebase), telefon pokazuje powiadomienie i pobiera dane.
+ * Lista żywych telefonów z tym, co widać z serwera: wersja, ostatnia aktywność, cukier na blokadzie, token Firebase, ostatni push, ostatnie
+ * pobranie danych i to, co telefon zgłasza przy pobraniu: kiedy push do niego dotarł (potwierdzenie) i zgody telefonu. Samo pobranie nie
+ * potwierdza pushu: bez pushu telefon pobiera dane z zapasowego budzika co minutę. Test z panelu: API zapisuje prośbę,
+ * pętla `live` orchestratora wysyła push `t=live` z `test=1` (tylko orchestrator ma klucz Firebase), telefon pokazuje powiadomienie i pobiera dane.
  */
 
 export const DEVICE_TEST_EVERY_SEC = 30;
@@ -28,32 +29,41 @@ export interface AppDeviceStatus {
   lastPushAt: string | null;
   /** ostatnie pobranie GET /v1/app/live przez telefon */
   lastFetchAt: string | null;
-  /** zgłoszone przez telefon przy ostatnim pobraniu; null = jeszcze nie zgłosił */
+  /** kiedy push ostatnio dotarł na telefon (zgłoszone przy pobraniu, czas serwera); null = nie zgłosił (aplikacja do 0.2.1 albo bez pushu) */
+  lastPushReceivedAt: string | null;
+  /** zgłoszone przez telefon przy ostatnim pobraniu; null = jeszcze nie zgłosił (albo, przy `pauseWhenUnused`, telefon nie umie tego sprawdzić) */
   notifications: boolean | null;
   batteryUnrestricted: boolean | null;
+  /** „Wstrzymaj aktywność aplikacji, jeśli nie jest używana” włączone: po kilku miesiącach bez otwierania Android wstrzyma aplikację */
+  pauseWhenUnused: boolean | null;
+  /** widżety GlucareHub na ekranie głównym */
+  widgets: number | null;
   test: { requestedAt: string | null; sentAt: string | null };
 }
 
 const iso = (d: Date | null | undefined) => (d ? new Date(d).toISOString() : null);
 
 function view(d: Record<string, any>): AppDeviceStatus {
-  const st = (d.phone_state ?? {}) as { notifications?: unknown; battery?: unknown };
+  const st = (d.phone_state ?? {}) as { notifications?: unknown; battery?: unknown; pause?: unknown; widgets?: unknown };
   return {
     id: d.id, label: d.label, platform: d.platform, role: d.role, appVersion: d.app_version, osVersion: d.os_version,
     createdAt: iso(d.created_at)!, lastSeenAt: iso(d.last_seen_at)!,
     liveView: !!d.live_token_hash, push: !!d.push_token,
     lastPushAt: iso(d.test_sent_at && (!d.live_pushed_at || d.test_sent_at > d.live_pushed_at) ? d.test_sent_at : d.live_pushed_at),
     lastFetchAt: iso(d.live_fetched_at),
+    lastPushReceivedAt: iso(d.push_received_at),
     notifications: typeof st.notifications === 'boolean' ? st.notifications : null,
     batteryUnrestricted: typeof st.battery === 'boolean' ? st.battery : null,
+    pauseWhenUnused: typeof st.pause === 'boolean' ? st.pause : null,
+    widgets: typeof st.widgets === 'number' ? st.widgets : null,
     test: { requestedAt: iso(d.test_requested_at), sentAt: iso(d.test_sent_at) },
   };
 }
 
-/** GET /v1/me/devices: żywe telefony konta, od najstarszego */
-export async function listAppDevices(ctx: Ctx, accountId: string): Promise<{ items: AppDeviceStatus[] }> {
+/** GET /v1/me/devices: żywe telefony konta, od najstarszego; `serverTime` – panel liczy „ile temu” i czas testu bez błędu zegara komputera */
+export async function listAppDevices(ctx: Ctx, accountId: string): Promise<{ serverTime: string; items: AppDeviceStatus[] }> {
   const rows = (await ctx.db.query('SELECT * FROM app_devices WHERE account_id=$1 AND revoked_at IS NULL ORDER BY created_at, id', [accountId])).rows;
-  return { items: rows.map(view) };
+  return { serverTime: ctx.clock.now().toISOString(), items: rows.map(view) };
 }
 
 async function ownLive(ctx: Ctx, accountId: string, deviceId: string): Promise<Record<string, any>> {
@@ -87,25 +97,35 @@ export async function revokeAppDevice(ctx: Ctx, accountId: string, deviceId: str
 }
 
 /**
- * Pobranie GET /v1/app/live przez telefon: czas (potwierdzenie pushu w panelu) i stan zgód z nagłówka `X-GH-Phone: notif=1;battery=0`.
+ * Pobranie GET /v1/app/live przez telefon: czas pobrania, stan telefonu i odbiór pushu z nagłówka `X-GH-Phone: notif=1;battery=0;push=12;pause=0;widgets=1`
+ * (`push` = ile sekund temu dotarł ostatni push; zapis w czasie serwera, więc zegar telefonu nie ma znaczenia; czas odbioru tylko rośnie).
  * Zły albo brakujący nagłówek nie zmienia zapisanego stanu.
  */
 export async function touchLiveFetch(ctx: Ctx, deviceId: string, header: unknown): Promise<void> {
-  const state = parsePhoneState(typeof header === 'string' ? header : undefined);
+  const { pushAgeSec, ...rest } = parsePhoneState(typeof header === 'string' ? header : undefined) ?? {};
+  const now = ctx.clock.now();
+  const state = Object.keys(rest).length ? rest : null;
+  const received = pushAgeSec !== undefined ? new Date(now.getTime() - pushAgeSec * 1000) : null;
   await ctx.db.query(
-    'UPDATE app_devices SET live_fetched_at=$2, phone_state=COALESCE($3::jsonb, phone_state) WHERE id=$1',
-    [deviceId, ctx.clock.now(), state ? JSON.stringify(state) : null],
+    `UPDATE app_devices SET live_fetched_at=$2, phone_state=COALESCE($3::jsonb, phone_state), push_received_at=GREATEST(push_received_at, $4::timestamptz)
+      WHERE id=$1`,
+    [deviceId, now, state ? JSON.stringify(state) : null, received],
   );
 }
 
-export function parsePhoneState(h: string | undefined): { notifications?: boolean; battery?: boolean } | null {
+export interface PhoneReport { notifications?: boolean; battery?: boolean; pause?: boolean; widgets?: number; pushAgeSec?: number }
+
+export function parsePhoneState(h: string | undefined): PhoneReport | null {
   if (!h || h.length > 200) return null;
-  const out: { notifications?: boolean; battery?: boolean } = {};
+  const out: PhoneReport = {};
   for (const part of h.split(';')) {
     const [k, v] = part.split('=').map((s) => s.trim());
+    if (k === 'push' && v !== undefined && /^\d{1,9}$/.test(v)) out.pushAgeSec = Number(v);
+    if (k === 'widgets' && v !== undefined && /^\d{1,2}$/.test(v)) out.widgets = Number(v);
     if (v !== '0' && v !== '1') continue;
     if (k === 'notif') out.notifications = v === '1';
     if (k === 'battery') out.battery = v === '1';
+    if (k === 'pause') out.pause = v === '1';
   }
   return Object.keys(out).length ? out : null;
 }

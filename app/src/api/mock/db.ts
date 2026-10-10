@@ -10,6 +10,7 @@ import type {
   InvoiceDto,
   PromoCodeDto,
   SchoolCardInput,
+  AppDeviceStatusDto,
   IceCardInput,
   IcePublicFields,
   PaymentMethodType,
@@ -259,6 +260,11 @@ export interface Db {
   pushOff?: boolean;
   /** demo / tests: PUSH_VAPID_* are incomplete or invalid (with `pushOff`): the panel says "Channel push: incomplete server configuration" */
   pushMisconfigured?: boolean;
+  /**
+   * phones with the GlucareHub app (GET /v1/me/devices). The mock "phone" answers a test: the push goes out a second after the request and a phone
+   * that can confirm (lock-screen view on, app 0.2.2+) reports it at once – unless `mockSilent` (offline, put to sleep by Android)
+   */
+  appDevices?: (AppDeviceStatusDto & { mockSilent?: boolean })[];
 }
 
 /** every country of a region that is `preparing` (lib/countries: US and CA → `us-east`, migration 037), as country → region */
