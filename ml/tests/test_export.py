@@ -76,6 +76,8 @@ def test_serials_subject_and_secrets(pz):
     assert out["pumpId"] == 12345 and out["pumpType"] == "OMNIPOD_DASH"
     assert out["pumpSerial"].startswith("ser-") and out["subject"].startswith("subj-")
     assert out["loopSettings"] == {"maximumBolus": 5} and "api_secret" not in out
+    cfg = pz.scrub({"configuration": {"used_autosens_on_main_phone": True, "phone": "+48 600", "smscommunicator_allowednumbers": "+48 600"}}, "devicestatus")
+    assert cfg["configuration"] == {"used_autosens_on_main_phone": True}  # ustawienie AAPS zostaje, numery telefonów nie
     loop_pump = pz.scrub({"pump": {"pumpID": "XYZ"}}, "devicestatus")
     assert loop_pump["pump"]["pumpID"].startswith("id-")
 

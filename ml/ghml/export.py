@@ -56,7 +56,7 @@ OTHER_REASON = "[inny]"
 SETTINGS_TEXT = "[tekst]"
 
 DROP_KEYS = frozenset({"notes", "note", "enteredby"})
-SECRET_KEY = re.compile(r"token|secret|passw|apikey|api_key|api-key|email|phone")
+SECRET_KEY = re.compile(r"token|secret|passw|apikey|api_key|api-key|e-?mail|^phone$|phone_?number|^tel(efon)?$|allowednumbers")
 DEVICE_KEYS = frozenset({"device", "devicename", "uploadername"})
 DEVICE_PARENTS = frozenset({"uploader", "device"})  # `name` w tych obiektach to nazwa telefonu
 ID_KEYS = frozenset({"uniqueid", "unique id", "podid", "pumpid", "lot", "tid", "mac", "macaddress", "address", "bleaddress", "imei"})

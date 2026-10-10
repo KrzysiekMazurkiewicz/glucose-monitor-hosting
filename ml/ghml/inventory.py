@@ -40,6 +40,8 @@ LATE_MONTH_MEDIAN_MIN = 60  # miesiąc z medianą opóźnienia powyżej 1 h (PLA
 CHANGE_PERSIST_DAYS = 3  # zmiana reżimu liczy się, gdy nowa wartość trzyma się co najmniej 3 dni
 
 CUT_MIN_CONFIRM_MONTHS, CUT_MIN_CONFIRM_L1, CUT_MIN_DEV_MONTHS = 6, 50, 6
+CUT_FALLBACK_DEV_MONTHS = 4  # mniej rozwojowych dopuszczamy tylko po to, żeby potwierdzenie miało 6 miesięcy
+FULL_MONTH_MIN_COVERAGE = 0.5  # miesiąc z pokryciem CGM poniżej 50% nie jest „pełny”
 Z_SUM = 2.8  # 1,96 + 0,84: test dwustronny 5%, moc 80%
 
 BOLUS_EVENTS = {"meal bolus", "correction bolus", "bolus", "snack bolus", "combo bolus", "bolus wizard"}
@@ -673,6 +675,25 @@ def profile_changes(profiles: pd.DataFrame, tr: pd.DataFrame, threshold: float =
     return pd.DataFrame(rows)
 
 
+def native_latency(frames: dict[str, pd.DataFrame], import_end: int | None) -> dict[str, dict[str, Any]]:
+    """Opóźnienie tylko dla dokumentów wstawionych po ostatnim imporcie (prawdziwe `known_at`): liczba, mediana, p95, maksimum, okres."""
+    out = {}
+    for c, df in frames.items():
+        x = df[df["known"].notna() & df["t"].notna()]
+        if import_end is not None:
+            x = x[x["known"].astype("int64") > import_end]
+        if x.empty:
+            out[c] = {"n": 0}
+            continue
+        k = x["known"].astype("int64")
+        lat = (k - x["t"].astype("int64")) / MIN
+        out[c] = {"n": int(len(x)), "mediana": float(lat.median()), "p95": float(np.percentile(lat, 95)), "max": float(lat.max()),
+                  "ponad_15min": float((lat > 15).mean()), "od": dt.datetime.fromtimestamp(int(k.min()) / 1000, nz.TZ).date().isoformat(),
+                  "do": dt.datetime.fromtimestamp(int(k.max()) / 1000, nz.TZ).date().isoformat(),
+                  "dni": (int(k.max()) - int(k.min())) / DAY}  # fmt: skip
+    return out
+
+
 def mde_proportion(n: float, p_disc: float) -> float:
     """Minimalny wykrywalny efekt dla różnicy odsetków w parach (PLAN 2.2): około 2,8 × √(p_niezgodnych / n)."""
     return Z_SUM * math.sqrt(p_disc / n) if n > 0 else math.inf
@@ -686,25 +707,36 @@ def mde_mean(n: float, sd: float) -> float:
 def propose_cut(per_month: pd.DataFrame) -> dict[str, Any]:
     """Najpóźniejsze cięcie, przy którym potwierdzenie ma ≥ 6 pełnych miesięcy i ≥ 50 epizodów poziomu 1 (PLAN 2.2).
 
-    `per_month`: kolumny miesiac, czesciowy, l1, l1_dzien, l1_noc, l2 (miesiące rosnąco)."""
-    m = per_month.reset_index(drop=True)
+    `per_month`: kolumny miesiac, czesciowy, l1, l1_dzien, l1_noc, l2 (miesiące rosnąco), opcjonalnie pokrycie i dni.
+    Pełny miesiąc: nieucięty i z pokryciem CGM co najmniej 50%. „Miesiące danych”: dni × pokrycie / 30,44.
+    Gdy rozwojowych pełnych miesięcy jest mniej niż 6, pierwszeństwo ma potwierdzenie (PLAN), byle rozwojowych było ≥ 4."""
+    m = per_month.reset_index(drop=True).copy()
+    cov = (m["pokrycie"] if "pokrycie" in m else pd.Series(1.0, index=m.index)).fillna(0)
+    days = m["dni"] if "dni" in m else pd.Series(30.44, index=m.index)
+    m["pelny"] = ~m["czesciowy"].astype(bool) & (cov >= FULL_MONTH_MIN_COVERAGE)
+    m["mies_danych"] = days * cov / 30.44
     cands = []
     for k in range(len(m) - 1):
         dev, conf = m.iloc[: k + 1], m.iloc[k + 1 :]
         cands.append({
-            "ostatni_rozwojowy": m.loc[k, "miesiac"], "rozwojowe": int((~dev["czesciowy"]).sum()), "rozwojowe_wszystkie": len(dev),
-            "potwierdzenie": int((~conf["czesciowy"]).sum()), "potwierdzenie_wszystkie": len(conf),
+            "ostatni_rozwojowy": m.loc[k, "miesiac"], "rozwojowe": int(dev["pelny"].sum()), "rozwojowe_danych": float(dev["mies_danych"].sum()),
+            "potwierdzenie": int(conf["pelny"].sum()), "potwierdzenie_danych": float(conf["mies_danych"].sum()),
             "l1_rozwojowe": int(dev["l1"].sum()), "l1_potw": int(conf["l1"].sum()), "l1_potw_dzien": int(conf["l1_dzien"].sum()),
             "l1_potw_noc": int(conf["l1_noc"].sum()), "l2_potw": int(conf["l2"].sum()),
         })  # fmt: skip
     c = pd.DataFrame(cands)
     if c.empty:
         return {"wybrane": None, "kandydaci": c, "powod": "za mało miesięcy"}
-    ok = c[(c["potwierdzenie"] >= CUT_MIN_CONFIRM_MONTHS) & (c["l1_potw"] >= CUT_MIN_CONFIRM_L1) & (c["rozwojowe"] >= CUT_MIN_DEV_MONTHS)]
+    conf_ok = (c["potwierdzenie"] >= CUT_MIN_CONFIRM_MONTHS) & (c["l1_potw"] >= CUT_MIN_CONFIRM_L1)
+    ok = c[conf_ok & (c["rozwojowe"] >= CUT_MIN_DEV_MONTHS)]
     if not ok.empty:
-        return {"wybrane": ok.iloc[-1].to_dict(), "kandydaci": c, "powod": "spełnia oba warunki PLAN 2.2"}
-    # bez pełnego spełnienia: 6 miesięcy potwierdzenia, jeśli rozwojowych zostaje co najmniej 6, inaczej po połowie
-    six = c[(c["potwierdzenie"] >= CUT_MIN_CONFIRM_MONTHS) & (c["rozwojowe"] >= CUT_MIN_DEV_MONTHS)]
+        return {"wybrane": ok.iloc[-1].to_dict(), "kandydaci": c, "powod": "spełnia warunki PLAN 2.2"}
+    ok = c[conf_ok & (c["rozwojowe"] >= CUT_FALLBACK_DEV_MONTHS)]
+    if not ok.empty:
+        r = ok.iloc[-1]
+        return {"wybrane": r.to_dict(), "kandydaci": c,
+                "powod": f"potwierdzenie spełnia PLAN 2.2, ale pełnych miesięcy rozwojowych jest tylko {int(r['rozwojowe'])} (mniej niż {CUT_MIN_DEV_MONTHS}), więc mniej fałdów"}  # fmt: skip
+    six = c[(c["potwierdzenie"] >= CUT_MIN_CONFIRM_MONTHS) & (c["rozwojowe"] >= CUT_FALLBACK_DEV_MONTHS)]
     if not six.empty:
         return {"wybrane": six.iloc[-1].to_dict(), "kandydaci": c, "powod": "za mało epizodów na 50 w potwierdzeniu; 6 miesięcy potwierdzenia"}
     half = c.iloc[(c["rozwojowe"] - c["potwierdzenie"]).abs().argmin()]
@@ -912,7 +944,7 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     cov = cgm_coverage(d, months)
     dsc = devicestatus_coverage(L.devicestatus, months)
     ep = episodes(d)
-    per = episodes_by_month(ep, cov).assign(czesciowy=cov["czesciowy"].to_numpy())
+    per = episodes_by_month(ep, cov).assign(czesciowy=cov["czesciowy"].to_numpy(), pokrycie=cov["pokrycie"].to_numpy(), dni=cov["dni"].to_numpy())
     therapy = therapy_by_month(L.treatments, d, months)
     cut = propose_cut(per)
     chosen = cut["wybrane"]
@@ -921,6 +953,9 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     lat_all = {"entries": latency_overall(L.entries), "treatments": latency_overall(L.treatments), "devicestatus": latency_overall(L.devicestatus)}
     clusters = {c: insertion_clusters(df["known"].to_numpy(dtype="float64", na_value=np.nan), df["t"].to_numpy(dtype="float64", na_value=np.nan))
                 for c, df in (("entries", L.entries), ("treatments", L.treatments), ("devicestatus", L.devicestatus))}  # fmt: skip
+    imp_ends = [int(cl.loc[cl["rodzaj"] == "import", "end"].max()) for cl in clusters.values() if (cl["rodzaj"] == "import").any()]
+    import_end = max(imp_ends) if imp_ends else None
+    native = native_latency({"entries": L.entries, "treatments": L.treatments, "devicestatus": L.devicestatus}, import_end)
     daily = daily_regimes(d, L.devicestatus, L.config)
     changes = regime_changes(daily)
     pchanges = profile_changes(L.profiles, L.treatments)
@@ -960,7 +995,12 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     if not ent.empty:
         w(f"- **Opóźnienie odczytów CGM** (główne źródło {ent.iloc[0]['zrodlo']}): mediana {fnum(ent.iloc[0]['mediana'])} min, "
           f"95. percentyl {fnum(ent.iloc[0]['p95'])} min.")  # fmt: skip
-    w("- **Importy historii:** " + ("; ".join(f"{c}: {plural(len(v), 'paczka', 'paczki', 'paczek')}, {fnum(int(v['n'].sum()))} dokumentów" for c, v in imp.items() if len(v)) or "nie wykryto") + ".")
+    w("- **Importy historii:** " + ("; ".join(f"{c}: {plural(len(v), 'paczka', 'paczki', 'paczek')}, {fnum(int(v['n'].sum()))} dokumentów "
+      f"({fpct(v['n'].sum() / max(1, len(df)))} kolekcji)" for (c, v), df in zip(imp.items(), (L.entries, L.treatments, L.devicestatus)) if len(v)) or "nie wykryto") + ".")
+    if import_end is not None:
+        ne = native.get("entries", {})
+        w(f"- **Dane z prawdziwym `known_at`** (wstawione po ostatnim imporcie, {dt.datetime.fromtimestamp(import_end / 1000, nz.TZ):%Y-%m-%d %H:%M}): "
+          + ", ".join(f"{c} {fnum(v['n'])}" for c, v in native.items()) + (f"; to {fnum(ne.get('dni', 0))} dni" if ne.get("n") else "") + ".")
     if chosen:
         w(f"- **Proponowane cięcie:** rozwojowe do {chosen['ostatni_rozwojowy']} włącznie ({chosen['rozwojowe']} pełnych miesięcy), "
           f"potwierdzenie {chosen['potwierdzenie']} pełnych miesięcy z {chosen['l1_potw']} epizodami poziomu 1 ({cut['powod']}).")  # fmt: skip
@@ -1107,9 +1147,10 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
         exp = warsaw_offset_min(y["t"].astype("int64"))
         bad = np.abs(off[y.index].to_numpy() - exp) > 1
         days_bad = pd.Series(local_day_series(y["t"].astype("int64"))[bad]).nunique()
-        tz_rows.append([name, fnum(len(y)), fpct(bad.mean(), 2), fnum(int(days_bad))])
+        top = ", ".join(f"{fnum(float(v), 0)}: {fnum(int(n))}" for v, n in off[y.index].value_counts().head(3).items())
+        tz_rows.append([name, fnum(len(y)), fpct(bad.mean(), 2), fnum(int(days_bad)), top])
     w("**Strefa czasowa** (przesunięcie z `utcOffset` albo z tekstu daty względem czasu polskiego; inne przesunięcie to możliwy wyjazd):\n")
-    w(md_table(["kolekcja", "dokumenty z przesunięciem", "inne niż Polska", "dni z innym"], tz_rows))
+    w(md_table(["kolekcja", "dokumenty z przesunięciem", "inne niż Polska", "dni z innym", "najczęstsze przesunięcia (min: dokumenty)"], tz_rows))
 
     # --- 5. zmiany reżimu
     w("## 5. Zmiany reżimu na osi czasu\n")
@@ -1172,11 +1213,10 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
         rows.append([src_name, f"{ok['miesiac'].iloc[0]} … {ok['miesiac'].iloc[-1]}", fnum(int(ok["n"].sum())), fnum(med), fnum(float(ok["p95"].max())),
                      ", ".join(f"{r.miesiac} {fnum(r.mediana)}" for r in ok.tail(3).itertuples())])  # fmt: skip
     w(md_table(["źródło", "miesiące", "odczyty", "mediana (min)", "najwyższe p95 miesiąca (min)", "ostatnie 3 miesiące"], rows))
-    for c, label in (("devicestatus", "decyzja pętli → Nightscout"), ("treatments", "wpis terapii → Nightscout")):
-        t = lat_all[c]
-        if not t.empty:
-            w(f"- {label} ({c}, {t.iloc[0]['zrodlo']}): mediana {fnum(t.iloc[0]['mediana'])} min, p95 {fnum(t.iloc[0]['p95'])} min (z importami).")
-    w("")
+    w("**Tylko dokumenty wstawione po ostatnim imporcie** (prawdziwe opóźnienie zapisu w Nightscoucie):\n")
+    w(md_table(["kolekcja", "dokumenty", "od", "do", "mediana (min)", "p95 (min)", "maksimum", "> 15 min"],
+               [[c, fnum(v["n"]), v.get("od", "–"), v.get("do", "–"), fnum(v.get("mediana", np.nan)), fnum(v.get("p95", np.nan)),
+                 fdur(v.get("max", np.nan)), fpct(v.get("ponad_15min", np.nan), 1)] for c, v in native.items()]))  # fmt: skip
 
     # --- 9.
     w("## 9. Konfiguracja alarmów rodziny\n")
@@ -1187,11 +1227,14 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     w("## 10. Punkt cięcia i wykrywalny efekt (propozycja do zatwierdzenia)\n")
     w(f"Reguła (PLAN 2.2): najpóźniejsze cięcie, przy którym potwierdzenie ma co najmniej {CUT_MIN_CONFIRM_MONTHS} pełnych miesięcy i "
       f"{CUT_MIN_CONFIRM_L1} epizodów poziomu 1, a rozwojowych zostaje co najmniej {CUT_MIN_DEV_MONTHS} pełnych miesięcy "
-      "(3 na pierwsze uczenie i co najmniej 3 fałdy). Miesiące częściowe liczą się do epizodów, ale nie do liczby miesięcy.\n")  # fmt: skip
+      f"(3 na pierwsze uczenie i co najmniej 3 fałdy; przy braku danych pierwszeństwo ma potwierdzenie, byle rozwojowych było co najmniej "
+      f"{CUT_FALLBACK_DEV_MONTHS}). Pełny miesiąc: nieucięty i z pokryciem CGM co najmniej {fpct(FULL_MONTH_MIN_COVERAGE)}. Miesiące częściowe "
+      "i bez danych liczą się do epizodów, ale nie do liczby miesięcy.\n")  # fmt: skip
     c = cut["kandydaci"]
-    w(md_table(["ostatni rozwojowy", "rozwojowe (pełne)", "potwierdzenie (pełne)", "poz. 1 rozwojowe", "poz. 1 potw.", "dzień", "noc", "poz. 2 potw.",
-                "MDE odsetek (p=0,3)", "MDE min (SD=15)"],
-               [[r.ostatni_rozwojowy + (" ←" if chosen and r.ostatni_rozwojowy == chosen["ostatni_rozwojowy"] else ""), r.rozwojowe, r.potwierdzenie,
+    w(md_table(["ostatni rozwojowy", "rozwojowe (pełne / miesięcy danych)", "potwierdzenie (pełne / miesięcy danych)", "poz. 1 rozwojowe", "poz. 1 potw.",
+                "dzień", "noc", "poz. 2 potw.", "MDE odsetek (p=0,3)", "MDE min (SD=15)"],
+               [[r.ostatni_rozwojowy + (" ←" if chosen and r.ostatni_rozwojowy == chosen["ostatni_rozwojowy"] else ""),
+                 f"{r.rozwojowe} / {fnum(r.rozwojowe_danych)}", f"{r.potwierdzenie} / {fnum(r.potwierdzenie_danych)}",
                  r.l1_rozwojowe, r.l1_potw, r.l1_potw_dzien, r.l1_potw_noc, r.l2_potw, fpct(mde_proportion(r.l1_potw, 0.3)),
                  fnum(mde_mean(r.l1_potw, 15))] for r in c.itertuples()]))  # fmt: skip
     mde_out = {}
@@ -1201,7 +1244,9 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
         conf_ep = L1[L1["month"].isin(conf_months)]
         n_days = int(conf_ep["start_ms"].map(lambda s: dt.datetime.fromtimestamp(s / 1000, nz.TZ).date()).nunique()) if len(conf_ep) else 0
         ns = {"wszystkie": chosen["l1_potw"], "dzień": chosen["l1_potw_dzien"], "noc": chosen["l1_potw_noc"], "dni z epizodem (ostrożnie)": n_days}
-        w(f"**Wybrane:** rozwojowe {dev_months[0]} … {dev_months[-1]}, potwierdzenie {conf_months[0]} … {conf_months[-1]}. Powód: {cut['powod']}.\n")
+        w(f"**Wybrane:** rozwojowe {dev_months[0]} … {dev_months[-1]} ({chosen['rozwojowe']} pełnych, {fnum(chosen['rozwojowe_danych'])} miesięcy danych), "
+          f"potwierdzenie {conf_months[0]} … {conf_months[-1]} ({chosen['potwierdzenie']} pełnych, {fnum(chosen['potwierdzenie_danych'])} miesięcy danych). "
+          f"Powód: {cut['powod']}.\n")  # fmt: skip
         w("**Minimalny wykrywalny efekt** (test dwustronny 5%, moc 80%, czyli 2,8 × błąd standardowy). Odsetek ostrzeżonych epizodów w parach: "
           "2,8 × √(p_niezgodnych / n), w punktach procentowych. Średnia różnica wyprzedzenia w parach: 2,8 × SD / √n, w minutach. "
           "Epizody z tej samej doby nie są niezależne, więc wiersz „dni z epizodem” to ostrożne przybliżenie bootstrapu blokami dobowymi.\n")  # fmt: skip
@@ -1286,6 +1331,8 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
         "mde": mde_out,
         "importy": {c: int(len(v)) for c, v in imp.items()},
         "opoznienie_dostarczenia_min": delivery,
+        "koniec_importu": dt.datetime.fromtimestamp(import_end / 1000, nz.TZ).isoformat() if import_end else None,
+        "po_imporcie": native,
     }
     return "\n".join(out) + "\n", summary
 

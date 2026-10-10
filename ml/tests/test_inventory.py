@@ -168,3 +168,17 @@ def test_build_report_end_to_end(tmp_path):
     assert summary["epizody"]["l1"] == 1 and summary["epizody"]["l2"] == 0
     assert summary["okres"] == ["2025-10-01", "2025-10-04"]
     assert "60" not in md.split("## Aneks A.")[1].split("## Aneks B.")[0]  # struktura bez wartości odczytów
+
+
+def test_cut_ignores_months_without_data():
+    m = months_table(14, 10)
+    m["pokrycie"] = 0.95
+    m["dni"] = 30
+    m.loc[[5, 6], "pokrycie"] = [0.08, 0.0]  # dwa miesiące prawie bez danych nie są „pełne”
+    cut = inv.propose_cut(m)
+    w = cut["wybrane"]
+    assert w["ostatni_rozwojowy"] == "2025-08" and w["rozwojowe"] == 6 and w["potwierdzenie"] == 6
+    assert w["rozwojowe_danych"] == pytest.approx((6 * 0.95 + 0.08) * 30 / 30.44)
+    m.loc[[3, 4], "pokrycie"] = 0.0  # rozwojowych pełnych zostaje 4: pierwszeństwo ma potwierdzenie
+    cut = inv.propose_cut(m)
+    assert cut["wybrane"]["potwierdzenie"] == 6 and cut["wybrane"]["rozwojowe"] == 4 and "mniej fałdów" in cut["powod"]
