@@ -295,6 +295,18 @@ Dla każdego punktu odniesienia raportujemy pokrycie, czyli przez jaką część
 
 Karta v0 odpowiada wstępnie na P1, P2 i P6, zanim zainwestujemy w tor 2.
 
+**Uzupełnienia karty v0 (decyzja właściciela 10.10.2026):**
+- Dodatkowy wiersz: TCN z insuliną i posiłkami.
+  - Wejście: sekwencja 2 h po 5 min (CGM, bolusy `NORMAL`, SMB, węglowodany, aktywna insulina i węglowodany z pętli), wszystko z `known_at` ≤ t. Testy 1 i 2 z sekcji 9 obejmują także te sekwencje.
+  - Uczenie jako prognoza zmiany na 15, 30 i 60 min; alarm, gdy minimum prognozy w 30 min spada poniżej strojonego progu.
+  - To jedna konfiguracja bez strojenia; nie zastępuje T8 z toru 2.
+- Wszystkie modele i punkty odniesienia z sekcji 4 porównane przy tych samych budżetach:
+  - krzywe „ostrzeżone co najmniej 15 min wcześniej” od „wyraźnie fałszywe” dla dnia i nocy;
+  - przedziały 95% z bootstrapu blokowego po dobach, te same losowania dla wszystkich polityk;
+  - odsetek ostrzeżonych przy budżecie i różnica wobec najlepszej darmowej polityki;
+  - B0-próg 80, 85 i 90 mg/dL jako stałe punkty.
+- Gluformer i GlucoFM: tylko odniesienie badawcze, w karcie najwyżej opisowo (6.1).
+
 ## 6. Tor 2: ćwiczenie różnych sposobów uczenia
 
 Tu jest miejsce na eksperymenty. Ocena na gęstych miarach, łącznie z fałdów rozwojowych:
@@ -325,6 +337,29 @@ Przyjęcie zmiany według zasady 1.4. Sieci uczymy jako prognozy (nie klasyfikat
 
 Na końcu toru 2: 2–3 najlepsze konfiguracje przechodzą pełną symulację alarmów na fałdach rozwojowych. Wybieramy jedną.
 
+### 6.1 Eksperymenty poboczne właściciela (eksploracyjne, 10.10.2026)
+
+Właściciel policzył poza planem cztery modele. Wyniki są eksploracyjne: nie wchodzą do decyzji z 3.3 i nie zastępują fałdów z 2.6. Liczby przepisane bez zmian, w kolejności z wiadomości właściciela:
+
+| Model | Liczby |
+|---|---|
+| LightGBM | 16,9 / 25,6 / 72% / 0,7 / 1 z 5 |
+| Gluformer dostrojony | 18,4 / 29,0 / 93% / 0,6 / 5 z 5 |
+| GlucoFM + LightGBM | 17,1 / 26,0 / 76% / 0,7 / 1 z 5 |
+| TCN z insuliną i posiłkami | 18,0 / 27,2 / 97% / 1,3 / 5 z 5 |
+
+Według właściciela TCN ostrzega około 15 min przed niskim, Gluformer 5–10 min.
+
+- **Liczone na miesiącach:** nie podano.
+- **Podział (czasowy czy losowy):** nie podano.
+- **Wpisy z `known_at`:** nie podano.
+
+Te trzy pola uzupełnia właściciel. Od nich zależą dwie rzeczy:
+- Jeśli liczono choćby na części maja–października 2026, te miesiące nie są już nietknięte i nie mogą służyć do potwierdzenia. Wtedy obowiązuje propozycja zmiany z sekcji 7.
+- Jeśli podział był losowy albo wpisy nie miały `known_at`, liczby są zawyżone: sąsiednie chwile trafiają do uczenia i oceny, a wpisy są widoczne przed wpisaniem. Wtedy nie da się ich porównać z kartą v0.
+
+**Licencje (decyzja właściciela 10.10.2026):** Gluformer i GlucoFM mają licencje niekomercyjne. Służą tylko jako odniesienie badawcze. Nie mogą trafić do produktu ani do zamrożonej konfiguracji (7.1).
+
 ## 7. Zamrożenie, potwierdzenie, karta przewagi
 
 1. **Zamrożenie.** Commit z tagiem: konfiguracja zwycięzcy, lista cech, reguła progu, punkty pracy, definicje, tabela podziałów, skrót danych. Od tej chwili nic się nie zmienia.
@@ -337,6 +372,18 @@ Na końcu toru 2: 2–3 najlepsze konfiguracje przechodzą pełną symulację al
    - wynik (przewaga / brak / nierozstrzygnięte);
    - opis po ludzku. Format, **nie wynik**: „Na N epizodów niskich: dziś alarm odezwał się dopiero przy spadku. Z modelem X z nich było ostrzeżonych średnio Y min wcześniej (po odjęciu opóźnienia dostarczenia), kosztem Z dodatkowych alarmów na tydzień w nocy”.
    - Bez wniosków o grupach A i B.
+
+**Propozycja zmiany 7–8 (do zatwierdzenia).** Obowiązuje tylko wtedy, gdy eksperymenty poboczne z 6.1 objęły choćby część maja–października 2026. W przeciwnym razie 7 i 8 zostają bez zmian.
+1. **Maj–październik 2026 przestaje być potwierdzeniem.** Te miesiące dochodzą do rozwojowych jako kolejne fałdy (wynik nadal orientacyjny). Zysk: więcej danych z G7 do uczenia i oceny.
+2. **Nowe potwierdzenie: dane od 10.10.2026.** Od dziś nikt ich nie ogląda: nie wchodzą do eksportów ani do eksperymentów (także pobocznych). Po zamrożeniu (7.1) zamrożony model liczy na nich raz, jak na produkcji. Od uruchomienia trybu cichego (8) liczy także na żywo.
+3. **Ile czekać.** W danych przypada 33–38 epizodów poziomu 1 na miesiąc (130 w czterech miesiącach fałdów, 201 od maja do 10 października 2026). Moc z 2.2 (około 200 epizodów) przyjdzie więc po 5–6 miesiącach, około marca–kwietnia 2027.
+   - Ocena co 25 nowych epizodów z granicami sekwencyjnymi z 3.3.
+   - Decyzja końcowa przy około 200 epizodach, chyba że wcześniej zostanie przekroczona granica sekwencyjna.
+4. **Co zyskujemy.** Dane od 10.10.2026 mają prawdziwe `known_at` (czasy wstawienia). Od 2.10.2026 alarmy daje GlucareHub, więc B0-rodzina i reakcje rodziny w potwierdzeniu są prawdziwe, nie symulowane.
+5. **Sekcja 8 łączy się z etapem 5:** tryb cichy jest jednocześnie potwierdzeniem. Kryteria z 3.3 bez zmian.
+   - Wynik „przewaga” wymaga danych od 10.10.2026.
+   - Karta v1 opisuje maj–październik 2026 tylko jako miesiące rozwojowe.
+6. **Sekcja 10:** etap 5 to „zamrożenie i potwierdzenie na danych od 10.10.2026”, etap 6 bez zmian.
 
 ## 8. Po potwierdzeniu: tryb cichy (etap 6)
 
@@ -355,7 +402,7 @@ Na końcu toru 2: 2–3 najlepsze konfiguracje przechodzą pełną symulację al
   - sieci na karcie 6 GB w QNAP (kontener z limitem pamięci i procesora, bo obok działa produkcja) albo w Colabie.
 
 **Testy, które muszą przechodzić:**
-1. **Bez przyszłości (przez `known_at`).** Usuwamy albo zmieniamy wszystkie surowe dokumenty z `known_at > t`, także te z czasem zdarzenia ≤ t. Uruchamiamy cały ciąg: surowe → normalizacja → wartości w chwili t → etykiety → cechy. Sprawdzamy, że cechy w chwili t się nie zmieniły.
+1. **Bez przyszłości (przez `known_at`).** Usuwamy albo zmieniamy wszystkie surowe dokumenty z `known_at > t`, także te z czasem zdarzenia ≤ t. Uruchamiamy cały ciąg: surowe → normalizacja → wartości w chwili t → etykiety → cechy. Sprawdzamy, że cechy w chwili t się nie zmieniły. To samo dla sekwencji wejściowych sieci (TCN).
 2. **Ucięcie.** Cechy liczone na danych uciętych w chwili t są równe cechom z pełnych danych.
 3. **Zgodność wzorcowa między językami.** `evaluateRule` i maszyna epizodów z `alerts.ts` oraz `ar2.js` uruchomione w node na tych samych przykładach dają to samo co porty w Pythonie.
 4. **Normalizacja** na przykładowych dokumentach:
@@ -385,6 +432,9 @@ ml/
     alerts_sim.py         polityki, klasy alarmów, punkty pracy, pełny koszt
     evaluate.py           miary gęste i alarmowe, bootstrap blokowy, McNemar, przegląd przypadków
     report.py             karta przewagi
+    track1.py             tor 1: fałdy, reguła progu, porównania, dane do karty v0
+    curves.py             krzywe kompromisu z przedziałami (bootstrap blokowy po dobach)
+    night.py              ryzyko nocy (3.4)
   notebooks/              Colab: 01_eksport, 02_inwentaryzacja, 03_arena (bez wyników komórek)
   tests/                  testy 1–6, golden/ z przykładami dla node
   data/                   (.gitignore)
@@ -430,4 +480,8 @@ ml/
 11. **Zgoda osoby,** której dane dotyczą: jest.
 12. **Po etapie 1 (zatwierdzone 10.10.2026):** Z1 to początek epizodu poziomu 1 w (t, t + 30 min], a zapas +15 min stosujemy tylko przy ocenie alarmów (3.2); epizod bez znanego końca wyłącza wiersze treningowe do ostatniego odczytu poniżej progu + 30 min; definicja 8a poprawiona (3.2 pkt 7); reguła progu dla pierwszego fałdu z fałdu wewnętrznego (2.6).
 
-Otwarte: gdzie liczymy sieci w torze 2 (tylko QNAP czy także Colab; w Colabie dane trafiłyby do Google).
+13. **Po eksperymentach pobocznych (10.10.2026):** karta v0 z wierszem TCN z insuliną i posiłkami i z porównaniem wszystkich polityk przy tych samych budżetach (sekcja 5). Gluformer i GlucoFM tylko jako odniesienie badawcze, nigdy w produkcie (6.1).
+
+Otwarte:
+- gdzie liczymy sieci w torze 2 (tylko QNAP czy także Colab; w Colabie dane trafiłyby do Google);
+- miesiące, podział i `known_at` eksperymentów pobocznych (6.1); od odpowiedzi zależy propozycja zmiany 7–8 (sekcja 7).
