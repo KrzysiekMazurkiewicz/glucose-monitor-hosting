@@ -851,6 +851,8 @@ def chart_regimes(daily: pd.DataFrame, path: Path, cut_month: str | None, holida
     lanes += [c for c in daily.columns if c.startswith("cfg_") and daily[c].notna().any()]
     if not lanes:
         return
+    full = pd.date_range(min(daily.index), max(daily.index), freq="D").date
+    daily = daily.reindex(full)  # dni bez danych jako puste: przerwa widoczna w każdym pasie
     fig, ax = plt.subplots(figsize=(10, 0.55 * len(lanes) + 1.4), facecolor=SURFACE)
     _style(ax, "Reżim na osi czasu (kolor: wartość w danym pasie; szare tło: wakacje i ferie)")
     ax.grid(False)
