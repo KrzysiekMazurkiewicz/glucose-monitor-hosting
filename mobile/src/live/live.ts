@@ -47,6 +47,7 @@ export function nativeStrings(tr: TFunction): string {
     alarmLabel: tr('liveView.alarmLabel'),
     alarmTestLabel: tr('liveView.alarmTestLabel'),
     alarmSilence: tr('liveView.alarmSilence'),
+    alarmMuteHint: tr('liveView.alarmMuteHint'),
     alarmOpenApp: tr('liveView.alarmOpenApp'),
     alarmClose: tr('liveView.alarmClose'),
     alarmSending: tr('liveView.alarmSending'),

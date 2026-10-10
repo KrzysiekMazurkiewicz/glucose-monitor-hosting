@@ -15,6 +15,8 @@ export type TimelineEvent =
   | { kind: 'sms'; at: number; who: string; phone: string }
   | { kind: 'ack'; at: number; who: string; device: string }
   | { kind: 'snooze'; at: number; who: string; device: string }
+  /** "Mute this alarm": no repeats until the episode ends */
+  | { kind: 'mute'; at: number; who: string; device: string }
   | { kind: 'end'; at: number; value: number; arrow: string }
   /** live data: one delivery of the alarm (recipient × channel) with what the server knows about it */
   | { kind: 'delivery'; at: number; who: string; channel: 'push' | 'sms' | 'email' | 'telegram'; state: 'delivered' | 'sent' | 'failed' | 'skipped' };

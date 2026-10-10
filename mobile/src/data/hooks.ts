@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/api/client';
-import type { AlertsDto, AppDeviceDto, GlucoseItemDto, ShiftsDto } from '@/api/dto';
+import type { AlertPersonDto, AlertsDto, AppDeviceDto, GlucoseItemDto, ShiftsDto } from '@/api/dto';
 import { activeAlarmFrom, historyFrom, personFromGlucose, shiftsFrom } from '@/api/map';
 import type { PhoneDevice, Recipient, ShiftsView } from '@/domain/people';
 import { currentShifts } from '@/domain/shifts';
-import { sampleAlarm, sampleHistory, samplePeople, samplePhones, sampleRecipients, sampleWeek } from '@/mock/sample';
+import { sampleAlarm, sampleAlertPeople, sampleHistory, samplePeople, samplePhones, sampleRecipients, sampleWeek } from '@/mock/sample';
 import { useSession } from '@/state/session';
 
 /*
@@ -61,6 +61,18 @@ export function usePerson(id: string | undefined) {
 function useAlertsDto() {
   const live = useLive();
   return useQuery({ queryKey: ['live', 'alerts'], queryFn: () => api<AlertsDto>('GET', '/v1/me/alerts'), enabled: live, refetchInterval: LIVE_REFRESH_MS, staleTime: 30_000 });
+}
+
+/**
+ * Alarm settings of every person (GET /v1/me/alerts → items) and whether this phone may change them (`appEdit`, a switch in the web panel). Demo: the sample
+ * family with the server's default rules.
+ */
+export function useAlertSettings(): { data: { items: AlertPersonDto[]; appEdit: boolean } | undefined; isLoading: boolean; error: unknown; refetch: () => unknown } {
+  const live = useLive();
+  const alerts = useAlertsDto();
+  const people = usePeople();
+  if (live) return { data: alerts.data ? { items: alerts.data.items, appEdit: alerts.data.appEdit !== false } : undefined, isLoading: alerts.isLoading, error: alerts.error, refetch: alerts.refetch };
+  return { data: people.data ? { items: sampleAlertPeople(people.data), appEdit: true } : undefined, isLoading: people.isLoading, error: null, refetch: people.refetch };
 }
 
 function useShiftsDto() {

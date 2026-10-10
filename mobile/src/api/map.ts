@@ -67,11 +67,11 @@ const SEVERITY: RuleKey[] = ['urgent_low', 'no_data', 'low', 'fast_drop', 'high'
 
 /** the running alarm (condition holds now) of the account, the most urgent one; null when nothing is on */
 export function activeAlarmFrom(alerts: AlertsDto, now: number, dutyName: string | null): ActiveAlarm | null {
-  let best: { subscriptionId: string; rule: RuleKey } | null = null;
+  let best: { subscriptionId: string; rule: RuleKey; muted: boolean } | null = null;
   for (const p of alerts.items) {
     for (const r of p.rules) {
       if (!r.enabled || !r.active) continue;
-      if (!best || SEVERITY.indexOf(r.rule) < SEVERITY.indexOf(best.rule)) best = { subscriptionId: p.subscriptionId, rule: r.rule };
+      if (!best || SEVERITY.indexOf(r.rule) < SEVERITY.indexOf(best.rule)) best = { subscriptionId: p.subscriptionId, rule: r.rule, muted: !!r.muted };
     }
   }
   if (!best) return null;
@@ -86,6 +86,7 @@ export function activeAlarmFrom(alerts: AlertsDto, now: number, dutyName: string
     dutyName: dutyName ?? '',
     alsoNotified: [],
     ackedBy: start && !start.undoneAt ? start.ackedBy : null,
+    muted: best.muted,
   };
 }
 
@@ -125,6 +126,7 @@ export function timelineFrom(h: AlertHistoryDto): TimelineEvent[] {
   for (const e of h.events) {
     if (e.action === 'ack') events.push({ kind: 'ack', at: Date.parse(e.at), who: e.by, device: e.via ?? '' });
     else if (e.action === 'snooze') events.push({ kind: 'snooze', at: Date.parse(e.at), who: e.by, device: e.via ?? '' });
+    else if (e.action === 'mute') events.push({ kind: 'mute', at: Date.parse(e.at), who: e.by, device: e.via ?? '' });
   }
   return events.sort((a, b) => a.at - b.at);
 }

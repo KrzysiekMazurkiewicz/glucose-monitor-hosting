@@ -1,13 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, Clock, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '@/api/client';
+import { useNow } from '@/data/hooks';
 import { SAMPLE_FAMILY } from '@/mock/sample';
 import { useFormat } from '@/i18n/format';
-import { sendTestAlarm, setPhoneAlarms, type ReadinessItem } from '@/live/alarms';
+import { sendTestAlarm, setPhoneAlarms, testState, type ReadinessItem } from '@/live/alarms';
 import { ensureNotificationPermission, liveSupported } from '@/live/live';
 import { useAlarmSetup } from '@/live/useAlarmSetup';
 import { useSession } from '@/state/session';
@@ -43,6 +44,16 @@ export default function DeviceCheck() {
   const [testSentAt, setTestSentAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const native = liveNative;
+  const now = useNow(5_000);
+  // wynik ostatniego testu z serwera (zostaje po wyjściu z ekranu); w drodze – odpytywanie co 3 s, aż telefon potwierdzi odbiór
+  const last = live ? testState(setup.device.data?.lastTest, now) : null;
+  const { refetch } = setup.device;
+  const pending = !!last?.pending;
+  useEffect(() => {
+    if (!pending) return;
+    const id = setInterval(() => void refetch(), 3_000);
+    return () => clearInterval(id);
+  }, [pending, refetch]);
 
   const liveItem = (i: ReadinessItem): Item => {
     const status: Status = i.ok ? 'ok' : i.blocking ? 'bad' : 'warn';
@@ -82,12 +93,14 @@ export default function DeviceCheck() {
     }
   };
 
-  const testItem: Item = {
-    key: 'test',
-    status: 'warn',
-    title: tr('check.test.title'),
-    desc: testSentAt ? tr(live ? 'check.test.sentLive' : 'check.test.sent', { time: time(testSentAt) }) : tr('check.test.never'),
-  };
+  const testItem: Item = live
+    ? {
+        key: 'test',
+        status: last?.tone ?? 'warn',
+        title: tr('check.test.title'),
+        desc: last ? tr(last.key, { time: time(last.at), done: time(last.doneAt) }) : tr('check.test.never'),
+      }
+    : { key: 'test', status: 'warn', title: tr('check.test.title'), desc: testSentAt ? tr('check.test.sent', { time: time(testSentAt) }) : tr('check.test.never') };
   const items: Item[] = live
     ? [...setup.items.map(liveItem), testItem]
     : [
@@ -109,7 +122,10 @@ export default function DeviceCheck() {
       return;
     }
     void sendTestAlarm()
-      .then(() => setTestSentAt(Date.now()))
+      .then(() => {
+        setTestSentAt(Date.now());
+        return qc.invalidateQueries({ queryKey: ['live', 'app-device'] });
+      })
       .catch((e: unknown) => {
         const code = e instanceof ApiError ? e.code : 'error';
         setError(code === 'test_throttled' ? tr('alarms.testThrottled') : tr('alarms.testFailed', { code }));

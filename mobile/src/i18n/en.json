@@ -32,7 +32,8 @@
   "units": {
     "insulin": "{{v}} U",
     "carbs": "{{v}} g",
-    "basal": "{{v}} U/h"
+    "basal": "{{v}} U/h",
+    "insulinShort": "u"
   },
   "rule": {
     "no_data": "No data",
@@ -154,10 +155,15 @@
       "title": "Test alarm",
       "never": "No test on this phone yet.",
       "sent": "Sent at {{time}} – waiting for you to confirm it.",
-      "sentLive": "Sent at {{time}} – the alarm will ring within a minute."
+      "queued": "Requested at {{time}} – the server sends it within seconds.",
+      "waiting": "Sent at {{time}} – waiting for the phone to confirm it.",
+      "delivered": "Reached this phone at {{done}} (sent {{time}}).",
+      "confirmed": "Reached it at {{done}} and “On it” was tapped (sent {{time}}).",
+      "late": "The test from {{time}} did not reach this phone. Check the internet and notifications, then send it again.",
+      "missed": "The last test ({{time}}) did not reach this phone. Check that alarms are on and send it again."
     },
     "sendTest": "Send a test alarm",
-    "sentInfo": "Sent. The test alarm comes within a minute – on a silenced phone too. Tap “On it” in it.",
+    "sentInfo": "Sent. The test alarm comes within seconds – on a silenced phone too. Tap “On it” in it.",
     "alarms": {
       "title": "Alarms on this phone",
       "ok": "On – the phone rings for alarms.",
@@ -182,7 +188,11 @@
     "loop": "{{app}} loop · {{ago}}",
     "alarmAckedBy": "Since {{time}} · {{who}} is on it",
     "alarmSince": "Since {{time}}",
-    "keepAlive": "The phone may put GlucareHub to sleep and turn off the lock-screen glucose. Tap to fix it in Settings."
+    "keepAlive": "The phone may put GlucareHub to sleep and turn off the lock-screen glucose. Tap to fix it in Settings.",
+    "stats": "Today: in range {{tir}}% · low {{min}} · high {{max}}",
+    "sensor": "sensor: day {{n}}",
+    "pump": "pump: {{n}}%",
+    "phone": "uploader phone: {{n}}%"
   },
   "person": {
     "per5": "{{d}} {{unit}} per 5 min",
@@ -220,7 +230,10 @@
     "snoozedTitle": "Snoozed until {{time}}",
     "snoozedText": "The alarm comes back at {{time}} if glucose stays very low.",
     "backToday": "Back to Today",
-    "close": "Close"
+    "close": "Close",
+    "mute": "Mute this alarm",
+    "muteHint": "Until this alarm ends: it rings again only after it ends and comes back. Very low glucose and no data cannot be muted.",
+    "muted": "Muted until this alarm ends."
   },
   "alerts": {
     "title": "Alarms",
@@ -237,7 +250,8 @@
     "liveAcked": "{{who}} is on it.",
     "liveOpen": "Nobody has pressed “On it” yet.",
     "none": "No alarms.",
-    "valueAt": "Start: {{v}}"
+    "valueAt": "Start: {{v}}",
+    "liveMuted": "Muted until this alarm ends: no repeats, the family knows. It rings again after it ends and comes back."
   },
   "timeline": {
     "start": "Start: {{v}} {{arrow}}",
@@ -269,7 +283,9 @@
       "failed": "Could not be sent",
       "skipped": "Not sent (unverified channel, no device or limit)"
     },
-    "notSent": "This alarm did not go out to anyone, e.g. the recipients' channels are not confirmed yet. Check the recipients in the web panel."
+    "notSent": "This alarm did not go out to anyone, e.g. the recipients' channels are not confirmed yet. Check the recipients in the web panel.",
+    "mute": "{{who}}: Mute this alarm",
+    "muteSub": "From {{device}} · no repeats until the alarm ends"
   },
   "shifts": {
     "title": "On call",
@@ -314,15 +330,17 @@
     "account": "ACCOUNT",
     "recipients": "Recipients and phones",
     "modes": "Modes",
-    "iceSchool": "ICE card and school pack",
     "journal": "Journal",
-    "report": "14-day report",
+    "report": "Report",
     "thisPhone": "This phone and test alarm",
     "settings": "Settings",
     "plans": "Plans",
     "planLine": "{{person}}: {{plan}} until {{date}}",
     "fullPanel": "Full panel in the browser",
-    "help": "Help"
+    "help": "Help",
+    "alarmSettings": "Alarm settings",
+    "ice": "ICE card",
+    "school": "School package"
   },
   "recipients": {
     "title": "Recipients and phones",
@@ -355,7 +373,7 @@
     "dark": "Dark",
     "system": "System",
     "lock": "Fingerprint lock",
-    "lockHint": "Does not block alarms or “On it”.",
+    "lockHint": "After leaving the app for more than a minute you unlock it (fingerprint or the phone's PIN). Does not block alarms or “On it”.",
     "liveLock": "Glucose on the lock screen",
     "liveLockHint": "A persistent notification with everyone's glucose, refreshed with every reading.",
     "unitsLabel": "Unit",
@@ -377,7 +395,10 @@
     "deleteWord": "DELETE",
     "deleteButton": "Delete the account",
     "version": "Version {{v}} · sample data",
-    "versionLive": "Version {{v}} · server {{server}}"
+    "versionLive": "Version {{v}} · server {{server}}",
+    "lockNoHardware": "This phone has no fingerprint reader or face unlock.",
+    "lockNotEnrolled": "Add a fingerprint or a screen lock in the phone's settings first.",
+    "lockCancelled": "The lock was not turned on."
   },
   "live": {
     "deleteWeb": "In this version you delete the account in the web panel, in the account settings.",
@@ -438,11 +459,12 @@
     "updateChannel": "Alarm updates",
     "alarmLabel": "ALARM",
     "alarmTestLabel": "TEST ALARM",
-    "alarmSilence": "Silence",
+    "alarmSilence": "Stop the sound",
     "alarmOpenApp": "Open the app",
     "alarmClose": "Close",
     "alarmSending": "Sending…",
-    "alarmFailed": "Not sent. Check the internet and try again."
+    "alarmFailed": "Not sent. Check the internet and try again.",
+    "alarmMuteHint": "Until this alarm ends: it rings again only after it ends and comes back."
   },
   "alarms": {
     "section": "ALARMS ON THIS PHONE",
@@ -471,5 +493,200 @@
     "enableFailed": "The setting was not changed ({{code}}).",
     "offNotice": "Alarms on this phone are off. Tap to turn them on in Settings – then the phone rings for alarms.",
     "actFailed": "Not saved ({{code}}). Try again."
+  },
+  "alertSettings": {
+    "title": "Alarm settings",
+    "sub": "Thresholds belong to the person: the whole family gets them (phones, Telegram, SMS).",
+    "blocked": "Changing alarms in the app is blocked in the web panel (Notifications › Phones with the app). This is a preview only.",
+    "demo": "Demo: changes stay on this screen only.",
+    "rulesH": "When to alarm",
+    "off": "Off",
+    "free": "free",
+    "lower": "Lower threshold: {{rule}}",
+    "higher": "Higher threshold: {{rule}}",
+    "desc": {
+      "no_data": "When no reading arrives for {{t}}.",
+      "urgent_low": "Below {{t}}. Always, also in quiet hours.",
+      "low": "Below {{t}}.",
+      "high": "Above {{t}} for at least 30 min.",
+      "fast_drop": "Falling faster than {{t}}.",
+      "loop_stale": "AAPS or Loop has not reported for {{t}}.",
+      "sensor_ending": "{{t}} before the sensor ends.",
+      "phone_battery": "The uploader phone has less than {{t}} battery."
+    },
+    "quietH": "Quiet hours",
+    "quiet": "Quiet hours",
+    "quietHint": "In these hours only no data, very low and low glucose ring.",
+    "quietFrom": "From",
+    "quietTo": "To",
+    "earlier": "Earlier: {{what}}",
+    "later": "Later: {{what}}",
+    "muteLow": "Low glucose quiet at night too",
+    "muteLowHint": "Very low glucose and no data always ring.",
+    "saved": "Saved.",
+    "noPlan": "The person's plan does not include this change. Without it you can only turn alarms off; “No data” and “Very low glucose” are free.",
+    "outOfRange": "This threshold is out of the rule's range.",
+    "failed": "Could not save ({{code}}). Check the internet and try again."
+  },
+  "lock": {
+    "title": "GlucareHub is locked",
+    "prompt": "Unlock GlucareHub",
+    "unlock": "Unlock",
+    "failed": "That did not work. Try again or use the phone's PIN.",
+    "alarmsWork": "Alarms ring while the app is locked too."
+  },
+  "cards": {
+    "loading": "Loading…",
+    "failed": "Could not load ({{code}}). Check the internet and try again.",
+    "openPanel": "Fill it in on the web panel",
+    "call": "Call: {{who}}",
+    "share": "Share the link",
+    "createFailed": "Could not create the link ({{code}})."
+  },
+  "ice": {
+    "title": "ICE card",
+    "sub": "The key facts for a paramedic. Edit it on the web panel.",
+    "noPlan": "No person on this account has the ICE card in their plan.",
+    "empty": "{{person}}'s card is not filled in yet. Fill it in on the web panel (Care › ICE card).",
+    "born": "Born: {{date}}",
+    "type": {
+      "type1": "Type 1 diabetes",
+      "type2": "Type 2 diabetes",
+      "other": "Other diabetes",
+      "unspecified": ""
+    },
+    "helps": "What helps",
+    "equipment": "Equipment",
+    "allergies": "Allergies",
+    "medications": "Medication",
+    "doctor": "Doctor",
+    "contacts": "Contacts",
+    "notes": "Notes",
+    "linkH": "Link and QR code for a paramedic",
+    "linkHint": "A paramedic scans the code or opens the link and sees the public fields of the card, without signing in.",
+    "views": "Opened {{n}} times",
+    "noLink": "This card has no link yet.",
+    "inactive": "The link is paused because the account is waiting for deletion.",
+    "createLink": "Create a link",
+    "consentH": "Create a link to the card?",
+    "consentText": "Anyone with the link or the code sees the public fields of the card (without signing in). You turn the link off on the web panel.",
+    "create": "Yes, create the link",
+    "qrLabel": "QR code of the ICE card"
+  },
+  "school": {
+    "title": "School package",
+    "sub": "A card for the teacher and a link with live glucose. Edit it on the web panel.",
+    "noPlan": "No person on this account has the school package in their plan.",
+    "empty": "{{person}}'s school card is not filled in yet. Fill it in on the web panel (Care › School package).",
+    "classLine": "Class {{c}}",
+    "lowH": "Low glucose (below {{t}})",
+    "highH": "High glucose (above {{t}})",
+    "glucagon": "Glucagon",
+    "contacts": "Parents' contacts",
+    "showValue": "The teacher sees the glucose number.",
+    "hideValue": "The teacher sees only the state and the arrow, no number.",
+    "linkH": "Link for the teacher",
+    "linkHint": "The teacher scans the code or opens the link: live glucose and this card, without signing in.",
+    "expires": "Valid until {{date}}.",
+    "expired": "The link expired on {{date}}. Create a new one.",
+    "viewed": "Last opened: {{ago}}.",
+    "neverViewed": "Not opened yet.",
+    "noLink": "There is no link for the teacher yet.",
+    "createLink": "Create a link",
+    "qrLabel": "QR code of the school package"
+  },
+  "journal": {
+    "title": "Journal",
+    "sub": "Meals, insulin, activity and notes from the last 7 days. An entry is a note – it does not go to the pump or the loop.",
+    "add": "Add an entry",
+    "kind": {
+      "meal": "Meal",
+      "insulin": "Insulin",
+      "activity": "Activity",
+      "note": "Note",
+      "hba1c": "HbA1c"
+    },
+    "fromNs": "from Nightscout",
+    "mealRise": "glucose +{{rise}} after {{min}} min",
+    "activityDrop": "dropped by {{drop}}",
+    "empty": "No entries from the last 7 days.",
+    "today": "Today",
+    "yesterday": "Yesterday",
+    "titleField": "Name (e.g. lunch)",
+    "carbsField": "Carbs (g)",
+    "insulinField": "Insulin (u)",
+    "minutesField": "Duration (min)",
+    "noteField": "Note",
+    "when": "When",
+    "now": "now",
+    "ago": "−{{n}} min",
+    "save": "Save",
+    "saved": "Saved in the journal.",
+    "deleted": "Deleted.",
+    "delete": "Delete the entry",
+    "missing": {
+      "meal": "Enter the carbs or the name of the meal.",
+      "insulin": "Enter the insulin dose.",
+      "activity": "Enter the duration or the name of the activity.",
+      "note": "Enter the note.",
+      "range": "This value is out of range (carbs up to 500 g, insulin up to 100 u, activity up to 24 h)."
+    },
+    "noPlan": "Adding entries is not in this person's plan. Only earlier entries are shown.",
+    "failed": "Could not save ({{code}})."
+  },
+  "report": {
+    "title": "Report",
+    "sub": "Statistics from the archive of readings. The full printable report is on the web panel.",
+    "days": "{{n}} days",
+    "tir": "In range 70–180",
+    "tirVs": "{{d}} pp vs the previous {{n}} days",
+    "bands": {
+      "0": "Very low (<54)",
+      "1": "Low (54–69)",
+      "2": "In range (70–180)",
+      "3": "High (181–250)",
+      "4": "Very high (>250)"
+    },
+    "mean": "Mean",
+    "gmi": "GMI",
+    "cv": "Variability (CV)",
+    "sensor": "Sensor active",
+    "hypos": "Hypos",
+    "hyposLine": "{{n}} · at night {{night}} · below 54: {{severe}}",
+    "hyposHint": "Episodes of at least 15 min below 70.",
+    "hba1c": "Latest HbA1c: {{v}}% ({{date}})",
+    "agpH": "Daily profile (AGP)",
+    "agpP": "Median and the 25–75% and 5–95% ranges for every half hour of the day.",
+    "agpAlt": "AGP: median and percentile ranges for every half hour of the day",
+    "median": "median",
+    "iqr": "25–75%",
+    "p95": "5–95%",
+    "dailyH": "Days",
+    "dailyLine": "in range {{tir}}% · mean {{mean}} · {{min}}–{{max}}",
+    "noReadings": "no readings",
+    "insightsH": "Insights",
+    "insightsP": "Rules from the data, not a diagnosis – talk them over with your doctor.",
+    "insightsNone": "Not enough data for insights.",
+    "insight": {
+      "low_data": "Not enough data: the sensor ran {{pct}}% of the time. Insights may be uncertain.",
+      "tir_change": "Time in range: {{from}}% → {{to}}% compared with the previous period.",
+      "hypo_change": "Hypos: {{from}} → {{to}} compared with the previous period.",
+      "hypo_night": "Hypos mostly at night: {{night}} of {{total}}.",
+      "low_time": "Lowest usually around {{time}} (bottom 5% of readings: {{value}}).",
+      "high_time": "Highest usually around {{time}} (median {{value}}).",
+      "breakfast_high": "Mornings above range on {{days}} of {{total}} days.",
+      "meal_rise": "{{part}} glucose rises by {{rise}} on average.",
+      "cv_high": "High glucose variability (CV {{cv}}%) – goal ≤ 36%.",
+      "good": "A good period: {{tir}}% of the time in range, no warning signs."
+    },
+    "parts": {
+      "breakfast": "After breakfasts",
+      "lunch": "After lunches",
+      "dinner": "After dinners",
+      "night": "In the evening and at night"
+    },
+    "noData": "Not enough readings in this period.",
+    "openPanel": "Full report on the web panel",
+    "noPlan": "The report is not in this person's plan."
   }
 }

@@ -9,6 +9,7 @@ import {
   fmtValue,
   freshnessOf,
   levelOf,
+  todayStats,
   unitLabel,
   type Level,
 } from '@/domain/glucose';
@@ -50,27 +51,6 @@ export function LevelChip({ level, label }: { level: Level | 'stale'; label: str
 function useWidth(initial = 300) {
   const [width, setWidth] = useState(initial);
   return { width, onLayout: (e: { nativeEvent: { layout: { width: number } } }) => setWidth(Math.max(1, Math.round(e.nativeEvent.layout.width))) };
-}
-
-/** last 3 hours as a thin line over the 70–180 band */
-export function Sparkline({ person, now, height = 48 }: { person: Person; now: number; height?: number }) {
-  const t = useTheme();
-  const { width, onLayout } = useWidth();
-  const g = useMemo(() => chartGeometry(person.readings, now, 3, width - 6, height - 6), [person.readings, now, width, height]);
-  const lastValue = person.readings[person.readings.length - 1]?.[1];
-  const stale = freshnessOf(person.readings[person.readings.length - 1]?.[0] ?? null, now) === 'stale';
-  const dot = lastValue == null || stale ? t.muted : levelColors(t, levelOf(lastValue)).value;
-  return (
-    <View onLayout={onLayout} style={{ height }} importantForAccessibility="no-hide-descendants">
-      <Svg width={width} height={height}>
-        <Rect x={0} y={g.y180 + 3} width={width} height={g.y70 - g.y180} fill={t.chartBand} />
-        {g.segments.map((d, i) => (
-          <Path key={i} d={d} x={3} y={3} fill="none" stroke={stale ? t.muted : t.primary} strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" />
-        ))}
-        {g.last ? <Circle cx={g.last.x + 3} cy={g.last.y + 3} r={4} fill={dot} /> : null}
-      </Svg>
-    </View>
-  );
 }
 
 const HOURS_TICK: Record<number, number> = { 3: 1, 6: 2, 12: 3, 24: 6 };
@@ -163,7 +143,7 @@ export function MedicalNotice() {
   );
 }
 
-/** a person on the Today screen: value, arrow, change, age, chip, last 3 hours; the loop line for the owner */
+/** a person on the Today screen: value, arrow, change, age, chip, 3-hour chart with hours, today's numbers; loop and equipment lines for the owner */
 export function PersonCard({ person, now, onPress, showLoop }: { person: Person; now: number; onPress?: () => void; showLoop?: boolean }) {
   const t = useTheme();
   const { t: tr, ago, locale } = useFormat();
@@ -171,6 +151,15 @@ export function PersonCard({ person, now, onPress, showLoop }: { person: Person;
   const num = (n: number) => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(n);
   const c = levelColors(t, v.level);
   const dot = v.freshness === 'fresh' ? t.success : v.freshness === 'aging' ? t.warning : t.muted;
+  const today = todayStats(person.readings, now);
+  const d = person.device;
+  const gear = d
+    ? [
+        d.sensorDay != null ? tr('today.sensor', { n: d.sensorDay }) : null,
+        d.pumpBattery != null ? tr('today.pump', { n: d.pumpBattery }) : null,
+        d.phoneBattery != null ? tr('today.phone', { n: d.phoneBattery }) : null,
+      ].filter(Boolean).join(' · ')
+    : '';
   const body = (
     <Card style={{ gap: 6 }}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -208,7 +197,17 @@ export function PersonCard({ person, now, onPress, showLoop }: { person: Person;
           {tr('live.unreachable')}
         </Txt>
       ) : null}
-      <Sparkline person={person} now={now} />
+      <GlucoseChart person={person} now={now} hours={3} height={96} />
+      {today ? (
+        <Txt size={14} color={t.muted}>
+          {tr('today.stats', { tir: today.tir, min: fmtValue(today.min, person.units, locale), max: fmtValue(today.max, person.units, locale) })}
+        </Txt>
+      ) : null}
+      {showLoop && gear ? (
+        <Txt size={14} color={t.muted}>
+          {gear}
+        </Txt>
+      ) : null}
       {showLoop && person.loop ? (
         <View style={{ flexDirection: 'row', gap: 14, flexWrap: 'wrap' }}>
           <Txt size={14} color={t.muted}>

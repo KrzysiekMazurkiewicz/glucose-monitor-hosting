@@ -8,7 +8,7 @@ import { useSession } from '@/state/session';
 import { Segmented, Txt } from '@/ui/primitives';
 import { useTheme } from '@/ui/theme';
 
-export function SwitchRow({ title, hint, value, onChange, first }: { title: string; hint?: string; value: boolean; onChange: (v: boolean) => void; first?: boolean }) {
+export function SwitchRow({ title, hint, value, onChange, first, disabled }: { title: string; hint?: string; value: boolean; onChange: (v: boolean) => void; first?: boolean; disabled?: boolean }) {
   const t = useTheme();
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, paddingVertical: 8, borderTopWidth: first ? 0 : 1, borderTopColor: t.divider }}>
@@ -25,6 +25,7 @@ export function SwitchRow({ title, hint, value, onChange, first }: { title: stri
       <Switch
         accessibilityLabel={title}
         value={value}
+        disabled={disabled}
         onValueChange={onChange}
         trackColor={{ false: t.borderStrong, true: t.primary }}
         thumbColor="#ffffff"

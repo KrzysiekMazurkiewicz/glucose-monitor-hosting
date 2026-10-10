@@ -6,7 +6,7 @@ import { fmtValue, unitLabel } from '@/domain/glucose';
 import type { AlarmHistoryItem, Person } from '@/domain/people';
 import { useFormat } from '@/i18n/format';
 import { useSession } from '@/state/session';
-import { actionable } from '@/live/alarms';
+import { actionable, muteAllowed } from '@/live/alarms';
 import { useAlarmAction } from '@/live/useAlarmAction';
 import { useReadingView } from '@/ui/glucose';
 import { Screen, ScreenTitle } from '@/ui/layout';
@@ -60,9 +60,11 @@ export function AlertsScreen() {
             <ActiveValue person={person} now={now} since={time(alarm.since)} />
             <Txt size={15} color={t.textSoft}>
               {live
-                ? alarm.ackedBy
-                  ? tr('alerts.liveAcked', { who: alarm.ackedBy })
-                  : tr('alerts.liveOpen')
+                ? alarm.muted
+                  ? tr('alerts.liveMuted')
+                  : alarm.ackedBy
+                    ? tr('alerts.liveAcked', { who: alarm.ackedBy })
+                    : tr('alerts.liveOpen')
                 : state === 'open'
                   ? tr('alerts.statusOpen', { who: alarm.dutyName })
                   : state === 'acked'
@@ -73,11 +75,18 @@ export function AlertsScreen() {
               // na żywo stan jest na serwerze: „Zajmuję się” / „Odłóż” zapisuje POST /v1/app/alerts/{id}/act (jak przycisk w powiadomieniu)
               actionable(alarm.id) ? (
                 <View style={{ gap: 8 }}>
-                  {!alarm.ackedBy ? (
-                    <View style={{ flexDirection: 'row', gap: 8 }}>
-                      <Button label={tr('alerts.ack')} variant="danger" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'ack')} style={{ flex: 1 }} />
-                      <Button label={tr('alarm.snooze')} variant="secondary" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'snooze')} style={{ flex: 1 }} />
-                    </View>
+                  {alarm.muted || (act.result?.ok && act.result.action === 'mute') ? (
+                    <Button label={tr('common.undo')} variant="secondary" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'undo')} />
+                  ) : !alarm.ackedBy ? (
+                    <>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        <Button label={tr('alerts.ack')} variant="danger" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'ack')} style={{ flex: 1 }} />
+                        <Button label={tr('alarm.snooze')} variant="secondary" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'snooze')} style={{ flex: 1 }} />
+                      </View>
+                      {muteAllowed(alarm.rule) ? (
+                        <Button label={tr('alarm.mute')} variant="secondary" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'mute')} />
+                      ) : null}
+                    </>
                   ) : act.result?.ok && act.result.action === 'ack' ? (
                     <Button label={tr('common.undo')} variant="secondary" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'undo')} />
                   ) : null}

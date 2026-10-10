@@ -165,3 +165,16 @@ export function chartGeometry(readings: readonly Reading[], now: number, hours: 
     y250: y(250),
   };
 }
+
+/**
+ * Dziś od północy (czas telefonu): % w zakresie 70–180, najniższy i najwyższy odczyt. Karta osoby na ekranie Dziś (właściciel 10.10.2026: „na pierwszej stronie
+ * mało danych”). Mniej niż godzina odczytów (12) – null, żeby kilka wartości po północy nie udawało dnia.
+ */
+export function todayStats(readings: readonly Reading[], now: number): { tir: number; min: number; max: number; n: number } | null {
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  const vals = readings.filter(([at]) => at >= midnight.getTime() && at <= now).map(([, v]) => v);
+  if (vals.length < 12) return null;
+  const inRange = vals.filter((v) => v >= 70 && v <= 180).length;
+  return { tir: Math.round((inRange / vals.length) * 100), min: Math.min(...vals), max: Math.max(...vals), n: vals.length };
+}
