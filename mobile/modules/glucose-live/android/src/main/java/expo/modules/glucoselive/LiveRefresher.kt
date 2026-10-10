@@ -5,13 +5,16 @@ import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.PackageManagerCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Jedno odświeżenie podglądu: GET /v1/app/live → zapis → powiadomienie i widżety → zapasowy termin następnego odświeżenia.
@@ -78,11 +81,14 @@ object LiveRefresher {
     LiveRenderer.signedOut(ctx, store)
   }
 
-  /** zgody telefonu i odbiór ostatniego pushu dla panelu WWW (nagłówek X-GH-Phone) */
+  /** zgody telefonu, odbiór ostatniego pushu, wstrzymywanie nieużywanej aplikacji i widżety dla panelu WWW (nagłówek X-GH-Phone); tylko z wątku tła */
   private fun phoneState(ctx: Context, store: LiveStore): String {
     val notif = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
     val battery = ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
-    return LiveModel.phoneStateHeader(notif, battery, store.pushAt, System.currentTimeMillis())
+    // na Androidzie 6–10 odpowiada usługa Sklepu Play (wynik przez wątek główny): krótkie czekanie, bez odpowiedzi – pomijamy
+    val unused = runCatching { LiveModel.unusedRestrictionsName(PackageManagerCompat.getUnusedAppRestrictionsStatus(ctx).get(2, TimeUnit.SECONDS)) }.getOrNull()
+    val widgets = runCatching { AppWidgetManager.getInstance(ctx).getAppWidgetIds(ComponentName(ctx, GlucoseWidgetProvider::class.java)).size }.getOrNull()
+    return LiveModel.phoneStateHeader(notif, battery, store.pushAt, System.currentTimeMillis(), unused, widgets)
   }
 
   private fun userAgent(ctx: Context): String {

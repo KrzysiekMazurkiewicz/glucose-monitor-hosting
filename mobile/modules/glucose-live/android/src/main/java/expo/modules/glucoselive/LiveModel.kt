@@ -217,11 +217,20 @@ object LiveModel {
 
   /**
    * nagłówek X-GH-Phone przy pobraniu danych: panel WWW pokazuje, czy telefon ma zgodę na powiadomienia i pracę bez oszczędzania baterii,
-   * oraz kiedy dotarł ostatni push (`push` = ile sekund temu; serwer zapisuje to w swoim czasie, więc zegar telefonu nie ma znaczenia)
+   * kiedy dotarł ostatni push (`push` = ile sekund temu; serwer zapisuje to w swoim czasie, więc zegar telefonu nie ma znaczenia),
+   * czy Android wstrzyma nieużywaną aplikację (`pause`, z unusedRestrictionsName; bez wpisu, gdy nie da się sprawdzić) i ile jest widżetów
    */
-  fun phoneStateHeader(notifications: Boolean, batteryUnrestricted: Boolean, pushAt: Long = 0, now: Long = 0): String {
-    val base = "notif=${if (notifications) 1 else 0};battery=${if (batteryUnrestricted) 1 else 0}"
-    return if (pushAt > 0) "$base;push=${((now - pushAt) / 1000).coerceIn(0, 999_999_999)}" else base
+  fun phoneStateHeader(
+    notifications: Boolean, batteryUnrestricted: Boolean, pushAt: Long = 0, now: Long = 0, unused: String? = null, widgets: Int? = null,
+  ): String {
+    val parts = mutableListOf("notif=${if (notifications) 1 else 0}", "battery=${if (batteryUnrestricted) 1 else 0}")
+    if (pushAt > 0) parts += "push=${((now - pushAt) / 1000).coerceIn(0, 999_999_999)}"
+    when (unused) {
+      "enabled" -> parts += "pause=1"
+      "disabled" -> parts += "pause=0"
+    }
+    if (widgets != null) parts += "widgets=${widgets.coerceIn(0, 99)}"
+    return parts.joinToString(";")
   }
 
   /**

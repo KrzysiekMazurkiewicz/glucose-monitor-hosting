@@ -118,6 +118,10 @@ class LiveModelTest {
     assertEquals("notif=1;battery=1;push=12", LiveModel.phoneStateHeader(true, true, pushAt = 1_000_000, now = 1_012_900))
     assertEquals("notif=1;battery=1;push=0", LiveModel.phoneStateHeader(true, true, pushAt = 1_000_000, now = 990_000))
     assertEquals("notif=1;battery=1", LiveModel.phoneStateHeader(true, true, pushAt = 0, now = 1_012_900))
+    // wstrzymywanie nieużywanej aplikacji (bez wpisu, gdy nie da się sprawdzić) i liczba widżetów
+    assertEquals("notif=1;battery=1;push=12;pause=0;widgets=1", LiveModel.phoneStateHeader(true, true, 1_000_000, 1_012_900, "disabled", 1))
+    assertEquals("notif=1;battery=0;pause=1;widgets=0", LiveModel.phoneStateHeader(true, false, unused = "enabled", widgets = 0))
+    assertEquals("notif=0;battery=0", LiveModel.phoneStateHeader(false, false, unused = "unavailable"))
   }
 
   @Test
