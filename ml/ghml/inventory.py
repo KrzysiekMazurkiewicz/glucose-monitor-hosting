@@ -26,6 +26,7 @@ from ghml import normalize as nz
 from ghml.export import DATA_ROOT, VERSION_KEY, forbidden_pattern, forbidden_terms_from_db, read_env_file
 from ghml.labels import LEVEL1, LEVEL2, episodes_frame, find_episodes
 from ghml.school_calendar import VOIVODESHIPS, month_summary
+from ghml.splits import day_end_ms
 
 MIN = 60_000
 HOUR = 60 * MIN
@@ -308,7 +309,9 @@ class Loaded:
     schema: dict[str, Schema]
 
 
-def load(person_dir: Path) -> Loaded:
+def load(person_dir: Path, until_ms: int | None = None) -> Loaded:
+    """Wczytanie eksportu; z `until_ms` tylko dokumenty ze zdarzeniem najpóźniej w tej chwili (bez czasu zdarzenia
+    zostają), np. inwentaryzacja samych miesięcy kalibracji osoby 2 (TRENING.md 11)."""
     manifest = json.loads((person_dir / "manifest.json").read_text(encoding="utf-8"))
     schema: dict[str, Schema] = {}
     rows: dict[str, list] = {"entries": [], "treatments": [], "devicestatus": [], "config": [], "profiles": []}
@@ -319,6 +322,8 @@ def load(person_dir: Path) -> Loaded:
         sch = schema[c] = Schema()
         for doc in nz.iter_raw(path):
             t = nz.event_time_ms(doc, c)
+            if until_ms is not None and t is not None and t > until_ms:
+                continue
             k, ksrc = nz.known_at_raw_ms(doc)
             sch.add(doc, month_of(t if t is not None else k))
             g = doc.get("_ghml") or {}
@@ -407,9 +412,36 @@ class Months:
         return self.days_in(month) < pd.Period(month, "M").days_in_month
 
 
-def cgm_series(entries: pd.DataFrame) -> pd.DataFrame:
+def _cgm_frame(entries: pd.DataFrame) -> pd.DataFrame:
     x = entries[entries["sgv"].notna() & entries["t"].notna()]
-    d = nz.dedup_cgm(pd.DataFrame({"t": x["t"].astype("int64").to_numpy(), "sgv": x["sgv"].to_numpy(), "src": x["src"].to_numpy()}))
+    return pd.DataFrame({"t": x["t"].astype("int64").to_numpy(), "sgv": x["sgv"].to_numpy(), "src": x["src"].to_numpy(),
+                         "known": x["known"].to_numpy(dtype="float64", na_value=np.nan), "src_class": x["src_class"].to_numpy()})  # fmt: skip
+
+
+def cgm_cleaning(entries: pd.DataFrame) -> pd.DataFrame:
+    """Odczyty CGM odrzucone przy czyszczeniu strumienia (TRENING.md 11 J0.2), na miesiąc lokalny: duplikaty (ten sam czas
+    i źródło), reguła A (to samo źródło bliżej niż połowa odstępu sensora od przyjętego) i reguła między źródłami; reszta zostaje."""
+    x = _cgm_frame(entries)
+    if x.empty:
+        return pd.DataFrame(columns=["miesiac", "odczyty", "duplikaty", "regula_a", "miedzy_zrodlami", "zostaje"])
+    d0 = x.sort_values("t", kind="stable").drop_duplicates(["src", "t"], keep="last")
+    order = pd.to_numeric(d0["known"], errors="coerce").fillna(np.inf).to_numpy(dtype=float)
+    d1 = d0[nz.same_source_keep(d0["t"].to_numpy(dtype="int64"), d0["src"].to_numpy(), order, nz.same_source_window_ms(d0["src_class"]))]
+    d2 = nz.dedup_cgm(x)
+
+    def per_month(frame: pd.DataFrame) -> pd.Series:
+        return local_month_series(frame["t"].astype("int64")).value_counts()
+
+    out = pd.DataFrame({"odczyty": per_month(x), "po0": per_month(d0), "po1": per_month(d1), "zostaje": per_month(d2)}).fillna(0).astype(int)
+    out["duplikaty"] = out["odczyty"] - out["po0"]
+    out["regula_a"] = out["po0"] - out["po1"]
+    out["miedzy_zrodlami"] = out["po1"] - out["zostaje"]
+    out.index.name = "miesiac"
+    return out.sort_index().reset_index()[["miesiac", "odczyty", "duplikaty", "regula_a", "miedzy_zrodlami", "zostaje"]]
+
+
+def cgm_series(entries: pd.DataFrame) -> pd.DataFrame:
+    d = nz.dedup_cgm(_cgm_frame(entries))
     cls = entries.drop_duplicates("src").set_index("src")["src_class"]
     d["src_class"] = d["src"].map(cls).fillna("brak")
     d["month"] = local_month_series(d["t"])
@@ -1119,7 +1151,8 @@ def reference_summary(ref_dir: Path) -> dict[str, Any] | None:
             "pokrycie_cgm": float(np.mean([x.get("pokrycie_x") or 0 for x in full])) if full else float("nan")}  # fmt: skip
 
 
-def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None, charts: bool = True, reference: Path | None = None) -> tuple[str, dict]:
+def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None, charts: bool = True, reference: Path | None = None,
+                 prefix: str = "inventory", until_day: str | None = None) -> tuple[str, dict]:  # fmt: skip
     m = L.manifest
     d = cgm_series(L.entries)
     if d.empty:
@@ -1147,13 +1180,13 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     loop_by_month = dsc.set_index("miesiac")["dni_suggested"] if "dni_suggested" in dsc else pd.Series(np.nan, index=months.names)
 
     if charts:
-        chart_coverage(cov, dsc, out_dir / "inventory-pokrycie.png", cut_month)
-        chart_episodes(per, out_dir / "inventory-epizody.png", cut_month)
+        chart_coverage(cov, dsc, out_dir / f"{prefix}-pokrycie.png", cut_month)
+        chart_episodes(per, out_dir / f"{prefix}-epizody.png", cut_month)
         chart_latency({c: latency_table(df.assign(_wszystkie="wszystkie"), "_wszystkie") for c, df in (("entries", L.entries), ("treatments", L.treatments), ("devicestatus", L.devicestatus))},
-                      months.names, out_dir / "inventory-opoznienia.png")
+                      months.names, out_dir / f"{prefix}-opoznienia.png")
         hol = [(b.start, b.end) for b in __import__("ghml.school_calendar", fromlist=["BREAKS"]).BREAKS
                if b.kind == "wakacje" or (b.kind == "ferie" and (voivodeship is None or voivodeship in b.regions))]  # fmt: skip
-        chart_regimes(daily, out_dir / "inventory-rezim.png", cut_month, hol)
+        chart_regimes(daily, out_dir / f"{prefix}-rezim.png", cut_month, hol)
 
     L1, L2 = ep["l1"], ep["l2"]
     out: list[str] = []
@@ -1164,6 +1197,8 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     w(f"Raport etapu 0 według ml/PLAN.md 2.2. Wygenerowany {dt.date.today().isoformat()} z eksportu z {m.get('utworzono_utc', '–')} "
       f"({m['eksport']['zrodlo'].get('opis') or 'opis źródła nie podany'}). Zawiera tylko podsumowania: liczby, rozkłady i miesiące. "
       f"Dni i miesiące w czasie lokalnym Europe/Warsaw.\n")  # fmt: skip
+    if until_day:
+        w(f"**Tylko dane do {until_day} włącznie** (po czasie zdarzenia; późniejsze dokumenty nie są wczytywane ani liczone).\n")
 
     # --- najważniejsze liczby
     imp = {c: cl[cl["rodzaj"] == "import"] for c, cl in clusters.items()}
@@ -1193,14 +1228,20 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     # --- 1. pokrycie
     w("## 1. Pokrycie miesięczne\n")
     w("### CGM\n")
-    w("Pokrycie: odsetek 5-minutowych okien z co najmniej jednym odczytem po deduplikacji (jedno główne źródło na dobę, duplikaty innych "
-      "uploaderów w ±2 min odrzucone). Przerwy: odstępy między kolejnymi odczytami.\n")  # fmt: skip
+    w("Pokrycie: odsetek 5-minutowych okien z co najmniej jednym odczytem po czyszczeniu strumienia (TRENING.md 11 J0.2, aneks B). "
+      "Przerwy: odstępy między kolejnymi odczytami.\n")  # fmt: skip
     w(md_table(
         ["miesiąc", "dni", "pokrycie", "odczyty/dobę", "przerwy >15 min", ">1 h", ">6 h", "najdłuższa (h)", "dni co 1 min", "główne źródło (udział)", "źródeł"],
         [[r.miesiac + (" *" if r.czesciowy else ""), r.dni, fpct(r.pokrycie, 1), fnum(r.odczyty_na_dobe, 0), r.przerwy_15min, r.przerwy_1h, r.przerwy_6h,
           fnum(r.najdluzsza_h), fpct(r.dni_co_1_min), f"{r.zrodlo} ({fpct(r.zrodlo_udzial)})", r.zrodel] for r in cov.itertuples()],
     ))  # fmt: skip
     w("\\* miesiąc częściowy\n")
+    cleaning = cgm_cleaning(L.entries)
+    w("### Czyszczenie odczytów CGM (TRENING.md 11 J0.2)\n")
+    w("Odczyty odrzucone na miesiąc: duplikaty (ten sam czas i źródło), reguła A (to samo źródło bliżej niż połowa odstępu sensora od odczytu "
+      "przyjętego: Dexcom 2,5 min, pozostałe 30 s), reguła między źródłami (poboczne w ±2,5 min od przyjętego albo poza przerwą głównego od 7,5 min).\n")  # fmt: skip
+    w(md_table(["miesiąc", "odczyty", "duplikaty", "reguła A", "między źródłami", "zostaje"],
+               [[r.miesiac, fnum(r.odczyty), fnum(r.duplikaty), fnum(r.regula_a), fnum(r.miedzy_zrodlami), fnum(r.zostaje)] for r in cleaning.itertuples()]))  # fmt: skip
     w("### devicestatus\n")
     w("Odsetek dni miesiąca, w których jest co najmniej jeden dokument z danym polem. „Pętla 5 min”: odsetek 5-minutowych okien z decyzją pętli "
       "(`suggested.timestamp`). UAM, `variable_sens` (Dynamic ISF) i `consoleLog`: odsetek dokumentów z `suggested`.\n")  # fmt: skip
@@ -1228,7 +1269,7 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     w(f"- miesiące z SMB albo bazami tymczasowymi w treatments, ale bez żadnego `suggested` w devicestatus: {', '.join(gaps_ds) or 'brak'}")
     w("")
     if charts:
-        w("![Pokrycie CGM i pętli](inventory-pokrycie.png)\n")
+        w(f"![Pokrycie CGM i pętli]({prefix}-pokrycie.png)\n")
 
     # --- 2. opóźnienia i importy
     w("## 2. Opóźnienia danych i importy\n")
@@ -1261,7 +1302,7 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
                          (", ".join(ins_days[:6]) + (f" (+{len(ins_days) - 6})" if len(ins_days) > 6 else ""))])  # fmt: skip
     w(md_table(["kolekcja", "rodzaj", "paczek", "dokumentów", "czasy zdarzeń", "dni wstawienia"], rows))
     if charts:
-        w("![Opóźnienia](inventory-opoznienia.png)\n")
+        w(f"![Opóźnienia]({prefix}-opoznienia.png)\n")
 
     # --- 3. epizody
     w("## 3. Epizody niskich\n")
@@ -1276,7 +1317,7 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     w(f"Wariant ostrzejszy definicji (odczyt co najmniej 15 min po początku zamiast 3 kolejnych odczytów co 5 min): {fnum(len(ep['l1_strict']))} "
       f"epizodów poziomu 1 zamiast {fnum(len(L1))}.\n")  # fmt: skip
     if charts:
-        w("![Epizody](inventory-epizody.png)\n")
+        w(f"![Epizody]({prefix}-epizody.png)\n")
 
     # --- 4. grupa i tryb
     w("## 4. Grupa i tryb\n")
@@ -1350,7 +1391,7 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
         w(md_table(["dzień", "źródło"] + [k.replace("zmiana_", "") for k in cols],
                    [[r["dzien"], r["zrodlo"]] + [fpct(r[k]) if pd.notna(r[k]) else "" for k in cols] for _, r in pchanges.iterrows()]))  # fmt: skip
     if charts:
-        w("![Reżim](inventory-rezim.png)\n")
+        w(f"![Reżim]({prefix}-rezim.png)\n")
 
     # --- 6. pokrycie wpisów
     w("## 6. Pokrycie wpisów\n")
@@ -1549,7 +1590,8 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
       "czas z `date`, a bez niego z `dateString`.")
     w("- Deduplikacja (TRENING.md 11 J0.2): ten sam czas i to samo urządzenie raz; główne źródło doby to urządzenie z największą liczbą odczytów i "
       "zostaje w całości; odczyt innego urządzenia zostaje tylko w przerwie głównego od 7,5 min (brak co najmniej jednego odczytu) i dalej niż ±2,5 min "
-      "od odczytu już przyjętego. Odczyty tego samego urządzenia blisko siebie zostają.")
+      "od odczytu już przyjętego. Wcześniej reguła A: odczyt tego samego urządzenia bliżej niż połowa odstępu sensora (Dexcom 2,5 min, pozostałe "
+      "30 s) od odczytu już przyjętego odpada, zostaje wcześniejszy (w kolejności czasu „wiadomo od”).")
     w("- Epizod (poziom 1 < 70, poziom 2 < 54 mg/dL): początek przy pierwszym odczycie poniżej progu, po którym odczyty zostają poniżej przez co najmniej "
       "15 min bez przerwy dłuższej niż 10 min; każdy odczyt reprezentuje swój nominalny odstęp (przy co 5 min wystarczą 3 kolejne odczyty); przy danych "
       "co 1 min co najmniej 12 z 15 minut ma odczyt. Koniec: pierwszy odczyt na poziomie progu, po którym tak samo zostają 15 min. Przerwa dłuższa niż "
@@ -1592,6 +1634,8 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
         "opoznienia_wzgledem_odniesienia": delays,
         "grupa_abc": {"glowna": main_group, "udzialy": gsum, "miesiace": groups.to_dict("records")},
         "model_insuliny": mi,
+        "czyszczenie_cgm": cleaning.to_dict("records"),
+        "do_dnia": until_day,
         "odniesienie": (ref or {}).get("osoba"),
     }
     return "\n".join(out) + "\n", summary
@@ -1605,12 +1649,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--zrodlo-env", type=Path, help="plik z GHML_SOURCE_DB do kontroli, że raport nie zawiera subdomeny")
     ap.add_argument("--bez-wykresow", action="store_true")
     ap.add_argument("--porownaj-z", help="pseudonim osoby odniesienia (jej inventory.json i known_at.json, bez danych surowych)")
+    ap.add_argument("--do-dnia", help="tylko dane do tego dnia włącznie (RRRR-MM-DD, Europe/Warsaw, po czasie zdarzenia); wynik do inventory-do-<dzień>.*")
     args = ap.parse_args(argv)
 
     person_dir = args.dane / args.osoba
-    L = load(person_dir)
+    until = day_end_ms(args.do_dnia) if args.do_dnia else None
+    prefix = f"inventory-do-{args.do_dnia}" if args.do_dnia else "inventory"
+    L = load(person_dir, until)
     md, summary = build_report(args.osoba, L, person_dir, args.wojewodztwo, charts=not args.bez_wykresow,
-                               reference=(args.dane / args.porownaj_z) if args.porownaj_z else None)  # fmt: skip
+                               reference=(args.dane / args.porownaj_z) if args.porownaj_z else None, prefix=prefix, until_day=args.do_dnia)  # fmt: skip
     env_path = args.zrodlo_env or (args.dane / "_lokalne" / f"{args.osoba}.env")
     if env_path.exists():
         env = read_env_file(env_path)
@@ -1621,10 +1668,10 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("raport zawiera zakazane słowo (subdomenę albo imię); nic nie zapisano")
     else:
         print("UWAGA: brak pliku z nazwą bazy źródłowej, raport nie został sprawdzony pod kątem subdomeny")
-    (person_dir / "inventory.md").write_text(md, encoding="utf-8")
-    (person_dir / "inventory.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=str) + "\n", encoding="utf-8")
+    (person_dir / f"{prefix}.md").write_text(md, encoding="utf-8")
+    (person_dir / f"{prefix}.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=str) + "\n", encoding="utf-8")
     e = summary["epizody"]
-    print(f"Gotowe: {person_dir / 'inventory.md'} (okres {summary['okres'][0]} – {summary['okres'][1]}, epizody poziomu 1: {e['l1']}, poziomu 2: {e['l2']})")
+    print(f"Gotowe: {person_dir / (prefix + '.md')} (okres {summary['okres'][0]} – {summary['okres'][1]}, epizody poziomu 1: {e['l1']}, poziomu 2: {e['l2']})")
     return 0
 
 

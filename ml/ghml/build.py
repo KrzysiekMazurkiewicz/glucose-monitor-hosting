@@ -69,7 +69,7 @@ def labels(prep: Prepared, grid_t: np.ndarray, *, horizon_ms: int = 30 * MIN, da
     """Etykiety z pełnych (ale nie dalej niż `data_end_ms`) odczytów po deduplikacji: Z1, Z4, nieznany wynik, maska epizodów.
     `regime_days`: dni zmian reżimu z konfiguracji (`zmiany_rezimu`), dopisywane do wykrytych z danych."""
     c = prep.cgm if data_end_ms is None else prep.cgm[prep.cgm["t"] <= data_end_ms]
-    d = nz.dedup_cgm(c[["t", "sgv", "src"]])
+    d = nz.dedup_cgm(c[["t", "sgv", "src", "known", "src_class"]])
     t, v = d["t"].to_numpy(dtype="int64"), d["sgv"].to_numpy(dtype=float)
     cad = nz.cadence_minutes(d)
     eps1 = find_episodes(t, v, cad, threshold=LEVEL1)

@@ -237,7 +237,7 @@ def ml_scores(ds: pd.DataFrame, per: list, kinds=("lightgbm", "logistyczna", "pr
 # --- ocena ----------------------------------------------------------------------------------------------------------
 
 def make_ctx(prep, ds: pd.DataFrame, dev_end: int, b0) -> ev.EvalCtx:
-    d = nz.dedup_cgm(prep.cgm[prep.cgm["t"] <= dev_end][["t", "sgv", "src"]])
+    d = nz.dedup_cgm(prep.cgm[prep.cgm["t"] <= dev_end][["t", "sgv", "src", "known", "src_class"]])
     t, v = d["t"].to_numpy(dtype="int64"), d["sgv"].to_numpy(dtype=float)
     cad = nz.cadence_minutes(d)
     tr = prep.tr[(prep.tr["t"] <= dev_end) & ~prep.tr["dup"]] if not prep.tr.empty else prep.tr
