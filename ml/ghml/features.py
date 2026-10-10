@@ -14,7 +14,8 @@ from functools import lru_cache
 import numpy as np
 import pandas as pd
 
-from ghml.asof import CGM_MAX_AGE_MS, CgmView, LoopView, TreatmentsView
+from ghml import baselines as bl
+from ghml.asof import CGM_MAX_AGE_MS, CgmView, InsulinView, LoopView, TreatmentsView, basal_rel_at, last_known
 from ghml.normalize import MIN_MS, TZ, is_night_hour
 
 DAY_MS = 86_400_000
@@ -199,7 +200,110 @@ def profile_features(view: TreatmentsView, now: int) -> dict:
     return out
 
 
-def features_at(now: int, cgm: CgmView, loop: LoopView, tr: TreatmentsView, src_class: dict | None = None) -> dict:
+EXTRA_KEYS = ("insulin_peak_min", "insulin_dia_min", "bolus_normal_30m", "bolus_normal_60m", "bolus_normal_120m", "carbs_30m", "carbs_60m",
+              "carbs_120m", "smb_60m", "zero_basal_min_30", "basal_rel", "site_age_h", "sensor_age_h", "sensor_first2h", "b3_uls_min_to_55",
+              "b5_pred_min30")  # fmt: skip
+SENSOR_FIRST_H = 2.0
+ULS_LEVEL, ULS_CAP_MIN = 55.0, 60.0
+
+
+def _age_h(tr: TreatmentsView, kind: str, now: int) -> float:
+    t, known = tr.events[kind]
+    i = last_known(t, known, now, now)
+    return (now - int(t[i])) / 3_600_000 if i >= 0 else np.nan
+
+
+def _zero_basal_min(tr: TreatmentsView, now: int, span_ms: int = 30 * MIN_MS) -> float:
+    """Minuty zerowej bazy tymczasowej w [now − 30 min, now]; każda baza trwa do końca albo do następnej znanej bazy."""
+    t, known, end, _rate, _pct, zero = tr.events["temp_basal"]
+    lo = np.searchsorted(t, now - span_ms - 24 * 3_600_000, side="left")
+    hi = np.searchsorted(t, now, side="right")
+    sel = np.arange(lo, hi)[known[lo:hi] <= now]
+    if not sel.size:
+        return 0.0
+    st, en, z = t[sel], end[sel].copy(), zero[sel]
+    en[:-1] = np.minimum(en[:-1], st[1:])
+    overlap = np.clip(np.minimum(en, now) - np.maximum(st, now - span_ms), 0, None)
+    return float(overlap[z].sum()) / MIN_MS
+
+
+def b3_uls_min_to_55(cgm: float, slope15: float) -> float:
+    """Minuty do 55 mg/dL z prognozy liniowej (nachylenie z 15 min), obcięte na 60; 60 = nie osiąga (TRENING.md 4)."""
+    if np.isnan(cgm) or np.isnan(slope15):
+        return np.nan
+    if cgm <= ULS_LEVEL:
+        return 0.0
+    return float(min((ULS_LEVEL - cgm) / slope15, ULS_CAP_MIN)) if slope15 < 0 else ULS_CAP_MIN
+
+
+def b5_pred_min30(cgm: CgmView, loop: LoopView, now: int) -> float:
+    """Minimum krzywych IOB, COB i UAM AAPS w (now, now + 30 min], kotwica w ostatnim odczycie ≤ `suggested.timestamp`
+    znanym w chwili now, po korekcie o (ten odczyt − `suggested.bg`); decyzja nie starsza niż 10 min (jak B5 w etapie 2)."""
+    rec = loop.at(now)
+    if rec is None:
+        return np.nan
+    sug_ts = int(rec["sug_ts"])
+    j = last_known(cgm.t, cgm.known, sug_ts, now)
+    if j < 0:
+        return np.nan
+    bg = rec.get("bg")
+    off = float(cgm.v[j]) - float(bg) if bg is not None and not np.isnan(bg) else np.nan
+    curves = {c: rec.get(f"curve_{c}") for c in ("iob", "cob", "uam")}
+    return bl.b5_horizon_min(curves, sug_ts, int(cgm.t[j]), now, off, variant="min")
+
+
+def extra_features(now: int, cgm: CgmView, loop: LoopView, tr: TreatmentsView, ins: InsulinView | None, base: dict) -> dict:
+    """Cechy „do dodania” z TRENING.md 4 (etap B); `base` to już policzone cechy CGM i profilu w chwili now."""
+    out = dict.fromkeys(EXTRA_KEYS, np.nan)
+    c = tr.cols
+    for mins in (30, 60, 120):
+        w = tr.window(now, mins * MIN_MS)
+        out[f"bolus_normal_{mins}m"] = float(np.nansum(c["bolus_normal"][w])) if w.size else 0.0
+        out[f"carbs_{mins}m"] = float(np.nansum(c["carbs"][w])) if w.size else 0.0
+        if mins == 60:
+            out["smb_60m"] = float(np.nansum(c["bolus_smb"][w])) if w.size else 0.0
+    out["zero_basal_min_30"] = _zero_basal_min(tr, now)
+    out["basal_rel"] = basal_rel_at(tr, now, now)
+    out["site_age_h"], out["sensor_age_h"] = _age_h(tr, "site_change", now), _age_h(tr, "sensor_change", now)
+    out["sensor_first2h"] = bool(out["sensor_age_h"] < SENSOR_FIRST_H)
+    out["b3_uls_min_to_55"] = b3_uls_min_to_55(base["cgm"], base["slope15"])
+    out["b5_pred_min30"] = b5_pred_min30(cgm, loop, now)
+    # model insuliny (TRENING.md 4): szczyt z konfiguracji AAPS, DIA z profilu obowiązującego; nowsze `icfg` bolusa wygrywa
+    peak_t, peak = ins.at(now) if ins is not None else (None, np.nan)
+    p = tr.profile_at(now)
+    dia_t = int(tr.prof_t[last_known(tr.prof_t, tr.prof_known, now, now)]) if p is not None else None
+    dia = p["dia_h"] * 60 if p is not None and "dia_h" in p else np.nan
+    it, ik, ipeak, idia = tr.events["icfg"]
+    k = last_known(it, ik, now, now)
+    if k >= 0:
+        if not np.isnan(ipeak[k]) and (peak_t is None or it[k] >= peak_t):
+            peak = float(ipeak[k])
+        if not np.isnan(idia[k]) and (dia_t is None or it[k] >= dia_t):
+            dia = float(idia[k])
+    out["insulin_peak_min"], out["insulin_dia_min"] = peak, dia
+    return out
+
+
+TIME_KEYS = ("hour_sin", "hour_cos", "dow", "weekend", "holiday", "night")
+MODEL_FEATURES = TIME_KEYS + CGM_KEYS + LOOP_KEYS + TR_KEYS + PROFILE_KEYS + EXTRA_KEYS
+EXCLUDED = ("t", "z1", "z1_poziom2", "w_epizodzie", "po_zmianie_rezimu", "wiersz_treningowy", "fald", "poziom_faldu", "czesc", "sensor", "sensor_g7")
+EXCLUDED_PREFIXES = ("y_", "z4_", "wynik_nieznany", "wiersz_treningowy")
+
+
+def is_excluded(col: str) -> bool:
+    """Kolumny, które nigdy nie trafiają do macierzy cech (TRENING.md 4: etykiety, maski, podział, sensor, czas `t`)."""
+    return col in EXCLUDED or col.startswith(EXCLUDED_PREFIXES)
+
+
+def feature_matrix(df: pd.DataFrame, keys=MODEL_FEATURES) -> pd.DataFrame:
+    """Macierz cech dla modeli: wyłącznie kolumny z list cech; kolumna z listy wykluczeń to błąd."""
+    bad = [k for k in keys if is_excluded(k)]
+    if bad:
+        raise ValueError(f"kolumny wykluczone w macierzy cech: {bad}")
+    return df[list(keys)].astype(float)
+
+
+def features_at(now: int, cgm: CgmView, loop: LoopView, tr: TreatmentsView, src_class: dict | None = None, ins: InsulinView | None = None) -> dict:
     f = {"t": now, **time_features(now), **cgm_features(cgm, now)}
     f.update(loop_features(loop, now, f["cgm"]))
     f.update(treatment_features(tr, now))
@@ -208,11 +312,13 @@ def features_at(now: int, cgm: CgmView, loop: LoopView, tr: TreatmentsView, src_
         tt, _ = cgm.window(now, DAY_MS)
         last_src = cgm.src[np.searchsorted(cgm.t, tt[-1])] if tt.size else None
         f["sensor"] = src_class.get(last_src, "brak") if last_src is not None else "brak"
+    f.update(extra_features(now, cgm, loop, tr, ins, f))
     return f
 
 
-def build_features(grid_t: np.ndarray, cgm: CgmView, loop: LoopView, tr: TreatmentsView, src_class: dict | None = None) -> pd.DataFrame:
-    return pd.DataFrame([features_at(int(t), cgm, loop, tr, src_class) for t in grid_t])
+def build_features(grid_t: np.ndarray, cgm: CgmView, loop: LoopView, tr: TreatmentsView, src_class: dict | None = None,
+                   ins: InsulinView | None = None) -> pd.DataFrame:  # fmt: skip
+    return pd.DataFrame([features_at(int(t), cgm, loop, tr, src_class, ins) for t in grid_t])
 
 
 # --- sekwencje dla sieci (TCN): 2 h po 5 min, tylko dokumenty znane w chwili t ----------------------------------------

@@ -39,9 +39,7 @@ IMPORT_MIN_DOCS, IMPORT_MIN_SPAN = 50, DAY  # paczka z czasami zdarzeń rozrzuco
 BACKLOG_MIN_DOCS, BACKLOG_MIN_SPAN = 20, HOUR  # od godziny do doby: zaległa wysyłka (prawdziwe opóźnienie)
 LATE_MONTH_MEDIAN_MIN = 60  # miesiąc z medianą opóźnienia powyżej 1 h (PLAN 2.2 pkt 2)
 CHANGE_PERSIST_DAYS = 3  # zmiana reżimu liczy się, gdy nowa wartość trzyma się co najmniej 3 dni
-# AAPS `configuration.insulin` (InsulinType) → nazwa i szczyt działania w min (TRENING.md 4); Free-Peak: szczyt z ustawienia
-INSULIN_MODELS = {-1: ("nieznany", None), 0: ("Fast-Acting (stary model)", None), 1: ("Fast-Acting Prolonged (stary model)", None),
-                  2: ("Rapid-Acting Oref", 75.0), 3: ("Ultra-Rapid Oref", 55.0), 4: ("Free-Peak Oref", None), 5: ("Lyumjev", 45.0)}  # fmt: skip
+INSULIN_MODELS = nz.INSULIN_MODELS
 INSULIN_FILL_DAYS = 7  # dni bez `configuration` dziedziczą model z poprzedniego dnia najwyżej przez tydzień
 
 CUT_MIN_CONFIRM_MONTHS, CUT_MIN_CONFIRM_L1, CUT_MIN_DEV_MONTHS = 6, 50, 6

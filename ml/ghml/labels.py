@@ -206,6 +206,24 @@ def z1_labels(grid_t: np.ndarray, eps: list[Episode], *, horizon_ms: int = H_MS)
     return (hi > lo).astype("int8")
 
 
+H_CLASS_EDGES_MIN = (15, 30, 45, 60)  # y_h0..y_h3: początek epizodu w (t, t+15], (t+15, t+30], (t+30, t+45], (t+45, t+60]
+
+
+def horizon_classes(grid_t: np.ndarray, eps: list[Episode]) -> np.ndarray:
+    """Etykiety y_h0..y_h3 i y_brak (TRENING.md 3) jako macierz wiersze × 5: klasa pierwszego początku epizodu po chwili t
+    według przedziałów 15-minutowych do 60 min, a bez takiego początku y_brak. Dokładnie jedna klasa = 1."""
+    g = np.asarray(grid_t, dtype="int64")
+    s = episode_starts(eps)
+    out = np.zeros((g.size, len(H_CLASS_EDGES_MIN) + 1), dtype="int8")
+    i = np.searchsorted(s, g, side="right")
+    lead = np.where(i < s.size, s[np.minimum(i, max(s.size - 1, 0))] - g if s.size else 0, np.iinfo("int64").max)
+    cls = np.full(g.size, len(H_CLASS_EDGES_MIN))
+    for k, edge in reversed(list(enumerate(H_CLASS_EDGES_MIN))):
+        cls = np.where(lead <= edge * MIN_MS, k, cls)
+    out[np.arange(g.size), cls] = 1
+    return out
+
+
 def in_episode(grid_t: np.ndarray, eps: list[Episode]) -> np.ndarray:
     """Chwile od początku epizodu do potwierdzenia jego końca (PLAN 2.5); bez znanego końca: do ostatniego odczytu poniżej + 30 min."""
     out = np.zeros(grid_t.size, dtype=bool)

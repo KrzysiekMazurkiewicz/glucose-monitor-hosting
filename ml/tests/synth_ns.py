@@ -71,4 +71,23 @@ def make_docs(seed: int = 7) -> dict[str, list[dict]]:
                        "openaps": {"suggested": {**sug, "carbsReq": 12, "carbsReqWithin": 30}}})  # fmt: skip
         if i % 12 == 0:
             ds.append({"_id": oid(t + 50_000, next(n)), "created_at": iso(t + 50_000), "device": "openaps://x", "uploaderBattery": 77})
+        # etap B (TRENING.md 4): bazy tymczasowe co 30 min (co czwarta zerowa, jedna wysłana 2 h później), wymiany wkłucia
+        # i sensora (sensor zgłoszony 3 h po fakcie), konfiguracja AAPS co godzinę (od i = 400 Ultra-Rapid, pierwsza taka
+        # wysłana 2 h później) i bolus z `icfg` (AAPS 4.0+)
+        if i % 6 == 0 and i >= 12 * 12:
+            zero = i % 24 == 0
+            tb_known = t + (2 * HOUR if i == 300 else 30_000)
+            treatments.append({"_id": oid(tb_known, next(n)), "eventType": "Temp Basal", "created_at": iso(t), "duration": 30,
+                               "absolute": 0 if zero else 0.4, "rate": 0 if zero else 0.4, "percent": -100 if zero else -50})  # fmt: skip
+        if i in (180, 260):
+            ev = "Site Change" if i == 180 else "Sensor Change"
+            treatments.append({"_id": oid(t + (3 * HOUR if i == 260 else 60_000), next(n)), "eventType": ev, "created_at": iso(t)})
+        if i % 12 == 6:
+            model = 3 if i >= 400 else 2
+            ck = t + (2 * HOUR if i == 402 else 45_000)
+            ds.append({"_id": oid(ck, next(n)), "created_at": iso(t), "device": "openaps://x",
+                       "configuration": {"insulin": model, "insulinConfiguration": {}, "version": "3.3.1.2"}})  # fmt: skip
+        if i == 500:
+            treatments.append({"_id": oid(t + 30_000, next(n)), "eventType": "Correction Bolus", "insulin": 1.0, "created_at": iso(t), "type": "NORMAL",
+                               "icfg": {"insulinLabel": "Lyumjev", "insulinPeakTime": 45 * MIN_MS, "insulinEndTime": 6 * HOUR}})  # fmt: skip
     return {"entries": entries, "treatments": treatments, "devicestatus": ds}

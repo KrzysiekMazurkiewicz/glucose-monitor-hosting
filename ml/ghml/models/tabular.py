@@ -13,18 +13,16 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
-from ghml.features import CGM_KEYS, LOOP_KEYS
+from ghml.features import CGM_KEYS, LOOP_KEYS, TIME_KEYS
 
-TIME_KEYS = ("hour_sin", "hour_cos", "dow", "weekend", "holiday", "night")
-MVP_FEATURES = TIME_KEYS + tuple(k for k in CGM_KEYS if k != "cgm_age_min") + ("cgm_age_min",) + LOOP_KEYS + ("sensor_g7",)
+# sensor (G6/G7) nie jest cechą, tylko podziałem wyników (TRENING.md 4: `sensor_g7` usunięta w etapie B)
+MVP_FEATURES = TIME_KEYS + tuple(k for k in CGM_KEYS if k != "cgm_age_min") + ("cgm_age_min",) + LOOP_KEYS
 MIN_LEAF = 200
 L2 = 5.0
 
 
 def matrix(df: pd.DataFrame) -> pd.DataFrame:
-    x = df.reindex(columns=[c for c in MVP_FEATURES if c != "sensor_g7"]).astype(float)
-    x["sensor_g7"] = (df["sensor"] == "dexcom-g7").astype(float) if "sensor" in df else 0.0
-    return x[list(MVP_FEATURES)]
+    return df.reindex(columns=list(MVP_FEATURES)).astype(float)
 
 
 def _monotone(cols, signs: dict) -> list[int]:

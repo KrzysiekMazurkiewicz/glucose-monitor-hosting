@@ -1,9 +1,12 @@
-"""Zbiór danych w wersji 1 (ml/PLAN.md 10, etap 1): surowe → normalizacja → wartości w chwili t → etykiety → cechy.
+"""Zbiór danych w wersji 2 (TRENING.md 7, etap B): surowe → normalizacja → wartości w chwili t → etykiety → cechy.
 
 Wynik w ml/data/<osoba>/:
   known_at.json             zamrożone przedziały importu i opóźnienia (95. percentyl po imporcie), PLAN 2.3, wariant B
-  dataset-v1.parquet        siatka 5 min części rozwojowej: cechy, etykiety, znaczniki, fałd
-  dataset-v1.json           skrót sha256, liczby wierszy i kolumn, parametry, wersja kodu
+  dataset-v2.parquet        siatka 5 min części rozwojowej: cechy (z „do dodania” z TRENING.md 4), etykiety y_* (TRENING.md 3),
+                            maski na horyzont, znaczniki, fałd
+  dataset-v2.json           skrót sha256, liczby wierszy, kolumn, etykiet i epizodów na miesiąc, parametry, wersja kodu
+Plików dataset-v1*.parquet (etap 1 i kod v4) build.py nigdy nie zapisuje. Okien TCN zbiór nie przechowuje: liczy je
+`asof.window_at(t)` w chwili uczenia.
 Część rozwojowa kończy się na `data_end_ms` (PLAN 2.6 v4: 2026-10-09 23:59:59 Europe/Warsaw, granica dzienna z konfiguracji;
 u osoby 2 koniec miesięcy kalibracji, 2026-03-31). Odcięcie jest filtrem po czasie zdarzenia w kodzie: surowe dokumenty
 z późniejszym zdarzeniem odpadają przed jakimkolwiek liczeniem (także `known_at.json`), potem `cut_prepared`, koniec siatki
@@ -28,16 +31,20 @@ import numpy as np
 import pandas as pd
 
 from ghml import normalize as nz
-from ghml.asof import CgmView, LoopView, TreatmentsView, grid
+from ghml.asof import CgmView, InsulinView, LoopView, TreatmentsView, grid
 from ghml.export import DATA_ROOT, ML_DIR
 from ghml.features import build_features
-from ghml.labels import LEVEL1, LEVEL2, find_episodes, in_episode, regime_change_flag, unknown_outcome, value_at, z1_labels
+from ghml.labels import (LEVEL1, LEVEL2, find_episodes, horizon_classes, in_episode, regime_change_flag, unknown_outcome, value_at,
+                         z1_labels)  # fmt: skip
 from ghml.splits import RETRO, Split, day_start_ms, load_config
 
 MIN = 60_000
 COLLECTIONS = ("entries", "treatments", "devicestatus")
 RETRO_TAG = "kandydaci-osoba2"
 RETRO_FILE = "dataset-v2-potwierdzenie.parquet"
+DATASET_FILE = "dataset-v2.parquet"
+H_CLASSES = ("y_h0", "y_h1", "y_h2", "y_h3", "y_brak")
+D_SCALE = 50.0  # y_d30, y_d60: zmiana cukru / 50 mg/dL (TRENING.md 3)
 
 
 @dataclass
@@ -50,6 +57,7 @@ class Prepared:
     loop_view: LoopView
     tr_view: TreatmentsView
     src_class: dict
+    ins_view: InsulinView | None = None
 
 
 def prepare(entries, treatments, devicestatus, policy: nz.KnownAtPolicy) -> Prepared:
@@ -57,32 +65,56 @@ def prepare(entries, treatments, devicestatus, policy: nz.KnownAtPolicy) -> Prep
     tr = nz.normalize_treatments(treatments, policy)
     loop, other = nz.normalize_devicestatus(devicestatus, policy)
     return Prepared(cgm, tr, loop, other, CgmView.from_frame(cgm), LoopView.from_frame(loop), TreatmentsView.from_frame(tr),
-                    dict(zip(cgm["src"], cgm["src_class"])))  # fmt: skip
+                    dict(zip(cgm["src"], cgm["src_class"])), InsulinView.from_frame(other))  # fmt: skip
 
 
 def features(prep: Prepared, grid_t: np.ndarray) -> pd.DataFrame:
-    return build_features(grid_t, prep.cgm_view, prep.loop_view, prep.tr_view, prep.src_class)
+    return build_features(grid_t, prep.cgm_view, prep.loop_view, prep.tr_view, prep.src_class, prep.ins_view)
 
 
-def labels(prep: Prepared, grid_t: np.ndarray, *, horizon_ms: int = 30 * MIN, data_end_ms: int | None = None,
-           regime_days=()) -> pd.DataFrame:  # fmt: skip
-    """Etykiety z pełnych (ale nie dalej niż `data_end_ms`) odczytów po deduplikacji: Z1, Z4, nieznany wynik, maska epizodów.
-    `regime_days`: dni zmian reżimu z konfiguracji (`zmiany_rezimu`), dopisywane do wykrytych z danych."""
+def cleaned_episodes(prep: Prepared, data_end_ms: int | None = None):
+    """Oczyszczony strumień CGM (TRENING.md 11 J0.2) do `data_end_ms` i epizody poziomu 1 i 2: (strumień, t, v, eps1, eps2)."""
     c = prep.cgm if data_end_ms is None else prep.cgm[prep.cgm["t"] <= data_end_ms]
     d = nz.dedup_cgm(c[["t", "sgv", "src", "known", "src_class"]])
     t, v = d["t"].to_numpy(dtype="int64"), d["sgv"].to_numpy(dtype=float)
     cad = nz.cadence_minutes(d)
-    eps1 = find_episodes(t, v, cad, threshold=LEVEL1)
-    eps2 = find_episodes(t, v, cad, threshold=LEVEL2)
+    return d, t, v, find_episodes(t, v, cad, threshold=LEVEL1), find_episodes(t, v, cad, threshold=LEVEL2)
+
+
+def labels(prep: Prepared, grid_t: np.ndarray, *, horizon_ms: int = 30 * MIN, data_end_ms: int | None = None,
+           regime_days=()) -> pd.DataFrame:  # fmt: skip
+    """Etykiety z pełnych (ale nie dalej niż `data_end_ms`) odczytów po czyszczeniu: Z1, Z4, nieznany wynik (45 i 75 min),
+    maska epizodów, klasy horyzontu y_h0..y_h3 i y_brak (TRENING.md 3). `regime_days`: dni zmian reżimu z konfiguracji
+    (`zmiany_rezimu`), dopisywane do wykrytych z danych."""
+    d, t, v, eps1, eps2 = cleaned_episodes(prep, data_end_ms)
     cls = d["src"].map(prep.src_class).fillna("brak")
     day_class = cls[d["main"].to_numpy()].groupby(d.loc[d["main"], "day"].to_numpy()).agg(lambda x: x.mode().iloc[0])
     unknown = unknown_outcome(grid_t, t, horizon_ms=horizon_ms)
-    return pd.DataFrame({
+    out = pd.DataFrame({
         "z1": z1_labels(grid_t, eps1, horizon_ms=horizon_ms), "z1_poziom2": z1_labels(grid_t, eps2, horizon_ms=horizon_ms),
         "z4_30": value_at(grid_t, t, v, 30 * MIN), "z4_60": value_at(grid_t, t, v, 60 * MIN),
         "wynik_nieznany": unknown, "w_epizodzie": in_episode(grid_t, eps1),
-        "po_zmianie_rezimu": regime_change_flag(grid_t, t, day_class, extra_ms=[day_start_ms(str(d)) for d in regime_days]),
+        "po_zmianie_rezimu": regime_change_flag(grid_t, t, day_class, extra_ms=[day_start_ms(str(x)) for x in regime_days]),
+        "wynik_nieznany_75": unknown_outcome(grid_t, t, horizon_ms=60 * MIN),
     })  # fmt: skip
+    h = horizon_classes(grid_t, eps1)
+    for k, name in enumerate(H_CLASSES):
+        out[name] = h[:, k]
+    return out
+
+
+def targets(df: pd.DataFrame) -> pd.DataFrame:
+    """Etykiety i maski z TRENING.md 3, które potrzebują cech (bieżącego `cgm`): y_z1, y_z4_*, y_d30, y_d60 (zmiana / 50),
+    wynik_nieznany_45 (= wynik_nieznany) i wiersze treningowe głowic 45 i 75 min: poza epizodem i jego potwierdzeniem końca,
+    wynik znany w horyzoncie, odczyt CGM nie starszy niż 10 min (`cgm` istnieje) i `cgm` ≥ 70."""
+    cgm = df["cgm"].astype(float)
+    ok = ~df["w_epizodzie"].astype(bool) & cgm.notna() & (cgm >= 70)
+    return pd.DataFrame({
+        "y_z1": df["z1"], "y_z4_30": df["z4_30"], "y_z4_60": df["z4_60"],
+        "y_d30": (df["z4_30"] - cgm) / D_SCALE, "y_d60": (df["z4_60"] - cgm) / D_SCALE,
+        "wynik_nieznany_45": df["wynik_nieznany"].astype(bool),
+        "wiersz_treningowy_45": ok & ~df["wynik_nieznany"].astype(bool), "wiersz_treningowy_75": ok & ~df["wynik_nieznany_75"].astype(bool),
+    }, index=df.index)  # fmt: skip
 
 
 def cut_prepared(prep: Prepared, data_end_ms: int) -> Prepared:
@@ -91,7 +123,8 @@ def cut_prepared(prep: Prepared, data_end_ms: int) -> Prepared:
         return df if df is None or df.empty or "t" not in df else df[df["t"] <= data_end_ms].reset_index(drop=True)
 
     cgm, tr, loop, other = cut(prep.cgm), cut(prep.tr), cut(prep.loop), cut(prep.other)
-    return Prepared(cgm, tr, loop, other, CgmView.from_frame(cgm), LoopView.from_frame(loop), TreatmentsView.from_frame(tr), prep.src_class)
+    return Prepared(cgm, tr, loop, other, CgmView.from_frame(cgm), LoopView.from_frame(loop), TreatmentsView.from_frame(tr), prep.src_class,
+                    InsulinView.from_frame(other))  # fmt: skip
 
 
 def dev_grid(prep: Prepared, split: Split) -> np.ndarray:
@@ -170,10 +203,21 @@ def frame(person: str, data_root: Path = DATA_ROOT, *, retro: bool = False, log=
         for f, _train, ev in split.fold_masks(g):
             df.loc[ev, "fald"] = f
     df["poziom_faldu"] = df["fald"].map({f: split.fold_level(f) for f in split.folds}).fillna("")
-    df["wiersz_treningowy"] = ~df["w_epizodzie"] & ~df["wynik_nieznany"] & df["cgm"].notna()
+    df["wiersz_treningowy"] = ~df["w_epizodzie"] & ~df["wynik_nieznany"] & df["cgm"].notna()  # dawna maska Z1 (etap 2)
+    df = pd.concat([df, targets(df)], axis=1)
     assert set(df["czesc"]) <= ({RETRO} if retro else {"rozwojowe", ""}), "w zbiorze jest inna część podziału"
+    assert not df.columns.duplicated().any(), "powtórzone nazwy kolumn"
     syn = {k: float(np.mean(v)) if len(v) else None for k, v in (("entries", prep.cgm["synthetic"]), ("treatments", prep.tr["synthetic"]), ("devicestatus", prep.loop["synthetic"]))}
-    return df, {"cfg": cfg, "split": split, "end_ms": end, "known_at": ka, "known_at_nowe": ka_new, "syntetyczne": syn}
+    _, _, _, eps1, eps2 = cleaned_episodes(prep, end)
+    lo = int(g.min())
+    per_month: dict[str, dict[str, int]] = {}
+    for level, eps in (("l1", eps1), ("l2", eps2)):
+        for e in eps:
+            if e.start_ms >= lo:
+                m = dt.datetime.fromtimestamp(e.start_ms / 1000, nz.TZ).strftime("%Y-%m")
+                per_month.setdefault(m, {"l1": 0, "l2": 0})[level] += 1
+    return df, {"cfg": cfg, "split": split, "end_ms": end, "known_at": ka, "known_at_nowe": ka_new, "syntetyczne": syn,
+                "epizody_na_miesiac": dict(sorted(per_month.items()))}  # fmt: skip
 
 
 def build(person: str, data_root: Path = DATA_ROOT, log=print, *, retro: bool = False) -> dict:
@@ -184,7 +228,8 @@ def build(person: str, data_root: Path = DATA_ROOT, log=print, *, retro: bool = 
     pdir = data_root / person
     if info["known_at_nowe"]:
         (pdir / "known_at.json").write_text(json.dumps(ka, indent=1) + "\n", encoding="utf-8")
-    out = pdir / (RETRO_FILE if retro else "dataset-v1.parquet")
+    out = pdir / (RETRO_FILE if retro else DATASET_FILE)
+    assert not out.name.startswith("dataset-v1"), "zbiorów dataset-v1* build.py nie nadpisuje"
     df.to_parquet(out, index=False)
     sha = hashlib.sha256(out.read_bytes()).hexdigest()
     parts = {"rozwojowe": list(split.dev), "rozwojowe_do_dnia": split.dev_to_day, "data_end_ms": split.data_end_ms,
@@ -196,6 +241,10 @@ def build(person: str, data_root: Path = DATA_ROOT, log=print, *, retro: bool = 
         "wiersze": len(df), "kolumny": list(df.columns), "czesc_budowana": RETRO if retro else "rozwojowe", "czesci": parts,
         "faldy": {f: split.fold_level(f) for f in split.folds} if not retro else {}, "max_t_ms": int(df["t"].max()) if "t" in df else None,
         "wiersze_treningowe": int(df["wiersz_treningowy"].sum()), "z1_dodatnie": int(df.loc[df["wiersz_treningowy"], "z1"].sum()),
+        "wiersze_treningowe_45": int(df["wiersz_treningowy_45"].sum()), "wiersze_treningowe_75": int(df["wiersz_treningowy_75"].sum()),
+        "etykiety_dodatnie": {"y_z1 (wiersze 45)": int(df.loc[df["wiersz_treningowy_45"], "y_z1"].sum()),
+                              **{f"{h} (wiersze 75)": int(df.loc[df["wiersz_treningowy_75"], h].sum()) for h in H_CLASSES}},
+        "epizody_na_miesiac": info["epizody_na_miesiac"],
         "known_at": ka, "udzial_syntetycznych_known_at": info["syntetyczne"],
         "manifest_eksportu_sha256": hashlib.sha256((pdir / "manifest.json").read_bytes()).hexdigest(),
         "commit_kodu": subprocess.run(["git", "-C", str(ML_DIR), "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True).stdout.strip(),
@@ -205,15 +254,16 @@ def build(person: str, data_root: Path = DATA_ROOT, log=print, *, retro: bool = 
 
 
 def compare(person: str, ref: Path, data_root: Path = DATA_ROOT, log=print) -> list[str]:
-    """Bramka regresji: zbiór liczony w pamięci kontra zapisany plik; lista różniących się kolumn (pusta = bit w bit)."""
+    """Bramka regresji (TRENING.md 7, etap B): zbiór liczony w pamięci kontra zapisany plik. Każda kolumna zapisanego pliku
+    musi istnieć i być równa bit w bit (te same wiersze); nowe kolumny są dozwolone. Zwraca listę różnic (pusta = zgodne)."""
     df, _ = frame(person, data_root, log=log)
     old = pd.read_parquet(ref)
     if len(df) != len(old):
         return [f"wiersze: {len(df)} zamiast {len(old)}"]
-    bad = [f"kolumny: {sorted(set(df.columns) ^ set(old.columns))}"] if set(df.columns) != set(old.columns) else []
-    if not bad and list(df.columns) != list(old.columns):
-        bad.append("kolejność kolumn")
+    missing = [c for c in old.columns if c not in df]
+    bad = [f"brak kolumn: {missing}"] if missing else []
     bad += [c for c in old.columns if c in df and not df[c].reset_index(drop=True).equals(old[c])]
+    log(f"  porównane kolumny: {len(old.columns) - len(missing)}, nowe: {len(set(df.columns) - set(old.columns))}")
     return bad
 
 

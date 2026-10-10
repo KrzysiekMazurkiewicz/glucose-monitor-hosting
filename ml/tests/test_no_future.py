@@ -35,7 +35,7 @@ def same(a: dict, b: dict) -> bool:
 
 
 def feats(prep, t):
-    return features_at(t, prep.cgm_view, prep.loop_view, prep.tr_view, prep.src_class)
+    return features_at(t, prep.cgm_view, prep.loop_view, prep.tr_view, prep.src_class, prep.ins_view)
 
 
 def known(doc, coll):
@@ -58,6 +58,13 @@ def modify(doc: dict) -> dict:
     iob = (d.get("openaps") or {}).get("iob")
     if isinstance(iob, dict) and "iob" in iob:
         iob["iob"] = 9.9
+    for k, delta in (("absolute", 1.0), ("rate", 1.0), ("percent", 50), ("duration", 15)):  # bazy tymczasowe (etap B)
+        if k in d:
+            d[k] += delta
+    if isinstance(d.get("configuration"), dict):
+        d["configuration"]["insulin"] = 5
+    if isinstance(d.get("icfg"), dict):
+        d["icfg"]["insulinPeakTime"] += 10 * 60_000
     return d
 
 

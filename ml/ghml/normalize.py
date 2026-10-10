@@ -32,6 +32,9 @@ SAME_SOURCE_WINDOW_MS = 150_000  # reguła A, sensory co 5 min (Dexcom): odczyt 
 SAME_SOURCE_WINDOW_1MIN_MS = 30_000  # reguła A dla pozostałych (Libre co 1 min, klasa nieznana): połowa odstępu 1 min
 SECONDARY_WINDOW_MS = 150_000  # między źródłami: odczyt innego źródła w ±2,5 min od przyjętego to duplikat
 MAIN_GAP_FILL_MS = 450_000  # poboczne dopełniają tylko przerwy głównego od 7,5 min = 1,5 odstępu (brak co najmniej jednego odczytu)
+# AAPS `configuration.insulin` (InsulinType) → nazwa i szczyt działania w min (TRENING.md 4); Free-Peak: szczyt z ustawienia
+INSULIN_MODELS = {-1: ("nieznany", None), 0: ("Fast-Acting (stary model)", None), 1: ("Fast-Acting Prolonged (stary model)", None),
+                  2: ("Rapid-Acting Oref", 75.0), 3: ("Ultra-Rapid Oref", 55.0), 4: ("Free-Peak Oref", None), 5: ("Lyumjev", 45.0)}  # fmt: skip
 NIGHT_START_H, NIGHT_END_H = 22, 7  # noc 22:00–07:00 jak godziny ciszy (PLAN 2.5)
 
 # kolejność pól czasu zdarzenia; entries i treatments dokładnie jak entryTime / treatmentTime w backendzie
@@ -442,6 +445,13 @@ def _bolus_split(d: dict, event: str, insulin: float | None) -> tuple[float, flo
     return 0.0, 0.0, 0.0
 
 
+def _icfg_min(d: dict, key: str) -> float | None:
+    """Szczyt albo czas działania insuliny z `icfg` bolusa (AAPS 4.0+, w ms) w minutach."""
+    c = d.get("icfg") if isinstance(d.get("icfg"), dict) else {}
+    v = as_number(c.get(key))
+    return None if v is None else v / MIN_MS
+
+
 def profile_from_json(text: Any) -> dict | None:
     """Profil obowiązujący z `profileJson` (tekst JSON z AAPS). Zwraca słownik albo None."""
     if not isinstance(text, str):
@@ -490,13 +500,15 @@ def normalize_treatments(docs, policy: KnownAtPolicy = KnownAtPolicy()) -> pd.Da
             "percentage": as_number(d.get("percentage")) if d.get("percentage") is not None else as_number(d.get("originalPercentage")),
             "timeshift_h": (ts / 3_600_000 if ts is not None and abs(ts) >= 1000 else ts) if ts is not None else None,
             "profile": prof,
+            "icfg_peak_min": _icfg_min(d, "insulinPeakTime"), "icfg_dia_min": _icfg_min(d, "insulinEndTime"),
             "pump_id": d.get("pumpId"), "pump_type": d.get("pumpType"), "pump_serial": d.get("pumpSerial"),
             "src_class": (d.get("_ghml") or {}).get("enteredBy_class", "brak"),
         })  # fmt: skip
     df = pd.DataFrame(rows)
     if df.empty:
         return df
-    for c in ("bolus_normal", "bolus_smb", "priming", "carbs", "duration_min", "absolute", "percent", "target_low", "target_high", "percentage", "timeshift_h"):
+    for c in ("bolus_normal", "bolus_smb", "priming", "carbs", "duration_min", "absolute", "percent", "target_low", "target_high", "percentage", "timeshift_h",
+              "icfg_peak_min", "icfg_dia_min"):
         df[c] = pd.to_numeric(df[c], errors="coerce")
     df = df.sort_values(["known", "t"], kind="stable").reset_index(drop=True)
     df["dup"] = _treatment_duplicates(df)
@@ -553,6 +565,15 @@ def _curve(arr: Any) -> np.ndarray | None:
     return np.array(v + [v[-1]] * (CURVE_POINTS - len(v)), dtype="float32")
 
 
+def _insulin_config(cfg: Any) -> tuple[float, float]:
+    """(model insuliny AAPS z `configuration.insulin`, szczyt w min z `insulinConfiguration` przy Free-Peak); NaN, gdy brak."""
+    if not isinstance(cfg, dict) or as_number(cfg.get("insulin")) is None:
+        return np.nan, np.nan
+    ic = cfg.get("insulinConfiguration") if isinstance(cfg.get("insulinConfiguration"), dict) else {}
+    peak = next((as_number(v) for k, v in ic.items() if "peak" in str(k).lower() and as_number(v) is not None), None)
+    return float(as_number(cfg.get("insulin"))), (np.nan if peak is None else float(peak))
+
+
 def normalize_devicestatus(docs, policy: KnownAtPolicy = KnownAtPolicy()) -> tuple[pd.DataFrame, pd.DataFrame]:
     """(pętla, sprzęt). Pętla: dokumenty z `openaps.suggested`, klucz grupy (urządzenie, `suggested.timestamp`) do scalania
     duplikatów w chwili zapytania (asof), żeby pole z późniejszego duplikatu nie było widoczne przed jego `known_at`.
@@ -568,8 +589,10 @@ def normalize_devicestatus(docs, policy: KnownAtPolicy = KnownAtPolicy()) -> tup
         dev = d.get("device") if isinstance(d.get("device"), str) else "brak"
         pump = d.get("pump") if isinstance(d.get("pump"), dict) else {}
         battery = pump.get("battery") if isinstance(pump.get("battery"), dict) else {}
+        ins_model, ins_peak = _insulin_config(d.get("configuration"))
         other.append({"t": t, "known": k, "synthetic": syn, "uploader_battery": as_number(d.get("uploaderBattery")),
-                      "pump_battery": as_number(battery.get("percent")), "reservoir": as_number(pump.get("reservoir"))})  # fmt: skip
+                      "pump_battery": as_number(battery.get("percent")), "reservoir": as_number(pump.get("reservoir")),
+                      "ins_model": ins_model, "ins_peak_cfg": ins_peak})  # fmt: skip
         op = d.get("openaps") if isinstance(d.get("openaps"), dict) else None
         sug = op.get("suggested") if op and isinstance(op.get("suggested"), dict) else None
         if sug is None:

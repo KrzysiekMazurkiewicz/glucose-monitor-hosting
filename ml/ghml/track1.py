@@ -35,7 +35,7 @@ from ghml.splits import LEVELS, Split, load_config
 MIN = 60_000
 DAY = 86_400_000
 SEED = 20261010
-DATASET = "dataset-v1"  # nazwa z build.py v4: część rozwojowa do 9.10.2026 z kolumną poziom_faldu
+DATASET = "dataset-v2"  # zbiór z build.py (etap B): część rozwojowa do 9.10.2026, etykiety y_*, cechy „do dodania”
 FREE = "b3_uls"  # P_darmowa = B0-rodzina ∪ B3-ULS (PLAN 13.4)
 BASELINES = ("b0_prog", "b0_prog_spadek", "b1", "b3", "b3_uls", "b4_wierny", "b4_5min", "b5_min", "b5_uam", "b5_zero", "b6", "c1")
 MODELS = ("lightgbm", "logistyczna", "prognoza", "tcn", "tcn_v2")

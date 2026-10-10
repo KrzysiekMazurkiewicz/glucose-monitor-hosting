@@ -1,7 +1,8 @@
 """TCN z insuliną i posiłkami (wiersz karty v0 na prośbę właściciela, poza MVP; PLAN 6 T8).
 
 Wejście: sekwencja 2 h po 5 min z features.sequence_at (CGM, znacznik braku, bolus NORMAL, SMB, węglowodany, aktywna insulina
-i węglowodany z pętli, znacznik braku pętli; tylko dokumenty znane w chwili t), pora doby i znacznik sensora G7 (jak w MVP).
+i węglowodany z pętli, znacznik braku pętli; tylko dokumenty znane w chwili t) i pora doby. Sensor nie jest wejściem
+(TRENING.md 4: kanał G7 usunięty w etapie B).
 Sieć uczona jako prognoza (PLAN 6): zmiana cukru za 15, 30 i 60 min względem bieżącego odczytu, strata Hubera z maską
 brakujących etykiet, wczesne zatrzymanie na walidacji wewnętrznej (ostatnie 21 dni z danymi przed fałdem, Split v4,
 TRENING.md 1.3), średnia z 3 ziaren (procesor albo GPU Maca, MPS). Alarm:
@@ -53,8 +54,8 @@ CHANNEL_SCALE = {"bolus": 1 / 5, "smb": 2.0, "wegle": 1 / 20, "iob": 1 / 2, "cob
 
 def prepare_input(seq: np.ndarray, static: np.ndarray) -> np.ndarray:
     """Stałe skalowanie kanałów (bez statystyk z danych): CGM (v − 120)/50 tam, gdzie jest odczyt; bolus / 5 j., SMB × 2,
-    węglowodany / 20 g, aktywna insulina / 2 j., węglowodany z pętli / 20 g. `static` (wiersze × cechy, np. pora doby,
-    G7) dochodzi jako stałe kanały."""
+    węglowodany / 20 g, aktywna insulina / 2 j., węglowodany z pętli / 20 g. `static` (wiersze × cechy, np. pora doby)
+    dochodzi jako stałe kanały."""
     from ghml.features import SEQ_CHANNELS
 
     x = seq.astype(np.float32, copy=True)
@@ -127,7 +128,7 @@ def fold_scores(ds, seqs: np.ndarray, y: np.ndarray, per: list, train_masks: np.
 
     t = ds["t"].to_numpy(dtype="int64")
     cgm = ds["cgm"].to_numpy(dtype=float)
-    static = np.stack([ds["hour_sin"].to_numpy(float), ds["hour_cos"].to_numpy(float), (ds["sensor"] == "dexcom-g7").to_numpy(float)], axis=1)
+    static = np.stack([ds["hour_sin"].to_numpy(float), ds["hour_cos"].to_numpy(float)], axis=1)
     x = prepare_input(seqs, static)
     pred = np.full((len(ds), len(HORIZONS_MIN)), np.nan, dtype=np.float32)
     base = ds["wiersz_treningowy"].to_numpy(bool) & (ds["czesc"] == "rozwojowe").to_numpy() & np.isfinite(cgm) & np.isfinite(y).any(axis=1)
