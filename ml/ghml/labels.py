@@ -249,7 +249,7 @@ def night_labels(cgm_t: np.ndarray, eps: list[Episode], *, forecast_hhmm=(21, 30
         b = int(dt.datetime(nd.year, nd.month, nd.day, 7, 0, tzinfo=TZ).timestamp() * 1000)
         w = cgm_t[(cgm_t >= a) & (cgm_t < b)]
         cov = np.unique((w - a) // SLOT_MS).size / ((b - a) // SLOT_MS)
-        ongoing = any(e.start_ms <= f and (e.end_ms is None or e.end_ms > f) for e in eps)
+        ongoing = any(e.start_ms <= f and (e.end_ms if e.end_ms is not None else e.last_below_ms + 30 * MIN_MS) > f for e in eps)
         hit = any(a <= e.start_ms < b for e in eps)
         cat = "trwa" if ongoing else ("nieznana" if cov < min_coverage else "zwykla")
         rows.append({"noc": d, "t_prognozy": f, "pokrycie": cov, "etykieta": int(hit) if cat == "zwykla" else None, "kategoria": cat})
