@@ -155,6 +155,10 @@ export type ProblemCode =
   | 'data_source_rejected'
   | 'check_throttled'
   | 'test_throttled'
+  /** 404 POST /v1/me/devices/:id/test and DELETE /v1/me/devices/:id: no such phone with the app on this account (or it was disconnected) */
+  | 'device_not_found'
+  /** 409 POST /v1/me/devices/:id/test: the phone has not registered for push (Firebase) yet – opening the app on it does that */
+  | 'push_not_registered'
   | 'telegram_unavailable'
   | 'recipient_not_found'
   /** P15: 20 recipients per account / 6 channels per recipient / unknown channel / the alarm of an action token is gone */
@@ -2886,6 +2890,44 @@ export interface PushSubscriptionInput {
 export interface PushSubscriptionsDto {
   /** devices of the account with a push subscription */
   devices: number;
+}
+
+/** a phone with the GlucareHub app on this account – what the server sees of it (GET /v1/me/devices, POST /v1/me/devices/:id/test) */
+export interface AppDeviceStatusDto {
+  id: string;
+  /** the phone's model as the app reported it ("moto g86 5G") */
+  label: string | null;
+  platform: 'android' | 'ios';
+  role: 'owner' | 'caregiver';
+  appVersion: string | null;
+  osVersion: string | null;
+  createdAt: string;
+  /** the app's last call with its session (refreshed every few minutes while it is open) */
+  lastSeenAt: string;
+  /** glucose on the lock screen and the widget are on (the phone holds a live-view token) */
+  liveView: boolean;
+  /** the phone registered its Firebase token */
+  push: boolean;
+  /** the last push sent to it ("new data" or a test) */
+  lastPushAt: string | null;
+  /** the phone's last fetch of the lock-screen data (with the view on: at least every few minutes) */
+  lastFetchAt: string | null;
+  /** when a push last reached the phone, as the phone reported with a fetch (server time); null = not reported (app up to 0.2.1, view off, no push yet). A fetch alone proves nothing: without push the phone fetches by its own alarm */
+  lastPushReceivedAt: string | null;
+  /** reported by the phone with its last fetch; null = not reported yet */
+  notifications: boolean | null;
+  batteryUnrestricted: boolean | null;
+  /** Android's "Pause app activity if unused" is on: after a few months without opening the app, Android pauses it; null = not reported or not checkable */
+  pauseWhenUnused: boolean | null;
+  /** GlucareHub widgets on the home screen */
+  widgets: number | null;
+  /** the panel's test push: asked for (POST …/test), sent by the server (within ~15 s) */
+  test: { requestedAt: string | null; sentAt: string | null };
+}
+export interface AppDevicesDto {
+  /** the server's clock: the panel counts "how long ago" and the test's wait without the computer's clock error */
+  serverTime: string;
+  items: AppDeviceStatusDto[];
 }
 
 export interface OnboardingInput {

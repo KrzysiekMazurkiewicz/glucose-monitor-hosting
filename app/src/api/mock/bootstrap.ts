@@ -55,6 +55,7 @@ export const SCENARIOS = [
   'second-person',
   'family',
   'push-off',
+  'phones',
   'domain-move',
   'limits-unknown',
   'limits-assumed',
@@ -129,6 +130,21 @@ export function applyScenario(db: Db, names: string[]): Db {
         // the server has no VAPID keys: the "install the app" step counts the standalone mode instead of a push subscription
         db.pushOff = true;
         break;
+      case 'phones': {
+        // phones with the GlucareHub app (Powiadomienia › Odbiorcy i kanały): one that works (lock-screen view, push confirmed, battery saving on)
+        // and one on the app 0.2.1 that cannot confirm a test and has not fetched for 3 hours
+        const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+        const idle = { requestedAt: null, sentAt: null };
+        db.appDevices = [
+          { id: 'phone-moto', label: 'moto g86 5G', platform: 'android', role: 'owner', appVersion: '0.2.2', osVersion: '15', createdAt: ago(3 * 24 * 60), lastSeenAt: ago(2),
+            liveView: true, push: true, lastPushAt: ago(3), lastFetchAt: ago(1), lastPushReceivedAt: ago(3), notifications: true, batteryUnrestricted: false,
+            pauseWhenUnused: true, widgets: 1, test: idle },
+          { id: 'phone-galaxy', label: 'Galaxy A55', platform: 'android', role: 'owner', appVersion: '0.2.1', osVersion: '14', createdAt: ago(9 * 24 * 60), lastSeenAt: ago(26 * 60),
+            liveView: true, push: true, lastPushAt: ago(5), lastFetchAt: ago(180), lastPushReceivedAt: null, notifications: true, batteryUnrestricted: true,
+            pauseWhenUnused: null, widgets: null, test: idle },
+        ];
+        break;
+      }
       case 'family': {
         // the P3 test account after steps 1–4: Plus plan (Dyżury in the menu), readings flowing, the no-data alarm on, Kamil and Ola on Telegram → "4 z 6 gotowe"
         seedCustomer(db, { planId: 'plus' });

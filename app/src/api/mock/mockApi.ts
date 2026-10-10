@@ -1,5 +1,6 @@
 import { withAccess } from '../access';
 import { config, instanceUrl } from '@/config';
+import { appVersionAtLeast, RECEIPTS_FROM } from '@/features/account/live/phones';
 import { currencyForCountry } from '@/features/landing/market';
 import { normalizeCountry } from '@/lib/countries';
 import { addDaysIso, addMonthsIso } from '@/lib/format';
@@ -135,6 +136,8 @@ import type {
   OnboardingInput,
   PushSubscriptionInput,
   PushSubscriptionsDto,
+  AppDeviceStatusDto,
+  AppDevicesDto,
   PromoCodeCreate,
   PromoCodeDto,
   PromoQuoteDto,
@@ -215,6 +218,12 @@ function hash(s: string): string {
 
 function fail(code: ProblemCode, status: number, title: string, extra: Partial<ProblemDetails> = {}): never {
   throw new ApiError(makeProblem(code, status, title, extra));
+}
+
+/** GET /v1/me/devices item: the stored phone without the mock's own switch */
+function phoneView(d: NonNullable<Db['appDevices']>[number]): AppDeviceStatusDto {
+  const { mockSilent: _silent, ...view } = d;
+  return structuredClone(view);
 }
 
 /** the person has one of the screens (`screen_<key>`) */
@@ -2818,6 +2827,53 @@ export class MockApi implements GlucoApi {
     this.db.push = (this.db.push ?? []).filter((x) => x.endpoint !== endpoint);
     this.syncOwnerPush();
     this.persist(this.db);
+  }
+
+  async listAppDevices(o?: CallOptions): Promise<AppDevicesDto> {
+    await this.gate(o);
+    this.requireSession();
+    const now = Date.now();
+    for (const d of this.db.appDevices ?? []) this.phoneAnswers(d, now);
+    this.persist(this.db);
+    return { serverTime: new Date(now).toISOString(), items: (this.db.appDevices ?? []).map(phoneView) };
+  }
+
+  async testAppDevice(id: string): Promise<AppDeviceStatusDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const d = (this.db.appDevices ?? []).find((x) => x.id === id);
+    if (!d) fail('device_not_found', 404, 'No such phone on this account');
+    if (!d.push) fail('push_not_registered', 409, 'This phone has not registered for push yet: open the app on it once');
+    const now = Date.now();
+    const since = d.test.requestedAt ? now - Date.parse(d.test.requestedAt) : Infinity;
+    if (since < 30_000) fail('test_throttled', 429, 'A test was requested a moment ago', { retryAfterSeconds: 30 - Math.floor(since / 1000) });
+    d.test = { requestedAt: new Date(now).toISOString(), sentAt: d.test.sentAt };
+    this.persist(this.db);
+    return phoneView(d);
+  }
+
+  async revokeAppDevice(id: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const list = this.db.appDevices ?? [];
+    if (!list.some((x) => x.id === id)) fail('device_not_found', 404, 'No such phone on this account');
+    this.db.appDevices = list.filter((x) => x.id !== id);
+    this.persist(this.db);
+  }
+
+  /** the mock "phone": the server's push goes out a second after the request, a phone that can confirm reports it right away */
+  private phoneAnswers(d: NonNullable<Db['appDevices']>[number], now: number): void {
+    const asked = d.test.requestedAt ? Date.parse(d.test.requestedAt) : null;
+    if (asked === null || !d.push || now - asked < 1000 || (d.test.sentAt && Date.parse(d.test.sentAt) >= asked)) return;
+    const sent = new Date(asked + 1000).toISOString();
+    d.test = { ...d.test, sentAt: sent };
+    d.lastPushAt = sent;
+    if (d.mockSilent || !d.liveView || !appVersionAtLeast(d.appVersion, RECEIPTS_FROM)) return;
+    const got = new Date(Math.min(now, asked + 1500)).toISOString();
+    d.lastPushReceivedAt = got;
+    d.lastFetchAt = got;
   }
 
   /**

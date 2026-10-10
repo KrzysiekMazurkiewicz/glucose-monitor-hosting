@@ -81,6 +81,8 @@ import type {
   OnboardingDto,
   PushSubscriptionInput,
   PushSubscriptionsDto,
+  AppDeviceStatusDto,
+  AppDevicesDto,
 
   IceCardDto,
   IcePublicCardDto,
@@ -576,6 +578,9 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     enableNoDataAlarm: () => request<OnboardingDto>('POST', '/me/onboarding/no-data-alarm', {}),
     savePushSubscription: (body: PushSubscriptionInput) => request<PushSubscriptionsDto>('PUT', '/me/push-subscriptions', { body }),
     deletePushSubscription: async (endpoint: string) => { await request<void>('DELETE', '/me/push-subscriptions', { body: { endpoint } }); },
+    listAppDevices: (o) => get<AppDevicesDto>('/me/devices', o),
+    testAppDevice: (id: string) => request<AppDeviceStatusDto>('POST', `/me/devices/${encodeURIComponent(id)}/test`, {}),
+    revokeAppDevice: async (id: string) => { await request<void>('DELETE', `/me/devices/${encodeURIComponent(id)}`); },
     listGear: (o) => get<GearListDto>('/me/gear', o),
     setSupplyItem: (body, subscriptionId) => request<GearDto>('PUT', `/me/gear/item${subQ(subscriptionId)}`, { body }),
     addSupplyDelivery: (body, key, subscriptionId) => post<GearDto>(`/me/gear/delivery${subQ(subscriptionId)}`, body, key),

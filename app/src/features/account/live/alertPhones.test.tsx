@@ -1,0 +1,151 @@
+import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Db } from '@/api/mock/db';
+import { seedCustomer } from '@/api/mock/seed';
+import { ApiError, makeProblem } from '@/api/problem';
+import type { AppDeviceStatusDto } from '@/api/types';
+import { makeApi, renderApp, setupI18n } from '@/test/render';
+
+/*
+ * Opieka › Powiadomienia › Odbiorcy i kanały: phones with the GlucareHub app (owner's request 10.10.2026) – what the server sees of each phone, the test
+ * push the phone confirms (or does not), disconnecting; no phones = one line, a server without the route = no card.
+ */
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const MIN = 60_000;
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+function phone(over: Partial<AppDeviceStatusDto> = {}): AppDeviceStatusDto {
+  return {
+    id: 'd1', label: 'moto g86 5G', platform: 'android', role: 'owner', appVersion: '0.2.2', osVersion: '15',
+    createdAt: ago(3 * 24 * 60 * MIN), lastSeenAt: ago(2 * MIN), liveView: true, push: true, lastPushAt: ago(4 * MIN), lastFetchAt: ago(2 * MIN),
+    lastPushReceivedAt: ago(4 * MIN), notifications: true, batteryUnrestricted: false, pauseWhenUnused: true, widgets: 1, test: { requestedAt: null, sentAt: null }, ...over,
+  };
+}
+
+async function open(prepare: (db: Db) => void) {
+  await setupI18n('pl');
+  const api = makeApi((db) => {
+    seedCustomer(db);
+    prepare(db);
+  });
+  renderApp('/dashboard/alerts', api);
+  return { api, card: await screen.findByTestId('alerts-phones') };
+}
+
+/** fake clock that still lets the mock and React run; user events advance it too */
+function clock() {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  return userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+}
+const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+describe('Powiadomienia: phones with the app', () => {
+  it('shows what the server sees: name, system and app version, connected, lock-screen view, push arriving, notifications, battery saving', async () => {
+    const { card } = await open((db) => { db.appDevices = [phone()]; });
+    const row = within(card).getByTestId('alerts-phone');
+    expect(card).toHaveTextContent('Telefony z aplikacją GlucareHub');
+    expect(row).toHaveTextContent('moto g86 5G');
+    expect(row).toHaveTextContent('Android 15 · aplikacja 0.2.2');
+    expect(within(row).getByTestId('alerts-phone-link')).toHaveTextContent('Połączony: pobrał dane 2 min temu.');
+    expect(within(row).getByTestId('alerts-phone-live')).toHaveTextContent('✓ włączony');
+    expect(within(row).getByTestId('alerts-phone-push')).toHaveTextContent('✓ dochodzi, ostatni 4 min temu');
+    expect(within(row).getByTestId('alerts-phone-notif')).toHaveTextContent('✓ włączone');
+    expect(within(row).getByTestId('alerts-phone-battery')).toHaveTextContent('! oszczędzanie włączone: Android może usypiać aplikację');
+    expect(within(row).getByTestId('alerts-phone-pause')).toHaveTextContent('! włączone: Android może wstrzymać aplikację');
+    expect(within(row).getByTestId('alerts-phone-widget')).toHaveTextContent('✓ na ekranie głównym');
+    expect(within(row).getByTestId('alerts-phone-test')).toBeEnabled();
+  });
+
+  it('a phone that went quiet, and one without the lock-screen view, push or reported states (old app)', async () => {
+    const { card } = await open((db) => {
+      db.appDevices = [
+        phone({ lastFetchAt: ago(3 * 60 * MIN) }),
+        phone({ id: 'd2', label: null, appVersion: '0.2.1', osVersion: null, liveView: false, push: false, lastSeenAt: ago(5 * 24 * 60 * MIN), lastFetchAt: null, lastPushAt: null, lastPushReceivedAt: null, notifications: null, batteryUnrestricted: null, pauseWhenUnused: null, widgets: null }),
+      ];
+    });
+    const [quiet, plain] = within(card).getAllByTestId('alerts-phone');
+    expect(within(quiet!).getByTestId('alerts-phone-link')).toHaveTextContent('Ostatnie pobranie danych 3 godz. temu: telefon może być wyłączony, bez internetu albo uśpiony przez Androida.');
+    expect(plain).toHaveTextContent('Android · aplikacja 0.2.1');
+    expect(within(plain!).getByTestId('alerts-phone-link')).toHaveTextContent('Ostatnio w aplikacji 5 dni temu.');
+    expect(within(plain!).getByTestId('alerts-phone-live')).toHaveTextContent('wyłączony (w aplikacji: Ustawienia)');
+    expect(within(plain!).getByTestId('alerts-phone-push')).toHaveTextContent('! brak: otwórz aplikację na telefonie');
+    expect(within(plain!).getByTestId('alerts-phone-notif')).toHaveTextContent('telefon jeszcze nie zgłosił');
+    expect(within(plain!).getByTestId('alerts-phone-pause')).toHaveTextContent('telefon jeszcze nie zgłosił');
+    expect(within(plain!).getByTestId('alerts-phone-widget')).toHaveTextContent('telefon jeszcze nie zgłosił');
+    expect(within(quiet!).getByTestId('alerts-phone-widget')).toHaveTextContent('✓ na ekranie głównym');
+    expect(within(plain!).getByTestId('alerts-phone-test')).toBeDisabled();
+  });
+
+  it('the test: "sending" at once, then "arrived" when the phone reports the push; a second test within 30 s says when it can go', async () => {
+    const user = clock();
+    const { api, card } = await open((db) => { db.appDevices = [phone()]; });
+    const send = vi.spyOn(api, 'testAppDevice');
+    const row = within(card).getByTestId('alerts-phone');
+    await user.click(within(row).getByTestId('alerts-phone-test'));
+    expect(send).toHaveBeenCalledWith('d1');
+    expect(await within(row).findByTestId('alerts-phone-result')).toHaveTextContent('Wysyłam test przez Firebase…');
+    expect(within(row).getByTestId('alerts-phone-test')).toBeDisabled();
+    await pass(3_500);
+    await waitFor(() => expect(within(row).getByTestId('alerts-phone-result')).toHaveTextContent(/^✓ Dotarło: telefon potwierdził odbiór o \d\d:\d\d\. Na telefonie jest powiadomienie testowe\.$/));
+    expect(within(row).getByTestId('alerts-phone-push')).toHaveTextContent('✓ dochodzi, ostatni');
+    await user.click(within(row).getByTestId('alerts-phone-test'));
+    expect(await within(row).findByTestId('alerts-phone-wait')).toHaveTextContent(/^Test poszedł przed chwilą\. Następny możesz wysłać za \d+ s\.$/);
+  });
+
+  it('a phone that does not answer: "waiting", then after a minute "did not confirm" with what to check', async () => {
+    const user = clock();
+    const { card } = await open((db) => { db.appDevices = [{ ...phone(), mockSilent: true }]; });
+    const row = within(card).getByTestId('alerts-phone');
+    await user.click(within(row).getByTestId('alerts-phone-test'));
+    await pass(3_500);
+    await waitFor(() => expect(within(row).getByTestId('alerts-phone-result')).toHaveTextContent(/^Wysłano o \d\d:\d\d\. Czekam, aż telefon potwierdzi odbiór…$/));
+    await pass(62_000);
+    await waitFor(() => expect(within(row).getByTestId('alerts-phone-result')).toHaveTextContent('Telefon nie potwierdził odbioru testu wysłanego o'));
+    expect(within(row).getByTestId('alerts-phone-result')).toHaveTextContent('Sprawdź w telefonie internet i baterię (GlucareHub: Bez ograniczeń)');
+    expect(within(row).getByTestId('alerts-phone-test')).toBeEnabled();
+  });
+
+  it('an app before 0.2.2 gets the test but cannot show or confirm it: the panel says to install the new version', async () => {
+    const user = clock();
+    const { card } = await open((db) => { db.appDevices = [phone({ appVersion: '0.2.1', lastPushReceivedAt: null })]; });
+    const row = within(card).getByTestId('alerts-phone');
+    expect(within(row).getByTestId('alerts-phone-push')).toHaveTextContent('zarejestrowany, odbiór jeszcze niepotwierdzony');
+    await user.click(within(row).getByTestId('alerts-phone-test'));
+    await pass(3_500);
+    await waitFor(() => expect(within(row).getByTestId('alerts-phone-result')).toHaveTextContent('ta wersja aplikacji nie pokazuje testu i nie potwierdza odbioru. Zainstaluj wersję 0.2.2 lub nowszą.'));
+  });
+
+  it('disconnecting asks first; then the phone is gone and the card says no phone is signed in', async () => {
+    const user = userEvent.setup();
+    const { api, card } = await open((db) => { db.appDevices = [phone()]; });
+    const revoke = vi.spyOn(api, 'revokeAppDevice');
+    await user.click(within(card).getByTestId('alerts-phone-remove'));
+    const ask = await screen.findByTestId('alerts-remove-confirm');
+    expect(ask).toHaveTextContent('Odłączyć telefon moto g86 5G?');
+    expect(ask).toHaveTextContent('Telefon przestanie pobierać cukier na blokadę i dostawać push.');
+    await user.click(within(ask).getByTestId('alerts-remove-cancel'));
+    expect(revoke).not.toHaveBeenCalled();
+    await user.click(within(card).getByTestId('alerts-phone-remove'));
+    const go = within(await screen.findByTestId('alerts-remove-confirm')).getByTestId('alerts-remove-go');
+    expect(go).toHaveTextContent('Odłącz');
+    await user.click(go);
+    expect(revoke).toHaveBeenCalledWith('d1');
+    expect(await within(card).findByTestId('alerts-phones-none')).toHaveTextContent('Żaden telefon nie jest zalogowany na tym koncie w aplikacji GlucareHub.');
+  });
+
+  it('a server without the route (404, e.g. during a rollback) shows no card; the rest of the page works', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => seedCustomer(db));
+    const list = vi.spyOn(api, 'listAppDevices').mockRejectedValue(new ApiError(makeProblem('not_found', 404, 'Not Found')));
+    renderApp('/dashboard/alerts', api);
+    await screen.findByTestId('alerts-push');
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId('alerts-phones')).not.toBeInTheDocument();
+  });
+});

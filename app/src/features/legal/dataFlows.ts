@@ -5,7 +5,7 @@
  * until the policy (and docs/legal/PRZEPLYWY-DANYCH.md for the lawyer) is updated.
  */
 
-export type ProcessorId = 'stripe' | 'resend' | 'twilio' | 'telegram' | 'webpush' | 'gdrive' | 'cloudflare' | 'abbott' | 'dexcom';
+export type ProcessorId = 'stripe' | 'resend' | 'twilio' | 'telegram' | 'webpush' | 'fcm' | 'gdrive' | 'cloudflare' | 'abbott' | 'dexcom';
 
 export interface Processor {
   id: ProcessorId;
@@ -16,8 +16,8 @@ export interface Processor {
 }
 
 /**
- * The parties that receive personal data. Some work only after the customer turns a feature on (SMS, Telegram, push, e-mail alerts, a CGM cloud as
- * the data source); the text of each entry says so. Healthchecks.io (a ping without any data) and GitHub (AAPS builds, no customer data) are not here:
+ * The parties that receive personal data. Some work only after the customer turns a feature on (SMS, Telegram, push, e-mail alerts, the mobile app,
+ * a CGM cloud as the data source); the text of each entry says so. Healthchecks.io (a ping without any data) and GitHub (AAPS builds, no customer data) are not here:
  * they receive no personal data of customers, see docs/legal/PRZEPLYWY-DANYCH.md.
  */
 export const PROCESSORS: readonly Processor[] = [
@@ -26,6 +26,7 @@ export const PROCESSORS: readonly Processor[] = [
   { id: 'twilio', name: 'Twilio', evidence: 'backend/src/infra/twilio.ts' },
   { id: 'telegram', name: 'Telegram', evidence: 'backend/src/infra/telegram.ts' },
   { id: 'webpush', name: 'Web Push', evidence: 'backend/src/infra/web-push.ts' },
+  { id: 'fcm', name: 'Firebase Cloud Messaging (Google)', evidence: 'backend/src/infra/fcm.ts' },
   { id: 'gdrive', name: 'Google Drive', evidence: 'backend/docs/OFFSITE-GOOGLE-DRIVE.md' },
   { id: 'cloudflare', name: 'Cloudflare', evidence: 'backend/deploy/edge-proxy/dynamic/cloudflare-ips.yml' },
   { id: 'abbott', name: 'Abbott LibreLinkUp', evidence: 'backend/src/infra/cgm-cloud.ts' },

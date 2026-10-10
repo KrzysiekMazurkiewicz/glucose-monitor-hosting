@@ -1086,3 +1086,33 @@ describe('HTTP adapter – cases that wait for a human (PR-19: AUD-020, AUD-061,
     expect(rows.map((r) => [r.subdomain, r.accountStatus, r.provisioningFailed])).toEqual([['bad', 'pending', true], ['slow', 'pending', false], ['ok', 'active', false]]);
   });
 });
+
+describe('HTTP adapter – phones with the app (openapi: /me/devices, /me/devices/{id}/test, /me/devices/{id})', () => {
+  it('GET the list with the server time, POST a test without a body, DELETE a phone; the id is encoded, the writes carry CSRF', async () => {
+    const phone = {
+      id: 'd 1', label: 'moto g86 5G', platform: 'android', role: 'owner', appVersion: '0.2.2', osVersion: '15', createdAt: '2026-10-08T10:00:00.000Z',
+      lastSeenAt: '2026-10-10T19:00:00.000Z', liveView: true, push: true, lastPushAt: null, lastFetchAt: null, lastPushReceivedAt: null,
+      notifications: null, batteryUnrestricted: null, pauseWhenUnused: null, widgets: null, test: { requestedAt: '2026-10-10T19:01:00.000Z', sentAt: null },
+    };
+    const list = { serverTime: '2026-10-10T19:01:00.000Z', items: [phone] };
+    const { fetchImpl, calls } = fakeFetch((c) => (c.init.method === 'DELETE' ? new Response(null, { status: 204 }) : c.url.endsWith('/test') ? json(phone, 202) : json(list)));
+    const api = createHttpApi('', { fetchImpl });
+    expect(await api.listAppDevices()).toEqual(list);
+    expect(await api.testAppDevice('d 1')).toEqual(phone);
+    await expect(api.revokeAppDevice('d 1')).resolves.toBeUndefined();
+    const sent = real(calls);
+    expect(sent.map((c) => [c.init.method, c.url])).toEqual([['GET', '/v1/me/devices'], ['POST', '/v1/me/devices/d%201/test'], ['DELETE', '/v1/me/devices/d%201']]);
+    expect(sent[1]?.init.body).toBeUndefined();
+    expect(hdr(sent[1])['X-CSRF-Token']).toBe('csrf-test');
+    expect(hdr(sent[2])['X-CSRF-Token']).toBe('csrf-test');
+  });
+
+  it('a throttled test keeps `retryAfterSeconds` for the panel; an unknown phone is device_not_found', async () => {
+    const { fetchImpl } = fakeFetch((c) => (c.url.endsWith('/test')
+      ? json({ type: 'about:blank', title: 'Too Many Requests', status: 429, code: 'test_throttled', retryAfterSeconds: 21 }, 429, 'application/problem+json')
+      : json({ type: 'about:blank', title: 'Not Found', status: 404, code: 'device_not_found' }, 404, 'application/problem+json')));
+    const api = createHttpApi('', { fetchImpl });
+    await expect(api.testAppDevice('d1')).rejects.toMatchObject({ problem: { status: 429, code: 'test_throttled', retryAfterSeconds: 21 } });
+    await expect(api.revokeAppDevice('d1')).rejects.toMatchObject({ problem: { status: 404, code: 'device_not_found' } });
+  });
+});

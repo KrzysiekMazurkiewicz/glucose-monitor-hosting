@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import { appLogout, getAppDevice, updateAppDevice } from '../../services/app-auth.js';
 import { authenticateLive, getLiveView, issueLiveToken, liveBearerToken, revokeLiveToken } from '../../services/app-live.js';
+import { touchLiveFetch } from '../../services/app-devices.js';
 import { ProblemError } from '../../services/errors.js';
 import { appDevicePatch } from '../schemas.js';
 import { principalOf } from '../app.js';
@@ -51,13 +52,17 @@ export async function registerAppLiveRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/v1/app/live', { config: liveLimit }, async (req, reply) => {
     const token = liveBearerToken(req.headers.authorization);
     let accountId: string;
+    let deviceId: string | undefined;
     if (token) {
-      accountId = (await authenticateLive(ctx, token)).accountId;
+      ({ accountId, deviceId } = await authenticateLive(ctx, token));
     } else {
       const p = await resolvePrincipal(ctx, req);
       if (p.via !== 'app') throw new ProblemError(403, 'app_session_required', 'This route is for the mobile app');
       accountId = p.accountId;
+      deviceId = p.deviceId;
     }
+    // panel WWW pokazuje, kiedy telefon ostatnio pobrał dane, kiedy dotarł do niego push i jego zgody (nagłówek X-GH-Phone)
+    if (deviceId) await touchLiveFetch(ctx, deviceId, req.headers['x-gh-phone']);
     const view = await getLiveView(ctx, accountId);
     reply.header('cache-control', 'private, no-store').header('etag', view.etag);
     if (req.headers['if-none-match'] === view.etag) return reply.status(304).send();
