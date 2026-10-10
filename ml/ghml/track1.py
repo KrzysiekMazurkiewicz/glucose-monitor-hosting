@@ -21,9 +21,11 @@ import pandas as pd
 
 from ghml import baselines as bl
 from ghml import curves as cv
+from ghml import owner_eval as oe
+from ghml import thresholds as thr
 from ghml import evaluate as ev
 from ghml import normalize as nz
-from ghml.build import policy_from, prepare
+from ghml.build import DATASET, policy_from, prepare
 from ghml.export import DATA_ROOT
 from ghml.labels import LEVEL1, LEVEL2, find_episodes, intervention_times, value_at
 from ghml.models.tabular import fit_predict
@@ -33,13 +35,14 @@ MIN = 60_000
 DAY = 86_400_000
 SEED = 20261010
 BASELINES = ("b0_prog", "b0_prog_spadek", "b1", "b3", "b3_uls", "b4_wierny", "b4_5min", "b5_min", "b5_uam", "b5_zero", "b6", "c1")
-MODELS = ("lightgbm", "logistyczna", "prognoza", "tcn")
+MODELS = ("lightgbm", "logistyczna", "prognoza", "tcn", "tcn_v2")
 NAMES = {
     "b0_prog": "B0-próg", "b0_prog_spadek": "B0-próg-spadek", "b1": "B1 (szybki spadek)", "b3": "B3 (trend liniowy)", "b3_uls": "B3-ULS",
     "b4_wierny": "B4-wierny (AR2)", "b4_5min": "B4-5min (AR2 na siatce)", "b5_min": "B5 (predBGs, minimum krzywych)",
     "b5_uam": "B5 (predBGs, UAM→COB→IOB)", "b5_zero": "B5-mimo-zera", "b6": "B6 (carbsReq)", "c1": "B5, gdy pętla świeża, inaczej B4-5min",
     "lightgbm": "LightGBM", "logistyczna": "regresja logistyczna", "prognoza": "alarm z prognozy (LightGBM, zmiana na 30 min)",
     "tcn": "TCN z insuliną i posiłkami (prognoza 15/30/60 min)",
+    "tcn_v2": "TCN v2 właściciela (odtworzony, głowica niskiego 30 min)", "tcn_v2_60": "TCN v2 właściciela (głowica niskiego 60 min)",
 }  # fmt: skip
 # kandydaci progów w jednostkach wyniku (większy wynik = alarm); zakresy pokręteł z PLAN 4
 FORECAST = -np.arange(200, -61, -1.0)  # próg prognozy od 200 do −60 mg/dL: reguła musi móc zejść poniżej podłogi krzywych
@@ -66,7 +69,7 @@ def periods(split: Split, inner: str = "2025-10") -> list[tuple[str, int, int, i
     out = []
     for i, f in enumerate(names):
         p0 = month_start(f)
-        p1 = month_start(names[i + 1]) if i + 1 < len(names) else month_start(next_month(split.dev[1]))
+        p1 = month_start(names[i + 1]) if i + 1 < len(names) else split.dev_end_ms + 1
         out.append(("wewnetrzny" if i == 0 else f, p0 - split.gap_days * DAY, p0, p1))
     return out
 
@@ -145,7 +148,7 @@ def tcn_scores(prep, ds: pd.DataFrame, per: list, cgm_t: np.ndarray, cgm_v: np.n
     y = forecast_targets(ds, cgm_t, cgm_v)
     models_dir = Path(tcn_run.__file__).parent
     key_src = (pd.util.hash_pandas_object(ds[tcn_run.DS_COLUMNS], index=False).values.tobytes() + y.tobytes() + repr(per).encode()
-               + (models_dir / "tcn.py").read_bytes() + (models_dir / "tcn_run.py").read_bytes()
+               + (models_dir / "tcn.py").read_bytes() + (models_dir / "tcn_run.py").read_bytes() + tcn_run.DEVICE.encode()
                + "".join(inspect.getsource(f) for f in (ft.build_sequences, ft._sequence_entries, ft.loop_values, ft._fill_loop, ft._step_ends)).encode())  # fmt: skip
     key = hashlib.sha256(key_src).hexdigest()[:16]
     path = cache_dir / f"tcn-{key}.npz"
@@ -154,9 +157,47 @@ def tcn_scores(prep, ds: pd.DataFrame, per: list, cgm_t: np.ndarray, cgm_v: np.n
         log(f"  TCN z pamięci podręcznej ({path.name})")
         return z["score"], z["pred"]
     seqs = ft.build_sequences(ds["t"].to_numpy(dtype="int64"), prep.cgm_view, prep.tr_view, prep.loop_view)
-    score, pred = tcn_run.in_subprocess(ds, seqs, y, per, cache_dir / f"tcn-{key}-praca")
-    np.savez_compressed(path, score=score, pred=pred)
-    return score, pred
+    out = tcn_run.in_subprocess("tcn", {"ds": ds[tcn_run.DS_COLUMNS], "seqs": seqs, "y": y}, per, cache_dir / f"tcn-{key}-praca")
+    np.savez_compressed(path, score=out["score"], pred=out["pred"])
+    return out["score"], out["pred"]
+
+
+def tcn_v2_inputs(ds: pd.DataFrame) -> dict[str, np.ndarray]:
+    """Wejście i cele TCN v2 (models/tcn_v2.py): macierz wierszy siatki (features.v2_matrix), zmiana cukru na 30 i 60 min / 50,
+    etykiety niskiego na 30 i 60 min (tylko przy cukrze ≥ 70, poza epizodem i przy znanym wyniku) i maski."""
+    from ghml.features import v2_matrix
+
+    cgm = ds["cgm"].to_numpy(dtype=float)
+    ok_cls = ~ds["w_epizodzie"].to_numpy(bool) & (np.nan_to_num(cgm, nan=-1) >= 70)
+    Y = np.stack([(ds["z4_30"].to_numpy(dtype=float) - cgm) / 50, (ds["z4_60"].to_numpy(dtype=float) - cgm) / 50,
+                  ds["z1"].to_numpy(dtype=float), ds["z1_60"].to_numpy(dtype=float)], axis=1)  # fmt: skip
+    M = np.stack([np.isfinite(Y[:, 0]), np.isfinite(Y[:, 1]), ok_cls & ~ds["wynik_nieznany"].to_numpy(bool),
+                  ok_cls & ~ds["wynik_nieznany_60"].to_numpy(bool)], axis=1)  # fmt: skip
+    return {"X": v2_matrix(ds), "Y": np.nan_to_num(Y).astype(np.float32), "M": M.astype(np.float32), "t": ds["t"].to_numpy(dtype="int64"),
+            "train_ok": ((ds["czesc"] == "rozwojowe").to_numpy() & np.isfinite(cgm))}  # fmt: skip
+
+
+def tcn_v2_outputs(ds: pd.DataFrame, per: list, cache_dir: Path, log=print) -> np.ndarray:
+    """Surowe wyjścia TCN v2 na fałdach (zmiana 30 i 60 min / 50, logity niskiego 30 i 60 min), z pamięcią podręczną jak TCN."""
+    import hashlib
+    import inspect
+
+    from ghml import features as ft
+    from ghml.models import tcn_run
+
+    inp = tcn_v2_inputs(ds)
+    models_dir = Path(tcn_run.__file__).parent
+    key_src = (b"".join(np.ascontiguousarray(v).tobytes() for v in inp.values()) + repr(per).encode() + tcn_run.DEVICE.encode()
+               + (models_dir / "tcn_v2.py").read_bytes() + (models_dir / "tcn_run.py").read_bytes() + inspect.getsource(ft.v2_matrix).encode()
+               + repr(ft.V2_FEATURES).encode())  # fmt: skip
+    key = hashlib.sha256(key_src).hexdigest()[:16]
+    path = cache_dir / f"tcn_v2-{key}.npz"
+    if path.exists():
+        log(f"  TCN v2 z pamięci podręcznej ({path.name})")
+        return np.load(path)["wyjscia"]
+    out = tcn_run.in_subprocess("tcn_v2", inp, per, cache_dir / f"tcn_v2-{key}-praca")["wyjscia"]
+    np.savez_compressed(path, wyjscia=out)
+    return out
 
 
 def ml_scores(ds: pd.DataFrame, per: list, kinds=("lightgbm", "logistyczna", "prognoza")) -> dict[str, np.ndarray]:
@@ -299,6 +340,45 @@ def budget_comparison(ctx: ev.EvalCtx, scores: pd.DataFrame, mls: dict, folds, m
             "budzet_dzien_na_dobe": bd, "budzet_noc_na_noc": bn}  # fmt: skip
 
 
+OWNER_POLICIES = ("tcn_v2_60", "tcn_v2", "tcn", "lightgbm", "b3_uls", "b5_min", "b0_prog")
+RULE_POLICIES = ("tcn_v2", "tcn", "lightgbm", "b3_uls")
+
+
+def owner_comparison(ctx: ev.EvalCtx, scores: pd.DataFrame, mls: dict, folds, month, epf: pd.DataFrame, cgm_now: np.ndarray, *,
+                     targets=(0.6, 1.0), ref: str = "b3_uls", n_boot: int = 2000) -> dict:  # fmt: skip
+    """Ocena (b) według definicji właściciela (owner_eval.py) przy tym samym koszcie: odsetek wykrytych przy celu fałszywych
+    na dobę z przedziałem 95% i różnicą wobec B3-ULS (sparowany bootstrap), krzywe z pasmem, rozkład wyprzedzenia w punkcie
+    pracy przy pierwszym celu; B0-próg 80 i 85 jako stałe punkty."""
+    fb = oe.frame_b(ctx, epf, folds, month, cgm_now)
+    w = cv.weights(fb.fr.n_blocks, n_boot, SEED)
+    xs = np.linspace(0, 3, 121)
+    at, out = {}, {"krzywe": {}, "wyprzedzenie": {}, "punkty_stale": {}, "cele": list(targets), "bloki": fb.fr.n_blocks, "losowania": n_boot}
+    for k in OWNER_POLICIES:
+        d = oe.decompose(ctx, fb, mls[k] if k in mls else scores[k].to_numpy(), folds, month, epf)
+        r = oe.rates(fb, d, w)
+        at[k] = {tg: oe.at_target(r, tg) for tg in targets}
+        out["krzywe"][k] = oe.band(r, xs)
+        lv = oe.best_level(r, targets[0])
+        out["wyprzedzenie"][k] = oe.lead_summary(d.leads[lv]) | {"falszywe_na_dobe": float(r["x"][0, lv])} if lv is not None else {"wykryte": 0}
+    out["przy_celu"] = {k: {str(tg): cv.ci(a[tg]) for tg in targets} | {f"roznica_{tg}": cv.ci(a[tg] - at[ref][tg]) for tg in targets} for k, a in at.items()}
+    for th in (80, 85):
+        d = oe.decompose(ctx, fb, scores["b0_prog"].to_numpy(), folds, month, epf, thresholds=[-float(th)])
+        r = oe.rates(fb, d, w)
+        out["punkty_stale"][f"b0_prog_{th}"] = {"x": cv.ci(r["x"][:, 0]), "y": cv.ci(r["y"][:, 0]), "wyprzedzenie": oe.lead_summary(d.leads[0])}
+    return out
+
+
+def threshold_comparison(ctx: ev.EvalCtx, scores: pd.DataFrame, mls: dict, folds, month, epf: pd.DataFrame, prev: dict, budgets: dict) -> dict:
+    """Zadanie 3: sposoby ustawiania progu (thresholds.py) dla wybranych polityk, według definicji planu i budżetów."""
+    bd, bn = budgets["dzien_na_dobe"], budgets["noc_na_tydzien"]
+    out = {}
+    for k in RULE_POLICIES:
+        sc = mls[k] if k in mls else scores[k].to_numpy()
+        tab = thr.daily_table(ctx, sc, np.isfinite(sc))
+        out[k] = {rule: thr.evaluate_rule(ctx, tab, sc, thr.thresholds(tab, rule, folds, prev, bd, bn), month, epf, bd, bn) for rule in thr.RULES}
+    return out
+
+
 def forecast_errors(ds: pd.DataFrame, y: np.ndarray, preds: dict[str, np.ndarray], eval_mask: np.ndarray) -> dict:
     """MAE i RMSE prognozy zmiany cukru (mg/dL) w miesiącach fałdów; `preds`: nazwa → (wiersze × horyzonty 15/30/60, NaN = brak)."""
     cgm = ds["cgm"].to_numpy(dtype=float)
@@ -337,11 +417,11 @@ def run(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     cfg = load_config(person)
     split = Split.from_config(cfg)
     pdir = data_root / person
-    dev_end = month_start(next_month(split.dev[1])) - 1
-    ds = pd.read_parquet(pdir / "dataset-v1.parquet")
-    assert (ds["t"] <= dev_end).all() and set(ds["czesc"]) <= {"rozwojowe", ""}, "w zbiorze są miesiące potwierdzenia"
+    dev_end = split.dev_end_ms
+    ds = pd.read_parquet(pdir / f"{DATASET}.parquet")
+    assert (ds["t"] <= dev_end).all() and set(ds["czesc"]) <= {"rozwojowe", ""}, "w zbiorze są dane potwierdzenia"
     raw = {}
-    for c in ("entries", "treatments", "devicestatus"):  # obcięcie do miesięcy rozwojowych przed jakimkolwiek liczeniem
+    for c in ("entries", "treatments", "devicestatus"):  # obcięcie do okresu rozwojowego przed jakimkolwiek liczeniem
         raw[c] = [d for d in nz.iter_raw(pdir / "raw" / f"{c}.jsonl") if (nz.event_time_ms(d, c) or 0) <= dev_end]
     prep = prepare(raw["entries"], raw["treatments"], raw["devicestatus"], policy_from(json.loads((pdir / "known_at.json").read_text())))
     log(f"  dane: {len(ds)} chwil, {time.time() - t0:.0f} s")
@@ -354,6 +434,10 @@ def run(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     per = periods(split)
     mls = ml_scores(ds, per)
     mls["tcn"], tcn_pred = tcn_scores(prep, ds, per, ctx.cgm_t, ctx.cgm_v, pdir / "cache", log=log)
+    v2 = tcn_v2_outputs(ds, per, pdir / "cache", log=log)
+    with np.errstate(over="ignore"):
+        mls["tcn_v2"] = 1 / (1 + np.exp(-v2[:, 2].astype(float)))
+        extra = {"tcn_v2_60": 1 / (1 + np.exp(-v2[:, 3].astype(float)))}
     log(f"  modele: {time.time() - t0:.0f} s")
     month = pd.to_datetime(ctx.t, unit="ms", utc=True).tz_convert(nz.TZ).strftime("%Y-%m").to_numpy()
     cal = calibration_masks(ctx, split, np.isfinite(mls["lightgbm"]))
@@ -395,8 +479,10 @@ def run(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
         r["h_day"], r["h_night"] = main[best]["h_day"], main[best]["h_night"]
         out[name] = r
     masks = {"wszystkie": None, "dzien": ~epf["noc"].to_numpy(), "noc": epf["noc"].to_numpy(),
-             "G6 (listopad, grudzień)": epf["fald"].isin(["2025-11", "2025-12"]).to_numpy(), "G7 (marzec, kwiecień)": epf["fald"].isin(["2026-03", "2026-04"]).to_numpy(),
-             "fałd marcowy (uczony na G6, oceniany na G7)": (epf["fald"] == "2026-03").to_numpy()}  # fmt: skip
+             "G6 (listopad, grudzień)": epf["fald"].isin(["2025-11", "2025-12"]).to_numpy(), "G7 (marzec – 9 października)": (epf["fald"] >= "2026-03").to_numpy(),
+             "fałd marcowy (uczony na G6, oceniany na G7)": (epf["fald"] == "2026-03").to_numpy(),
+             "pierwotne fałdy (XI, XII, III, IV)": epf["fald"].isin(["2025-11", "2025-12", "2026-03", "2026-04"]).to_numpy(),
+             "dawne potwierdzenie (V – 9.10)": (epf["fald"] >= "2026-05").to_numpy()}  # fmt: skip
     out["porownania"] = {}
     for vname, pol in out["warianty"].items():
         free = pol[best]
@@ -428,14 +514,24 @@ def run(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
         "bez zmiany (persystencja)": np.zeros_like(y),
         "alarm z prognozy (LightGBM, 30 min)": np.stack([np.full_like(lgb30, np.nan), lgb30, np.full_like(lgb30, np.nan)], axis=1),
         "TCN z insuliną i posiłkami": tcn_pred.astype(float),
+        "TCN v2 właściciela": np.stack([np.full(len(ds), np.nan), v2[:, 0] * 50.0, v2[:, 1] * 50.0], axis=1).astype(float),
     }, np.isin(month, folds))  # fmt: skip
+    prev = thr.previous_months(per, folds, dt.datetime.fromtimestamp(per[0][2] / 1000, nz.TZ).strftime("%Y-%m"))
+    allm = mls | extra
+    out["wlasciciel"] = owner_comparison(ctx, scores, allm, folds, month, epf, cgm_now)
+    log(f"  ocena właściciela: {time.time() - t0:.0f} s")
+    out["reguly_progu"] = threshold_comparison(ctx, scores, mls, folds, month, epf, prev, cfg["budzety"])
+    out["regula_wlasciciela"] = {"60": thr.owner_rule(ctx, extra["tcn_v2_60"], cgm_now, month, folds, prev, epf, 0.6, 60 * MIN),
+                                 "30": thr.owner_rule(ctx, mls["tcn_v2"], cgm_now, month, folds, prev, epf, 0.6, 30 * MIN)}  # fmt: skip
+    out["poprzednie_okresy"] = prev
+    log(f"  reguły progu: {time.time() - t0:.0f} s")
     from ghml import night as nt
 
     nights = nt.night_frame(ds, ctx.cgm_t, ctx.eps, prep.tr[prep.tr["t"] <= dev_end] if not prep.tr.empty else prep.tr)
     out["noc_ryzyko"] = nt.run(nights, per, seed=SEED)
     out["czas_s"] = round(time.time() - t0)
     out["_ctx"], out["_prep"], out["_scores"], out["_ml"], out["_epf"], out["_month"] = ctx, prep, scores, mls, epf, month
-    out["_tcn_pred"], out["_y"] = tcn_pred, y
+    out["_tcn_pred"], out["_y"], out["_v2"], out["_extra"] = tcn_pred, y, v2, extra
     return out
 
 

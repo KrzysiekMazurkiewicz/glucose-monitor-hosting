@@ -210,3 +210,128 @@ def test_ci_needs_value_in_most_resamples():
     assert np.isnan(cv.ci(b)["lo"])
     c = np.r_[0.4, np.linspace(0.3, 0.5, 100)]
     assert 0.3 <= cv.ci(c)["lo"] < 0.4 < cv.ci(c)["hi"] <= 0.5
+
+
+def _owner_reference(ctx, score, th, cgm_now, h_ms):
+    """Wolna kopia logiki `alarm_events` z metrics.py właściciela (pętle, bez numpy), na naszej siatce i epizodach."""
+    al = [i for i in range(ctx.t.size) if np.isfinite(score[i]) and score[i] >= th and np.isfinite(cgm_now[i]) and cgm_now[i] >= 70]
+    ons, last = [], None
+    for i in al:
+        if last is None or ctx.t[i] - ctx.t[last] > 30 * MIN:
+            ons.append(i)
+        last = i
+    fa = [not (ctx.cgm_v[(ctx.cgm_t >= ctx.t[o] + 5 * MIN) & (ctx.cgm_t <= ctx.t[o] + h_ms)] < 70).any() for o in ons]
+    at = ctx.t[al] if al else np.zeros(0, dtype="int64")
+    leads = []
+    for e in ctx.eps:
+        w = at[(at >= e.start_ms - h_ms) & (at < e.start_ms)]
+        leads.append((e.start_ms - w[0]) / MIN if w.size else np.nan)
+    return ons, fa, leads
+
+
+@pytest.mark.parametrize("h_min", [30, 60])
+def test_owner_definitions_match_reference(h_min):
+    from ghml import owner_eval as oe
+
+    rng = np.random.default_rng(11)
+    score = -CTX.cgm_v + rng.normal(0, 8, CTX.t.size)
+    cgm_now = CTX.cgm_v.copy()
+    cgm_now[rng.random(CTX.t.size) < 0.03] = np.nan
+    th = np.quantile(score, 0.9)
+    ons, fa, leads = _owner_reference(CTX, score, th, cgm_now, h_min * MIN)
+    slots = oe.alarm_slots(score, th, cgm_now)
+    got_on = oe.onsets(slots)
+    assert got_on.tolist() == ons
+    assert oe.false_flags(CTX, got_on, h_min * MIN).tolist() == fa
+    got_leads = oe.detections(CTX, slots, np.array([e.start_ms for e in CTX.eps], dtype="int64"), h_min * MIN)
+    assert np.allclose(got_leads, leads, equal_nan=True)
+    assert np.isfinite(got_leads).any() and (np.array(fa)).any() and not np.array(fa).all()
+
+
+def _table(fd, fn, hd=15.0, hn=9.0):
+    from ghml import thresholds as thr
+
+    fd, fn = np.asarray(fd, dtype=float), np.asarray(fn, dtype=float)
+    nd = fd.shape[1]
+    dates = np.array([pd.Timestamp("2026-05-01").date() + pd.Timedelta(days=i) for i in range(nd)])
+    return thr.DailyTable(dates, np.arange(nd), np.arange(fd.shape[0], dtype=float), fd, fn, np.full(nd, hd), np.full(nd, hn), np.ones(nd, dtype=bool))
+
+
+def test_threshold_pick_is_most_sensitive_within_budget():
+    from ghml import thresholds as thr
+
+    # kandydaci 0, 1, 2, 3 (rosnąco = coraz mniej alarmów); 4 dni po 15 h dnia i 9 h nocy
+    tab = _table(fd=[[3, 3, 3, 3], [2, 1, 1, 0], [1, 1, 0, 0], [0, 0, 0, 0]], fn=[[1, 1, 1, 1], [1, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]])
+    sel = np.arange(4)
+    th_d, th_n, out_d, out_n = thr._pick(tab, sel, budget_day=1.0, budget_night=2.0)
+    assert (th_d, out_d) == (1.0, False)  # 4 fałszywe w 4 dni = 1 na dobę
+    assert (th_n, out_n) == (1.0, False)  # kandydat 0: 4 na 4 noce = 7 na tydzień > 2; kandydat 1: 1,75 na tydzień
+    th_d, th_n, out_d, out_n = thr._pick(tab, sel, budget_day=-1.0, budget_night=-1.0)
+    assert (th_d, th_n, out_d, out_n) == (3.0, 3.0, True, True)  # nic w budżecie: najwyższy kandydat i znacznik
+
+
+def test_threshold_rules_use_only_earlier_days_and_take_higher_of_two():
+    from ghml import thresholds as thr
+
+    # 60 dni: maj (31) i czerwiec (29 z 30); kandydat 0 ma 2 fałszywe na dobę w maju, 0 w czerwcu
+    fd = np.zeros((3, 60))
+    fd[0, :31] = 2
+    fd[1, :31] = 1
+    tab = _table(fd=fd, fn=np.zeros((3, 60)))
+    june = thr.fold_dates(tab, "2026-06")
+    daily = thr.thresholds(tab, "codziennie", ["2026-06"], {}, 1.0, 2.0)["2026-06"][0]
+    assert daily[june[0]] == 1.0  # 30 dni wstecz to sam maj: kandydat 1 (1 na dobę) mieści się w budżecie
+    assert daily[june[-1]] == 0.0  # pod koniec czerwca okno ma już prawie same dni czerwca
+    assert np.isnan(daily[:31]).all()
+    fd2 = np.zeros((3, 60))
+    fd2[0, :31], fd2[1, :31] = 2, 2  # maj: w budżecie dopiero kandydat 2
+    fd2[0, 31:45] = 2  # pierwsza połowa czerwca: kandydat 0 poza budżetem, kandydat 1 w budżecie
+    tab2 = _table(fd=fd2, fn=np.zeros((3, 60)))
+    prev = {"2026-07": ["2026-05", "2026-06"]}
+    tab2 = thr.DailyTable(*[getattr(tab2, f) for f in ("dates", "date_idx", "cands", "fd", "fn", "hd", "hn", "oos")])
+    tab2.dates = np.array([pd.Timestamp("2026-05-01").date() + pd.Timedelta(days=i) for i in range(60)] + [pd.Timestamp("2026-07-01").date()])
+    tab2.fd = np.c_[tab2.fd, np.zeros(3)]
+    tab2.fn = np.c_[tab2.fn, np.zeros(3)]
+    tab2.hd, tab2.hn, tab2.oos = np.r_[tab2.hd, 15.0], np.r_[tab2.hn, 9.0], np.r_[tab2.oos, True]
+    th = thr.thresholds(tab2, "wyzszy_z_dwoch", ["2026-07"], prev, 1.0, 2.0)["2026-07"][0]
+    assert th[-1] == 2.0  # maj wymaga kandydata 2, czerwiec kandydata 1: bierzemy wyższy
+    assert thr.previous_months([], ["2025-11", "2025-12", "2026-03"], "2025-10") == {"2025-11": ["2025-10"], "2025-12": ["2025-10", "2025-11"], "2026-03": ["2025-11", "2025-12"]}
+
+
+def test_grid_threshold_before_and_after_fold():
+    from ghml import thresholds as thr
+
+    tab = _table(fd=np.zeros((2, 5)), fn=np.zeros((2, 5)))
+    thd = np.array([np.nan, 1.0, 2.0, np.nan, np.nan])
+    thn = np.array([np.nan, 5.0, 6.0, np.nan, np.nan])
+    night = np.array([False, True, False, True, False])
+    g = thr.grid_threshold(tab, (thd, thn), night)
+    assert g.tolist() == [1.0, 5.0, 2.0, np.inf, np.inf]
+
+
+TCN_V2_CHECK = """
+import numpy as np, torch
+from ghml.models import tcn_v2
+m = tcn_v2.TCNv2(22)
+assert sum(p.numel() for p in m.parameters()) == 38788  # tyle co sieć właściciela (39 tys. parametrów)
+rng = np.random.default_rng(0)
+N = 900
+X = rng.normal(size=(N, 22)).astype(np.float32)
+Y = np.c_[rng.normal(size=(N, 2)), rng.random((N, 2)) < 0.2].astype(np.float32)
+M = np.ones((N, 4), dtype=np.float32)
+t = np.arange(N, dtype="int64") * 300_000
+per = [("a", int(t[600]), int(t[600]), int(t[N - 1]) + 1)]
+cfg = dict(tcn_v2.CFG, epochs=2)
+devs = ["cpu"] + (["mps"] if torch.backends.mps.is_available() else [])
+for d in devs:
+    a = tcn_v2.fold_outputs(X, Y, M, t, np.ones(N, bool), per, device=d, seeds=(0,), cfg=cfg, log=lambda m: None)
+    b = tcn_v2.fold_outputs(X, Y, M, t, np.ones(N, bool), per, device=d, seeds=(0,), cfg=cfg, log=lambda m: None)
+    assert np.array_equal(a, b, equal_nan=True), d
+    assert np.isnan(a[:600]).all() and np.isfinite(a[600:]).all()
+print("ok", len(devs))
+"""
+
+
+def test_tcn_v2_matches_owner_size_and_is_repeatable():
+    r = _run_isolated(TCN_V2_CHECK)
+    assert r.returncode == 0 and r.stdout.startswith("ok"), (r.returncode, r.stderr[-800:])
