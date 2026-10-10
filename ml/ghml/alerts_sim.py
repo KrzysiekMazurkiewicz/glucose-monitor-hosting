@@ -9,8 +9,8 @@ Polityka daje wynik co 5 min; alarm jest włączony, dopóki wynik ≥ progu. Po
 - `falszywy`: wyraźnie fałszywy, żaden z powyższych; tylko te liczą się do kosztu (punktów pracy);
 - `nieznany`: wynik nieznany (labels.unknown_outcome), poza wszystkimi miarami, tylko liczony;
 - `w_epizodzie`: włączenie w trakcie epizodu albo potwierdzania jego końca, nie jest liczone.
-Analiza czułości 8a dodaje `prawdopodobnie_leczony` (kształt CGM, labels.probably_treated) przed `prawie`. Uwaga: koszt liczy
-tylko `falszywy`, więc 8a zmienia rozkład klas, a nie koszt; 8b zmienia koszt.
+Analiza czułości 8a (decyzja 10.10.2026) dodaje `prawdopodobnie_leczony` (kształt CGM, labels.probably_treated) po
+`zapobiezony`: zabiera alarmy tylko z wyraźnie fałszywych, więc obniża koszt. 8b podnosi próg „prawie” do 90.
 """
 
 from __future__ import annotations
@@ -74,7 +74,8 @@ def _in_episode(t: int, eps: list[Episode]) -> bool:
 
 
 def classify(t: int, eps: list[Episode], interventions: np.ndarray, cgm_t: np.ndarray, cgm_v: np.ndarray, unknown_at, *,
-             near: float = NEAR_MGDL, treated_class: bool = False, therapy_t: np.ndarray | None = None) -> str:  # fmt: skip
+             near: float = NEAR_MGDL, treated_class: bool = False, insulin_t: np.ndarray | None = None,
+             carbs_t: np.ndarray | None = None) -> str:  # fmt: skip
     """Klasa jednego włączenia alarmu w chwili t. `unknown_at(t)` mówi, czy wynik jest nieznany."""
     if _in_episode(t, eps):
         return "w_epizodzie"
@@ -85,15 +86,13 @@ def classify(t: int, eps: list[Episode], interventions: np.ndarray, cgm_t: np.nd
     if starts:
         return "trafny" if min(starts) - t >= MIN_LEAD_MS else "spozniony"
     w = (cgm_t >= t) & (cgm_t <= end)
-    vv, tt = cgm_v[w], cgm_t[w]
-    if treated_class and vv.size and vv.min() < NEAR_MGDL:
-        t_min = int(tt[int(np.argmin(vv))])
-        if probably_treated(t_min, cgm_t, cgm_v, therapy_t if therapy_t is not None else np.zeros(0, dtype="int64")):
-            return "prawdopodobnie_leczony"
+    vv = cgm_v[w]
     if vv.size and (vv.min() < near or (vv < 70).any()):
         return "prawie"
     if interventions.size and np.any((interventions >= t) & (interventions <= end)):
         return "zapobiezony"
+    if treated_class and probably_treated(t, cgm_t, cgm_v, insulin_t if insulin_t is not None else np.zeros(0, dtype="int64"), carbs_t):
+        return "prawdopodobnie_leczony"
     return "falszywy"
 
 
@@ -123,10 +122,11 @@ class PolicyResult:
 
 def evaluate_policy(grid_t: np.ndarray, score: np.ndarray, threshold: float, eps: list[Episode], interventions: np.ndarray,
                     cgm_t: np.ndarray, cgm_v: np.ndarray, unknown_at, data_hours_day: float, data_hours_night: float, *,
-                    near: float = NEAR_MGDL, treated_class: bool = False, therapy_t: np.ndarray | None = None) -> PolicyResult:  # fmt: skip
+                    near: float = NEAR_MGDL, treated_class: bool = False, insulin_t: np.ndarray | None = None,
+                    carbs_t: np.ndarray | None = None) -> PolicyResult:  # fmt: skip
     alarms = alarms_from_scores(grid_t, score, threshold)
     for a in alarms:
-        a.cls = classify(a.t_on, eps, interventions, cgm_t, cgm_v, unknown_at, near=near, treated_class=treated_class, therapy_t=therapy_t)
+        a.cls = classify(a.t_on, eps, interventions, cgm_t, cgm_v, unknown_at, near=near, treated_class=treated_class, insulin_t=insulin_t, carbs_t=carbs_t)
     classes: dict[str, int] = {}
     for a in alarms:
         classes[a.cls] = classes.get(a.cls, 0) + 1

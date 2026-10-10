@@ -257,24 +257,41 @@ def night_labels(cgm_t: np.ndarray, eps: list[Episode], *, forecast_hhmm=(21, 30
     return pd.DataFrame(rows)
 
 
-def probably_treated(t_min: int, cgm_t: np.ndarray, cgm_v: np.ndarray, insulin_or_carbs_t: np.ndarray, *, low: float = 80,
-                     rise_mgdl_per_min: float = 2.0, rise_window_ms: int = 15 * MIN_MS, search_ms: int = 30 * MIN_MS) -> bool:  # fmt: skip
-    """Analiza czułości 8a (PLAN 3.2 pkt 7): „prawdopodobnie leczony” z kształtu CGM. Minimum poniżej `low`, po nim w ciągu
-    30 min odcinek 15 min ze wzrostem co najmniej 2 mg/dL/min, a w [minimum − 15 min, minimum + 30 min] bez bolusa, SMB
-    i wpisanych węglowodanów."""
-    i = np.searchsorted(cgm_t, t_min)
-    if i >= cgm_t.size or cgm_v[i] >= low:
+def probably_treated(t_alarm: int, cgm_t: np.ndarray, cgm_v: np.ndarray, insulin_t: np.ndarray, carbs_t: np.ndarray | None = None, *,
+                     window_ms: int = H_MS + SLACK_MS, low: float = 100, rise_mgdl_per_min: float = 2.0, rise_window_ms: int = 15 * MIN_MS,
+                     search_ms: int = 30 * MIN_MS, pre_ms: int = 30 * MIN_MS) -> bool:  # fmt: skip
+    """Analiza czułości 8a (PLAN 3.2 pkt 7, decyzja 10.10.2026): „prawdopodobnie leczony” z kształtu CGM.
+
+    W oknie alarmu [t, t + H + 15 min] minimum poniżej 100 mg/dL; wzrost co najmniej 2 mg/dL/min przez 15 min, który zaczyna
+    się w ciągu 30 min od minimum; bez bolusa i SMB od 30 min przed minimum do początku wzrostu (SMB z UAM po zjedzeniu jest
+    normalny, więc po początku wzrostu nie przeszkadza); bez wpisanych węglowodanów (wpisane to interwencja, klasa
+    `zapobiezony`). `insulin_t`: czasy bolusów i SMB; `carbs_t`: czasy wpisów węglowodanów."""
+    w = (cgm_t >= t_alarm) & (cgm_t <= t_alarm + window_ms)
+    if not w.any():
         return False
-    if insulin_or_carbs_t.size and np.any((insulin_or_carbs_t >= t_min - 15 * MIN_MS) & (insulin_or_carbs_t <= t_min + search_ms)):
+    tt, vv = cgm_t[w], cgm_v[w]
+    k = int(np.argmin(vv))
+    if vv[k] >= low:
         return False
-    after = (cgm_t >= t_min) & (cgm_t <= t_min + search_ms + rise_window_ms)
-    tt, vv = cgm_t[after], cgm_v[after]
-    for k in range(tt.size):
-        j = np.searchsorted(tt, tt[k] + rise_window_ms)
-        if j < tt.size and tt[j] - tt[k] <= rise_window_ms + 150_000 and tt[k] <= t_min + search_ms:
-            if (vv[j] - vv[k]) / ((tt[j] - tt[k]) / MIN_MS) >= rise_mgdl_per_min:
-                return True
-    return False
+    t_min = int(tt[k])
+    rise = None
+    seg = (cgm_t >= t_min) & (cgm_t <= t_min + search_ms)
+    for s_t, s_v in zip(cgm_t[seg].tolist(), cgm_v[seg].tolist()):
+        j = int(np.searchsorted(cgm_t, s_t + rise_window_ms))
+        for jj in (j - 1, j):
+            if 0 <= jj < cgm_t.size and abs(int(cgm_t[jj]) - (s_t + rise_window_ms)) <= 150_000 and cgm_t[jj] > s_t:
+                if (cgm_v[jj] - s_v) / ((cgm_t[jj] - s_t) / MIN_MS) >= rise_mgdl_per_min:
+                    rise = s_t
+                    break
+        if rise is not None:
+            break
+    if rise is None:
+        return False
+    if insulin_t.size and np.any((insulin_t >= t_min - pre_ms) & (insulin_t < rise)):
+        return False
+    if carbs_t is not None and carbs_t.size and np.any((carbs_t >= t_min - pre_ms) & (carbs_t <= rise + rise_window_ms)):
+        return False
+    return True
 
 
 def compression_suspect(e: Episode, cgm_t: np.ndarray, cgm_v: np.ndarray, therapy_t: np.ndarray, hypo_tt_t: np.ndarray) -> bool:

@@ -182,6 +182,7 @@ Przykład dla 14 miesięcy (m1 to najstarszy). Rzeczywiste cięcie ustala inwent
 | Potwierdzenie | maj – październik 2026 | raz, w etapie 5, okno przesuwne co miesiąc |
 
 - Reguła progu i fałdy używają „ostatnich 90 dni z danymi” zamiast 3 poprzednich miesięcy kalendarzowych: dni bez danych się nie liczą, więc przerwa nie skraca okna kalibracji.
+- **Reguła progu w etapie 2 (decyzja 10.10.2026):** próg fałdu ustawiamy na wynikach poza próbą z dni okna kalibracji, dla których takie wyniki istnieją. Dla pierwszego fałdu (listopad) wcześniejszych nie ma, więc wyniki daje fałd wewnętrzny: uczenie na sierpniu–wrześniu (z przerwą 1 dnia), przewidywanie października. Model fałdu przewiduje też dni bez własnego fałdu aż do następnego (np. 1–3.01.2026 przewiduje model grudniowy). Punkty odniesienia bez uczenia kalibrujemy na tych samych dniach co modele, żeby porównanie było przy tym samym koszcie. Progi osobne dla dnia i nocy.
 - Pierwsze dni po przerwie to jednocześnie start G7: oznaczamy je jako zmianę reżimu.
 - Wyniki zawsze także według sensora (G6 / G7). Wszystkie miesiące potwierdzenia są na G7.
 - Osoba dorosła z pętlą AAPS: bez cechy kalendarza szkolnego i bez wyników według miesięcy szkolnych. Zostają dzień tygodnia, weekend i polskie święta państwowe.
@@ -210,8 +211,13 @@ Porównujemy te dwie polityki w parach, na tych samych epizodach.
 4. **Epizod użytecznie ostrzeżony:** alarm był co najmniej 15 min przed początkiem epizodu i przed pierwszą interwencją. Wyprzedzenie: od pierwszego takiego alarmu do początku epizodu, 0 dla nieostrzeżonych, najwyżej 45 min.
 5. **Koszt (punkty pracy, osobno dzień i noc):** liczymy tylko wyraźnie fałszywe. Budżety, zatwierdzone 10.10.2026: **dzień co najwyżej 1 na dobę, noc co najwyżej 2 na tydzień**. Liczymy na godziny z danymi.
 6. **Pełny koszt dla rodziny,** raportowany zawsze: wszystkie dodatkowe powiadomienia P_model ponad samo B0-rodzina (także trafne i ponowienia), na noc i na dzień, plus rozkład 5 najgorszych nocy.
-7. **Analizy czułości dla niewpisanego leczenia niskich** (osoba-testowa-1 prawie go nie wpisuje: 63 `Carb Correction`, 0 celów `Hypo`). Wynik główny bez zmian.
-   - (a) Klasa „prawdopodobnie leczony” rozpoznawana z kształtu CGM: szybki wzrost po minimum poniżej 80, bez bolusa, SMB i wpisanych węglowodanów.
+7. **Analizy czułości dla niewpisanego leczenia niskich** (osoba-testowa-1 prawie go nie wpisuje: 63 `Carb Correction`, 0 celów `Hypo`). Wynik główny bez zmian; w każdej analizie czułości progi stroimy od nowa tą samą regułą.
+   - (a) Klasa „prawdopodobnie leczony” rozpoznawana z kształtu CGM (definicja poprawiona 10.10.2026, po etapie 1):
+     - w oknie alarmu minimum poniżej 100 mg/dL (przy 80 klasa pokrywała się z „prawie”);
+     - wzrost co najmniej 2 mg/dL/min przez 15 min, który zaczyna się w ciągu 30 min od minimum;
+     - bez bolusa i SMB od 30 min przed minimum do początku wzrostu (SMB z UAM po zjedzeniu jest normalny);
+     - bez wpisanych węglowodanów (wpisane to interwencja, klasa „zapobieżony”);
+     - klasę sprawdzamy po „prawie” i „zapobieżonym”, więc w wariancie 8a alarmy „prawdopodobnie leczony” nie liczą się do wyraźnie fałszywych: wariant zmienia koszt.
    - (b) Próg klasy „prawie” 90 zamiast 80.
 
 ### 3.3 Główna miara i reguła decyzji (propozycja do zatwierdzenia przed etapem 3)
@@ -422,5 +428,6 @@ ml/
 9. **Leczenie niskich:** dwie analizy czułości z 3.2 pkt 7; wynik główny bez zmian.
 10. **Budżety fałszywych alarmów** (dzień najwyżej 1 na dobę, noc najwyżej 2 na tydzień) i **margines** +5 min na epizod: zatwierdzone bez zmian. Trzy możliwe wyniki z 3.3: bez zmian.
 11. **Zgoda osoby,** której dane dotyczą: jest.
+12. **Po etapie 1 (zatwierdzone 10.10.2026):** Z1 to początek epizodu poziomu 1 w (t, t + 30 min], a zapas +15 min stosujemy tylko przy ocenie alarmów (3.2); epizod bez znanego końca wyłącza wiersze treningowe do ostatniego odczytu poniżej progu + 30 min; definicja 8a poprawiona (3.2 pkt 7); reguła progu dla pierwszego fałdu z fałdu wewnętrznego (2.6).
 
 Otwarte: gdzie liczymy sieci w torze 2 (tylko QNAP czy także Colab; w Colabie dane trafiłyby do Google).
