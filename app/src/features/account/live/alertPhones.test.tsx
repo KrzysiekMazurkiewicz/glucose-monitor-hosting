@@ -22,7 +22,7 @@ const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 function phone(over: Partial<AppDeviceStatusDto> = {}): AppDeviceStatusDto {
   return {
     id: 'd1', label: 'moto g86 5G', platform: 'android', role: 'owner', appVersion: '0.2.2', osVersion: '15',
-    createdAt: ago(3 * 24 * 60 * MIN), lastSeenAt: ago(2 * MIN), liveView: true, push: true, lastPushAt: ago(4 * MIN), lastFetchAt: ago(2 * MIN),
+    createdAt: ago(3 * 24 * 60 * MIN), lastSeenAt: ago(2 * MIN), liveView: true, alarms: true, push: true, lastPushAt: ago(4 * MIN), lastFetchAt: ago(2 * MIN),
     lastPushReceivedAt: ago(4 * MIN), notifications: true, batteryUnrestricted: false, pauseWhenUnused: true, widgets: 1, test: { requestedAt: null, sentAt: null }, ...over,
   };
 }
@@ -52,6 +52,7 @@ describe('Powiadomienia: phones with the app', () => {
     expect(row).toHaveTextContent('moto g86 5G');
     expect(row).toHaveTextContent('Android 15 · aplikacja 0.2.2');
     expect(within(row).getByTestId('alerts-phone-link')).toHaveTextContent('Połączony: pobrał dane 2 min temu.');
+    expect(within(row).getByTestId('alerts-phone-alarms')).toHaveTextContent('✓ włączone: telefon dzwoni przy alarmach');
     expect(within(row).getByTestId('alerts-phone-live')).toHaveTextContent('✓ włączony');
     expect(within(row).getByTestId('alerts-phone-push')).toHaveTextContent('✓ dochodzi, ostatni 4 min temu');
     expect(within(row).getByTestId('alerts-phone-notif')).toHaveTextContent('✓ włączone');
@@ -65,7 +66,7 @@ describe('Powiadomienia: phones with the app', () => {
     const { card } = await open((db) => {
       db.appDevices = [
         phone({ lastFetchAt: ago(3 * 60 * MIN) }),
-        phone({ id: 'd2', label: null, appVersion: '0.2.1', osVersion: null, liveView: false, push: false, lastSeenAt: ago(5 * 24 * 60 * MIN), lastFetchAt: null, lastPushAt: null, lastPushReceivedAt: null, notifications: null, batteryUnrestricted: null, pauseWhenUnused: null, widgets: null }),
+        phone({ id: 'd2', label: null, appVersion: '0.2.1', osVersion: null, liveView: false, alarms: false, push: false, lastSeenAt: ago(5 * 24 * 60 * MIN), lastFetchAt: null, lastPushAt: null, lastPushReceivedAt: null, notifications: null, batteryUnrestricted: null, pauseWhenUnused: null, widgets: null }),
       ];
     });
     const [quiet, plain] = within(card).getAllByTestId('alerts-phone');
@@ -73,6 +74,7 @@ describe('Powiadomienia: phones with the app', () => {
     expect(plain).toHaveTextContent('Android · aplikacja 0.2.1');
     expect(within(plain!).getByTestId('alerts-phone-link')).toHaveTextContent('Ostatnio w aplikacji 5 dni temu.');
     expect(within(plain!).getByTestId('alerts-phone-live')).toHaveTextContent('wyłączony (w aplikacji: Ustawienia)');
+    expect(within(plain!).getByTestId('alerts-phone-alarms')).toHaveTextContent('wyłączone (w aplikacji: Ustawienia)');
     expect(within(plain!).getByTestId('alerts-phone-push')).toHaveTextContent('! brak: otwórz aplikację na telefonie');
     expect(within(plain!).getByTestId('alerts-phone-notif')).toHaveTextContent('telefon jeszcze nie zgłosił');
     expect(within(plain!).getByTestId('alerts-phone-pause')).toHaveTextContent('telefon jeszcze nie zgłosił');
@@ -136,6 +138,24 @@ describe('Powiadomienia: phones with the app', () => {
     await user.click(go);
     expect(revoke).toHaveBeenCalledWith('d1');
     expect(await within(card).findByTestId('alerts-phones-none')).toHaveTextContent('Żaden telefon nie jest zalogowany na tym koncie w aplikacji GlucareHub.');
+  });
+
+  it('push in the rules is a channel when only phones get it (no Web Push on the server, like production)', async () => {
+    const { card } = await open((db) => {
+      db.pushOff = true;
+      db.appDevices = [phone()];
+    });
+    expect(card).toBeInTheDocument();
+    const rule = screen.getByTestId('alert-rule-urgent_low');
+    expect(within(rule).getByRole('button', { name: /Push/ })).toBeEnabled();
+  });
+
+  it('without Web Push and without a phone with alarms, push in the rules stays off', async () => {
+    await open((db) => {
+      db.pushOff = true;
+      db.appDevices = [phone({ alarms: false })];
+    });
+    expect(within(screen.getByTestId('alert-rule-urgent_low')).getByRole('button', { name: /Push/ })).toBeDisabled();
   });
 
   it('a server without the route (404, e.g. during a rollback) shows no card; the rest of the page works', async () => {

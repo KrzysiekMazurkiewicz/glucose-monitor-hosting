@@ -9,7 +9,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 function phone(over: Partial<AppDeviceStatusDto> = {}): AppDeviceStatusDto {
   return {
     id: 'd1', label: 'moto g86 5G', platform: 'android', role: 'owner', appVersion: '0.2.2', osVersion: '15',
-    createdAt: iso(T0 - 86_400_000), lastSeenAt: iso(T0 - 60_000), liveView: true, push: true, lastPushAt: null, lastFetchAt: null,
+    createdAt: iso(T0 - 86_400_000), lastSeenAt: iso(T0 - 60_000), liveView: true, alarms: true, push: true, lastPushAt: null, lastFetchAt: null,
     lastPushReceivedAt: null, notifications: true, batteryUnrestricted: true, pauseWhenUnused: false, widgets: 0, test: { requestedAt: null, sentAt: null }, ...over,
   };
 }

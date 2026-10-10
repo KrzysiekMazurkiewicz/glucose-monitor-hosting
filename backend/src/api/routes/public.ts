@@ -9,7 +9,7 @@ import { icePublicView } from '../../services/ice.js';
 import { teacherView } from '../../services/school.js';
 import { sharedView } from '../../services/share.js';
 import { systemVersion } from '../../system-version.js';
-import { actWithToken } from '../../services/alerts.js';
+import { actWithToken, appReceipt, appReceiptBody } from '../../services/alerts.js';
 import { actBody, channelTokenBody } from '../../services/alert-channels.js';
 import { confirmChannelEmail, unsubscribeChannel } from '../../services/alert-verify.js';
 import { paymentMethodsQuery, plansQuery, subdomainParam, waitlistBody } from '../schemas.js';
@@ -71,6 +71,11 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/v1/alerts/act', { config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } } }, async (req, reply) => {
     reply.header('cache-control', 'no-store');
     return actWithToken(ctx, actBody.parse(req.body ?? {}));
+  });
+  // Telefon z aplikacją potwierdza odbiór alarmu zaraz po przyjściu (usługa Firebase w aplikacji, także przy zamkniętej: bez sesji, token akcji z treści alarmu)
+  app.post('/v1/app/receipt', { config: { rateLimit: { max: 60, timeWindow: '1 minute', keyGenerator: ipKey } } }, async (req, reply) => {
+    await appReceipt(ctx, appReceiptBody.parse(req.body ?? {}));
+    return reply.status(204).send();
   });
   // Odbiorca alarmów potwierdza swój adres linkiem z maila (AUD-006; jednorazowy token, bez logowania – odbiorca nie musi mieć konta)
   app.post('/v1/alerts/confirm', { config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } } }, async (req, reply) => {

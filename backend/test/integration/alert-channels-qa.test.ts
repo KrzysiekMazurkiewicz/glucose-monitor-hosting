@@ -613,7 +613,8 @@ describe('Q14: kanał opcjonalny z błędną konfiguracją nie zatrzymuje serwer
     });
     const a = await trial(h);
     const channels = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels;
-    expect(channels.push).toEqual({ available: false, misconfigured: true, publicKey: null, devices: 0 });
+    // CONTRACT CHANGE (plan-mobile.md B6, 10.10.2026): `phones` – telefony z aplikacją, które dostają alarmy kanałem push właściciela także bez Web Push
+    expect(channels.push).toEqual({ available: false, misconfigured: true, publicKey: null, devices: 0, phones: 0 });
     expect(channels.sms).toMatchObject({ available: false, misconfigured: true });
     expect((await h.api('GET', '/v1/me/onboarding', { token: a.token })).json.channels).toMatchObject({ push: false, sms: false });
     // push: 409 (jak serwer bez kluczy), webhook Twilio: bez tokenu nie da się zweryfikować podpisu = 400

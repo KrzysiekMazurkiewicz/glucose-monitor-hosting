@@ -2278,7 +2278,11 @@ export interface AlertsDto {
     /** SMS this month against the plan's limit; `exhausted` = SMS skipped until `resetsAt`, the alarm goes by the free channels. "Very low" (`urgent_low`) always goes by SMS, outside the limit, and is not counted in `used` (PR-12) */
     sms: { available: boolean; /** the server's SMS variables (TWILIO_*, PUBLIC_API_URL) are incomplete or invalid: the channel is off, the server runs ("Channel SMS: incomplete server configuration") */ misconfigured: boolean; used: number; limit: number; exhausted: boolean; resetsAt: string | null; /** the SMS sender takes replies "1" / "2" (every sender is a phone number); false for a named sender (e.g. "GlucareHub") and without SMS – then the alarm SMS has no reply instruction and the panel does not promise one (PR-12) */ replies: boolean };
     /** Web Push: `available` = the server has both VAPID keys (an alarm really goes out); `misconfigured` = PUSH_VAPID_* are incomplete or invalid (channel off, server runs); `publicKey` = applicationServerKey for PushManager.subscribe; `devices` = devices of the account with a push subscription (PUT /v1/me/push-subscriptions) */
-    push: { available: boolean; misconfigured: boolean; publicKey: string | null; devices: number };
+    push: {
+      available: boolean; misconfigured: boolean; publicKey: string | null; devices: number;
+      /** phones with the GlucareHub app that get alarms through the owner's push channel (alarms on, Firebase token, live session) – push works for them without Web Push on the server */
+      phones: number;
+    };
   };
   recipients: AlertRecipientDto[];
   items: AlertPersonDto[];
@@ -2906,6 +2910,8 @@ export interface AppDeviceStatusDto {
   lastSeenAt: string;
   /** glucose on the lock screen and the widget are on (the phone holds a live-view token) */
   liveView: boolean;
+  /** alarms on this phone are on in the app (it rings for alarms when it also has a Firebase token) */
+  alarms: boolean;
   /** the phone registered its Firebase token */
   push: boolean;
   /** the last push sent to it ("new data" or a test) */
