@@ -413,6 +413,9 @@
     "unusedFix": "Wyłącz wstrzymywanie",
     "unusedHint": "Na otwartym ekranie wyłącz „Wstrzymaj aktywność aplikacji, jeśli nie jest używana” (na niektórych telefonach: „Zarządzaj aplikacją, jeśli nie jest używana”), potem wróć tutaj.",
     "samsungSleep": "Samsung: dodaj GlucareHub do „Aplikacje nigdy nieusypiane”: Ustawienia › Bateria › Limity użycia w tle › Aplikacje nigdy nieusypiane.",
-    "openAppSettings": "Ustawienia aplikacji w systemie"
+    "openAppSettings": "Ustawienia aplikacji w systemie",
+    "testChannelName": "Test powiadomień z panelu",
+    "testTitle": "GlucareHub: test z panelu",
+    "testText": "Ten telefon dostaje powiadomienia z serwera GlucareHub. Panel WWW pokaże, że test dotarł."
   }
 }

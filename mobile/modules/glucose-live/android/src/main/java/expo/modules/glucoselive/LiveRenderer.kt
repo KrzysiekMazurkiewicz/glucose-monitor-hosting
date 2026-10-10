@@ -33,6 +33,8 @@ object LiveRenderer {
   const val CHANNEL_ID = "glucose_live_v1"
   private const val NOTIFICATION_ID = 4711
   private const val SIGNED_OUT_ID = 4712
+  private const val TEST_ID = 4713
+  const val TEST_CHANNEL_ID = "gh_test_v1"
 
   // kolory poziomów: powiadomienie (akcent, tło jasne) i widżet (tekst na ciemnym tle)
   private const val TEAL = 0xFF0E6B5E.toInt()
@@ -108,6 +110,30 @@ object LiveRenderer {
       .build()
     post(ctx, SIGNED_OUT_ID, n)
     renderWidgets(ctx, store, System.currentTimeMillis())
+  }
+
+  /** powiadomienie testowe z panelu WWW: osobny kanał z dźwiękiem (wyskakuje na ekranie), znika po dotknięciu */
+  fun testNotification(ctx: Context, store: LiveStore) {
+    val s = strings(store)
+    if (Build.VERSION.SDK_INT >= 26) {
+      val ch = NotificationChannel(TEST_CHANNEL_ID, s.testChannelName, NotificationManager.IMPORTANCE_HIGH).apply {
+        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+      }
+      ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+    }
+    val n = NotificationCompat.Builder(ctx, TEST_CHANNEL_ID)
+      .setSmallIcon(IconCompat.createWithBitmap(valueIcon("✓", false)))
+      .setColor(TEAL)
+      .setContentTitle(s.testTitle)
+      .setContentText(s.testText)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(s.testText))
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+      .setAutoCancel(true)
+      .setContentIntent(launchIntent(ctx))
+      .build()
+    post(ctx, TEST_ID, n)
   }
 
   fun cancelAll(ctx: Context) {

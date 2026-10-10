@@ -3,7 +3,7 @@
     "name": "GlucareHub",
     "slug": "glucarehub",
     "scheme": "glucarehub",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -12,7 +12,7 @@
     ],
     "android": {
       "package": "com.glucarehub.app",
-      "versionCode": 3,
+      "versionCode": 4,
       "adaptiveIcon": {
         "backgroundColor": "#0A6B67",
         "foregroundImage": "./assets/android-icon-foreground.png",

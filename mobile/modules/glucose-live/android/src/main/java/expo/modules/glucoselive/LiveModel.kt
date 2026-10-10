@@ -65,6 +65,10 @@ data class LiveStrings(
   val rules: Map<String, String>,
   /** „{who} się tym zajmuje” */
   val ackedBy: String,
+  /** test z panelu WWW: kanał z dźwiękiem, tytuł i treść powiadomienia */
+  val testChannelName: String,
+  val testTitle: String,
+  val testText: String,
 ) {
   fun ago(minutes: Int): String = when {
     minutes < 1 -> justNow
@@ -91,6 +95,9 @@ data class LiveStrings(
         per5 = o.optString("per5", "/5 min"),
         rules = rules,
         ackedBy = o.optString("ackedBy", "{who}"),
+        testChannelName = o.optString("testChannelName", "GlucareHub test"),
+        testTitle = o.optString("testTitle", "GlucareHub: test"),
+        testText = o.optString("testText", "This phone receives GlucareHub notifications."),
       )
     }
   }
@@ -207,6 +214,24 @@ object LiveModel {
    * bez Firebase co minutę (jedyny sposób; system i tak grupuje takie budzenia, gdy telefon śpi).
    */
   fun fallbackDelayMs(pushActive: Boolean): Long = if (pushActive) READING_EVERY_MS else MIN_MS
+
+  /**
+   * nagłówek X-GH-Phone przy pobraniu danych: panel WWW pokazuje, czy telefon ma zgodę na powiadomienia i pracę bez oszczędzania baterii,
+   * kiedy dotarł ostatni push (`push` = ile sekund temu; serwer zapisuje to w swoim czasie, więc zegar telefonu nie ma znaczenia),
+   * czy Android wstrzyma nieużywaną aplikację (`pause`, z unusedRestrictionsName; bez wpisu, gdy nie da się sprawdzić) i ile jest widżetów
+   */
+  fun phoneStateHeader(
+    notifications: Boolean, batteryUnrestricted: Boolean, pushAt: Long = 0, now: Long = 0, unused: String? = null, widgets: Int? = null,
+  ): String {
+    val parts = mutableListOf("notif=${if (notifications) 1 else 0}", "battery=${if (batteryUnrestricted) 1 else 0}")
+    if (pushAt > 0) parts += "push=${((now - pushAt) / 1000).coerceIn(0, 999_999_999)}"
+    when (unused) {
+      "enabled" -> parts += "pause=1"
+      "disabled" -> parts += "pause=0"
+    }
+    if (widgets != null) parts += "widgets=${widgets.coerceIn(0, 99)}"
+    return parts.joinToString(";")
+  }
 
   /**
    * „Wstrzymaj aktywność aplikacji, jeśli nie jest używana” (PackageManagerCompat.getUnusedAppRestrictionsStatus): po kilku miesiącach bez otwierania

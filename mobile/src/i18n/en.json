@@ -413,6 +413,9 @@
     "unusedFix": "Turn off pausing",
     "unusedHint": "On the screen that opens, turn off “Pause app activity if unused” (on some phones: “Manage app if unused”), then come back here.",
     "samsungSleep": "Samsung: add GlucareHub to “Never sleeping apps”: Settings › Battery › Background usage limits › Never sleeping apps.",
-    "openAppSettings": "App settings in the system"
+    "openAppSettings": "App settings in the system",
+    "testChannelName": "Notification test from the panel",
+    "testTitle": "GlucareHub: test from the panel",
+    "testText": "This phone receives notifications from the GlucareHub server. The web panel will show that the test arrived."
   }
 }
