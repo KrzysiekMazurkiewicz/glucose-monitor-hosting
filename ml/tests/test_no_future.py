@@ -1,5 +1,6 @@
 """Testy 1 i 2 z PLAN 9: cechy w chwili t nie zależą od dokumentów znanych później (także ze zdarzeniem ≤ t) i są takie
-same na danych uciętych w chwili t. Cały ciąg: surowe → normalizacja → wartości w chwili t → etykiety → cechy."""
+same na danych uciętych w chwili t. Cały ciąg: surowe → normalizacja → wartości w chwili t → etykiety → cechy. To samo dla
+sekwencji wejściowych TCN (CGM, bolusy, SMB, węglowodany, stan pętli)."""
 
 import copy
 import math
@@ -8,7 +9,7 @@ import numpy as np
 import pytest
 
 from ghml.build import features, labels, prepare
-from ghml.features import features_at
+from ghml.features import SEQ_CHANNELS, build_sequences, features_at, sequence_at
 from ghml.normalize import doc_known_at, event_time_ms
 
 from synth_ns import HOUR, POLICY, T0, make_docs
@@ -52,7 +53,11 @@ def modify(doc: dict) -> dict:
     if sug:
         sug["bg"] = sug.get("bg", 100) + 50
         sug["IOB"] = 9.9
+        sug["COB"] = 77
         sug["carbsReq"] = 99
+    iob = (d.get("openaps") or {}).get("iob")
+    if isinstance(iob, dict) and "iob" in iob:
+        iob["iob"] = 9.9
     return d
 
 
@@ -98,3 +103,35 @@ def test_whole_chain_runs_with_labels():
     g = np.arange(T0, T0 + 47 * HOUR, 300_000, dtype="int64")
     df = features(FULL, g).join(labels(FULL, g))
     assert len(df) == g.size and df["z1"].isin([0, 1]).all() and df["wynik_nieznany"].dtype == bool
+
+
+def seq(prep, t):
+    return sequence_at(prep.cgm_view, prep.tr_view, prep.loop_view, t)
+
+
+@pytest.mark.parametrize("t", TIMES)
+def test_tcn_sequence_does_not_see_documents_known_after_t(t):
+    want = seq(FULL, t)
+    kept = {c: [d for d in docs if (known(d, c) or 0) <= t] for c, docs in DOCS.items()}
+    assert np.array_equal(want, seq(prepare(kept["entries"], kept["treatments"], kept["devicestatus"], POLICY), t))
+    changed = {c: [d if (known(d, c) or 0) <= t else modify(d) for d in docs] for c, docs in DOCS.items()}
+    assert np.array_equal(want, seq(prepare(changed["entries"], changed["treatments"], changed["devicestatus"], POLICY), t))
+
+
+@pytest.mark.parametrize("t", TIMES)
+def test_tcn_sequence_on_data_truncated_at_t(t):
+    cut = {c: [d for d in docs if (event_time_ms(d, c) or 0) <= t] for c, docs in DOCS.items()}
+    assert np.array_equal(seq(FULL, t), seq(prepare(cut["entries"], cut["treatments"], cut["devicestatus"], POLICY), t))
+
+
+def test_tcn_sequence_traps_and_fast_path():
+    ch = {c: i for i, c in enumerate(SEQ_CHANNELS)}
+    t_late_carbs = T0 + 10 * 5 * 60_000 + 10 * 60_000
+    t_late_carbs -= t_late_carbs % 300_000
+    assert seq(FULL, t_late_carbs)[ch["wegle"]].sum() == 0.0  # posiłek zjedzony, jeszcze niewpisany
+    assert seq(FULL, t_late_carbs + 45 * 60_000)[ch["wegle"]].sum() == 40.0
+    fb = seq(FULL, T0 + 205 * 5 * 60_000)  # zaległe odczyty dotrą 2 h później: ostatnie kroki bez CGM
+    assert fb[ch["cgm_brak"], -5:].all() and (fb[ch["cgm"], -5:] == 0).all()
+    assert (seq(FULL, T0 + 30 * HOUR)[ch["iob"]] != 0).any()
+    g = np.arange(T0, T0 + 47 * HOUR, 300_000, dtype="int64")
+    assert np.array_equal(build_sequences(g, FULL.cgm_view, FULL.tr_view, FULL.loop_view), np.stack([seq(FULL, int(t)) for t in g]))

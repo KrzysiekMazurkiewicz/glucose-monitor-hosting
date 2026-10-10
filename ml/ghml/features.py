@@ -189,3 +189,78 @@ def features_at(now: int, cgm: CgmView, loop: LoopView, tr: TreatmentsView, src_
 
 def build_features(grid_t: np.ndarray, cgm: CgmView, loop: LoopView, tr: TreatmentsView, src_class: dict | None = None) -> pd.DataFrame:
     return pd.DataFrame([features_at(int(t), cgm, loop, tr, src_class) for t in grid_t])
+
+
+# --- sekwencje dla sieci (TCN): 2 h po 5 min, tylko dokumenty znane w chwili t ----------------------------------------
+
+SEQ_STEPS = 24
+SEQ_CHANNELS = ("cgm", "cgm_brak", "bolus", "smb", "wegle", "iob", "cob", "petla_brak")
+STEP_MS = 5 * MIN_MS
+
+
+def _step_ends(now: int, steps: int) -> np.ndarray:
+    return now - (steps - 1 - np.arange(steps, dtype="int64")) * STEP_MS
+
+
+def _sequence_entries(cgm: CgmView, tr: TreatmentsView, now: int, steps: int) -> np.ndarray:
+    """Kanały z wpisów: krok k obejmuje (now − (steps − k)·5 min, now − (steps − k − 1)·5 min]. CGM: ostatni odczyt ze
+    zdarzeniem w kroku (0 i znacznik braku, gdy nie ma); bolus (NORMAL), SMB i węglowodany: suma wpisów ze zdarzeniem w kroku."""
+    out = np.zeros((len(SEQ_CHANNELS), steps), dtype=np.float32)
+    span = steps * STEP_MS
+    lo = now - span
+    out[1, :] = 1.0
+    tt, vv = cgm.window(now, span)
+    if tt.size:
+        k = (tt - lo - 1) // STEP_MS
+        last = np.r_[k[1:] != k[:-1], True]  # odczyty rosnąco po czasie: ostatni w kroku
+        out[0, k[last]] = vv[last]
+        out[1, k[last]] = 0.0
+    idx = tr.window(now, span)
+    idx = idx[tr.t[idx] > lo]
+    if idx.size:
+        k = (tr.t[idx] - lo - 1) // STEP_MS
+        for ch, col in ((2, "bolus_normal"), (3, "bolus_smb"), (4, "carbs")):
+            np.add.at(out[ch], k, np.nan_to_num(tr.cols[col][idx]))
+    return out
+
+
+def loop_values(loop: LoopView, at: int) -> tuple[float, float]:
+    """Aktywna insulina i węglowodany z decyzji pętli znanej w chwili `at` (NaN, gdy brak świeżej decyzji)."""
+    r = loop.at(at)
+    if r is None or r.get("iob") is None or np.isnan(float(r["iob"])):
+        return np.nan, np.nan
+    cob = r.get("cob")
+    return float(r["iob"]), (np.nan if cob is None else float(cob))
+
+
+def _fill_loop(out: np.ndarray, iob: np.ndarray, cob: np.ndarray) -> None:
+    ok = ~np.isnan(iob)
+    out[5] = np.where(ok, iob, 0.0)
+    out[6] = np.where(ok, np.nan_to_num(cob), 0.0)
+    out[7] = (~ok).astype(np.float32)
+
+
+def sequence_at(cgm: CgmView, tr: TreatmentsView, loop: LoopView, now: int, steps: int = SEQ_STEPS) -> np.ndarray:
+    """Wejście TCN w chwili `now`: kanały × kroki. Kanały z wpisów jak w `_sequence_entries` (dokumenty z `known_at` ≤ now);
+    aktywna insulina i węglowodany z pętli: stan znany na koniec kroku (`known_at` ≤ koniec kroku ≤ now). Sekwencja nie widzi
+    przyszłości (test 1 i 2 z PLAN 9 w tests/test_no_future.py)."""
+    out = _sequence_entries(cgm, tr, now, steps)
+    vals = np.array([loop_values(loop, int(e)) for e in _step_ends(now, steps)], dtype=float).reshape(steps, 2)
+    _fill_loop(out, vals[:, 0], vals[:, 1])
+    return out
+
+
+def build_sequences(grid_t: np.ndarray, cgm: CgmView, tr: TreatmentsView, loop: LoopView, steps: int = SEQ_STEPS) -> np.ndarray:
+    """`sequence_at` dla wielu chwil naraz: stan pętli liczony raz na każdy koniec kroku (te same chwile co w `sequence_at`)."""
+    g = np.asarray(grid_t, dtype="int64")
+    out = np.zeros((g.size, len(SEQ_CHANNELS), steps), dtype=np.float32)
+    if not g.size:
+        return out
+    ends = g[:, None] - (steps - 1 - np.arange(steps, dtype="int64"))[None, :] * STEP_MS
+    uniq = np.unique(ends)
+    vals = np.array([loop_values(loop, int(e)) for e in uniq], dtype=float).reshape(-1, 2)
+    pos = np.searchsorted(uniq, ends)
+    for i, now in enumerate(g.tolist()):
+        out[i] = _sequence_entries(cgm, tr, now, steps)
+        _fill_loop(out[i], vals[pos[i], 0], vals[pos[i], 1])
+    return out
