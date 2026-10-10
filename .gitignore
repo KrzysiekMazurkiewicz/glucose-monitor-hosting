@@ -29,3 +29,6 @@ app/przeglad-app.png
 ml/data/
 ml/mlruns/
 ml/**/.ipynb_checkpoints/
+ml/.venv/
+ml/**/__pycache__/
+ml/.pytest_cache/
