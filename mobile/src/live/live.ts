@@ -1,4 +1,5 @@
 import { PermissionsAndroid, Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 import type { TFunction } from 'i18next';
 import { API_URL, api } from '@/api/client';
 import type { RuleKey } from '@/domain/people';
@@ -9,6 +10,10 @@ import { liveNative, type LiveNative, type LiveNativeStatus } from '../../module
  * razem z tekstami w języku aplikacji; dalej moduł sam odświeża powiadomienie i widżet (push z Firebase, zapasowy budzik), także przy zamkniętej aplikacji.
  * Wyłączenie i wylogowanie zatrzymują moduł; token podglądu przestaje działać na serwerze razem z telefonem.
  */
+
+/** podgląd zaproponowany (i włączony) na tym telefonie przy tym zalogowaniu; wyłączenie w Ustawieniach go nie kasuje, wylogowanie tak */
+const OFFERED_KEY = 'gh.liveOffered';
+let offering = false;
 
 const RULES: RuleKey[] = ['urgent_low', 'no_data', 'low', 'fast_drop', 'high', 'loop_stale', 'sensor_ending', 'phone_battery'];
 
@@ -68,20 +73,40 @@ export async function enableLive(tr: TFunction, language: string, native: LiveNa
   return true;
 }
 
-/** wyłącza podgląd na telefonie; token na serwerze usuwa, gdy sesja jeszcze działa (przy wylogowaniu zniknie i tak razem z telefonem) */
-export async function disableLive(native: LiveNative | null = liveNative, opts: { server?: boolean } = { server: true }): Promise<void> {
+/**
+ * Wyłącza podgląd na telefonie; token na serwerze usuwa, gdy sesja jeszcze działa (przy wylogowaniu zniknie i tak razem z telefonem).
+ * `forget` (wylogowanie, utrata sesji): po następnym zalogowaniu aplikacja znowu sama zaproponuje podgląd; wyłączenie w Ustawieniach go nie ustawia.
+ */
+export async function disableLive(native: LiveNative | null = liveNative, opts: { server?: boolean; forget?: boolean } = { server: true }): Promise<void> {
+  if (opts.forget) await SecureStore.deleteItemAsync(OFFERED_KEY).catch(() => undefined);
   if (!native) return;
   await native.stop();
   if (opts.server) await api('DELETE', '/v1/app/device/live-token').catch(() => undefined);
 }
 
-/** przy starcie aplikacji i zmianie języka: teksty modułu w języku aplikacji, odświeżenie, token Firebase */
+/**
+ * Przy starcie aplikacji z sesją, po zalogowaniu i przy zmianie języka: włączony podgląd dostaje teksty w języku aplikacji i token Firebase;
+ * niewłączony jest proponowany raz na zalogowanie (zgoda na powiadomienia, potem pytanie o pracę bez oszczędzania baterii) – także po aktualizacji
+ * z wersji bez podglądu. Wyłączony w Ustawieniach zostaje wyłączony.
+ */
 export async function syncLive(tr: TFunction, language: string, native: LiveNative | null = liveNative): Promise<void> {
   if (!native) return;
   const st = liveStatus(native);
-  if (!st?.enabled) return;
-  await native.updateStrings(nativeStrings(tr), localeTag(language));
-  await syncPushToken(native);
+  if (st?.enabled) {
+    await native.updateStrings(nativeStrings(tr), localeTag(language));
+    await syncPushToken(native);
+    return;
+  }
+  // blokada przed pierwszym await: dwa równoczesne starty (zalogowanie i zmiana języka) nie pytają dwa razy
+  if (offering) return;
+  offering = true;
+  try {
+    if (await SecureStore.getItemAsync(OFFERED_KEY)) return;
+    await SecureStore.setItemAsync(OFFERED_KEY, '1');
+    if (await enableLive(tr, language, native)) native.requestBatteryExemption();
+  } finally {
+    offering = false;
+  }
 }
 
 /** token Firebase telefonu do serwera (PUT /v1/app/device); bez Firebase w wersji – nic */

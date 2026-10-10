@@ -4,8 +4,6 @@ import { router } from 'expo-router';
 import { Eye, EyeOff, Info, Mail, TriangleAlert } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { API_URL, ApiError, apiConfigured } from '@/api/client';
-import { enableLive } from '@/live/live';
-import { liveNative } from '../../modules/glucose-live';
 import { useSession } from '@/state/session';
 import { Field } from '@/ui/field';
 import { Screen, ScreenTitle, TopBar } from '@/ui/layout';
@@ -18,7 +16,7 @@ import { useTheme } from '@/ui/theme';
  */
 export default function Login() {
   const t = useTheme();
-  const { t: tr, i18n } = useTranslation();
+  const { t: tr } = useTranslation();
   const { signInOwner, signInLive } = useSession();
   const [mode, setMode] = useState<'password' | 'code'>('password');
   const [email, setEmail] = useState(apiConfigured ? '' : 'anna@example.com');
@@ -40,10 +38,8 @@ export default function Login() {
     setError(null);
     setBusy(true);
     try {
+      // cukier na blokadzie i widżet (polecenie właściciela 10.10.2026) proponuje _layout zaraz po zalogowaniu: syncLive w live/live.ts
       await signInLive(email, password);
-      // cukier na blokadzie i widżet od razu (polecenie właściciela 10.10.2026): zgoda na powiadomienia, potem pytanie o pracę bez oszczędzania baterii
-      const on = await enableLive(tr, i18n.language).catch(() => false);
-      if (on) liveNative?.requestBatteryExemption();
       router.replace('/today');
     } catch (e) {
       const code = e instanceof ApiError ? e.code : 'generic';

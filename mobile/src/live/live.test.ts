@@ -3,6 +3,12 @@ import type { LiveNative, LiveNativeStatus } from '../../modules/glucose-live';
 import { disableLive, enableLive, localeTag, nativeStrings, syncLive } from './live';
 
 jest.mock('@/api/client', () => ({ API_URL: 'https://app.glucarehub.com', api: jest.fn() }));
+const mockStore = new Map<string, string>();
+jest.mock('expo-secure-store', () => ({
+  getItemAsync: jest.fn(async (k: string) => mockStore.get(k) ?? null),
+  setItemAsync: jest.fn(async (k: string, v: string) => void mockStore.set(k, v)),
+  deleteItemAsync: jest.fn(async (k: string) => void mockStore.delete(k)),
+}));
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { api } = require('@/api/client') as { api: jest.Mock };
 
@@ -23,6 +29,7 @@ function fakeNative(status: Partial<LiveNativeStatus> = {}, pushToken: string | 
 }
 
 beforeEach(() => {
+  mockStore.clear();
   api.mockReset();
   api.mockImplementation(async (method: string, path: string) => (method === 'POST' && path === '/v1/app/device/live-token' ? { token: 'ghl1.dev.secret' } : {}));
 });
@@ -76,15 +83,33 @@ describe('enableLive / disableLive / syncLive', () => {
     expect(api).not.toHaveBeenCalled();
   });
 
-  it('start aplikacji: teksty i token Firebase tylko przy włączonym podglądzie', async () => {
+  it('start aplikacji z włączonym podglądem: teksty w języku aplikacji i token Firebase', async () => {
     const on = fakeNative({ enabled: true });
     await syncLive(i18n.t, 'en', on);
     expect(on.calls).toEqual(['strings en-GB']);
     expect(api).toHaveBeenCalledWith('PUT', '/v1/app/device', { pushToken: 'fcm-1' });
-    api.mockClear();
+  });
+
+  it('niewłączony podgląd: propozycja raz na zalogowanie (też po aktualizacji z wersji bez podglądu), potem pytanie o baterię', async () => {
     const off = fakeNative({ enabled: false });
     await syncLive(i18n.t, 'pl', off);
-    expect(off.calls).toEqual([]);
-    expect(api).not.toHaveBeenCalled();
+    expect(off.calls).toEqual(['start https://app.glucarehub.com ghl1.dev.secret pl-PL']);
+    expect(off.requestBatteryExemption).toHaveBeenCalledTimes(1);
+    // drugi start aplikacji (np. użytkownik wyłączył podgląd w Ustawieniach): bez ponownej propozycji
+    await syncLive(i18n.t, 'pl', off);
+    expect(off.calls).toHaveLength(1);
+    // wyłączenie w Ustawieniach nie kasuje propozycji; wylogowanie tak – po następnym zalogowaniu znowu
+    await disableLive(off);
+    await syncLive(i18n.t, 'pl', off);
+    expect(off.calls.filter((c) => c.startsWith('start'))).toHaveLength(1);
+    await disableLive(off, { server: true, forget: true });
+    await syncLive(i18n.t, 'pl', off);
+    expect(off.calls.filter((c) => c.startsWith('start'))).toHaveLength(2);
+  });
+
+  it('dwa równoczesne starty nie pytają dwa razy', async () => {
+    const off = fakeNative({ enabled: false });
+    await Promise.all([syncLive(i18n.t, 'pl', off), syncLive(i18n.t, 'pl', off)]);
+    expect(off.calls.filter((c) => c.startsWith('start'))).toHaveLength(1);
   });
 });

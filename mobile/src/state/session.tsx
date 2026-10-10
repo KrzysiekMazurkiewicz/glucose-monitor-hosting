@@ -60,7 +60,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const off = onSessionLost(() => {
       // data of the signed-out account must not show up for the next sign-in; the lock-screen view stops (its token died with the phone)
       qc.removeQueries({ queryKey: ['live'] });
-      void disableLive(undefined, { server: false }).catch(() => undefined);
+      void disableLive(undefined, { server: false, forget: true }).catch(() => undefined);
       setMode('none');
       setSource('demo');
       setSessionLost(true);
@@ -101,7 +101,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       signOut: async () => {
         if (source === 'live') {
           // the lock-screen view first: removing its token needs the session that the logout ends
-          await disableLive().catch(() => undefined);
+          await disableLive(undefined, { server: true, forget: true }).catch(() => undefined);
           await apiLogout().catch(() => undefined);
         }
         qc.removeQueries({ queryKey: ['live'] });
