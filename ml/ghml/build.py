@@ -2,9 +2,11 @@
 
 Wynik w ml/data/<osoba>/:
   known_at.json             zamrożone przedziały importu i opóźnienia (95. percentyl po imporcie), PLAN 2.3, wariant B
-  dataset-v1.parquet        siatka 5 min miesięcy rozwojowych: cechy, etykiety, znaczniki, fałd
+  dataset-v1.parquet        siatka 5 min części rozwojowej: cechy, etykiety, znaczniki, fałd
   dataset-v1.json           skrót sha256, liczby wierszy i kolumn, parametry, wersja kodu
-Miesiące potwierdzenia budujemy dopiero w etapie 5 (PLAN 1.1): etykiety części rozwojowej widzą dane tylko do jej końca.
+Część rozwojowa kończy się na `data_end_ms` (PLAN 2.6 v4: 2026-10-09 23:59:59 Europe/Warsaw, granica dzienna z konfiguracji).
+Odcięcie jest filtrem po czasie zdarzenia w kodzie (`cut_prepared`, koniec siatki, etykiety), nigdy zmianą plików w ml/data/.
+Dane potwierdzenia prospektywnego (od następnego dnia) nie są budowane (PLAN 1.1).
 """
 
 from __future__ import annotations
@@ -74,6 +76,21 @@ def labels(prep: Prepared, grid_t: np.ndarray, *, horizon_ms: int = 30 * MIN, da
     })  # fmt: skip
 
 
+def cut_prepared(prep: Prepared, data_end_ms: int) -> Prepared:
+    """Odcięcie po czasie zdarzenia: odczyty, wpisy i decyzje pętli z `t > data_end_ms` nie istnieją dla zbioru rozwojowego."""
+    def cut(df):
+        return df if df is None or df.empty or "t" not in df else df[df["t"] <= data_end_ms].reset_index(drop=True)
+
+    cgm, tr, loop, other = cut(prep.cgm), cut(prep.tr), cut(prep.loop), cut(prep.other)
+    return Prepared(cgm, tr, loop, other, CgmView.from_frame(cgm), LoopView.from_frame(loop), TreatmentsView.from_frame(tr), prep.src_class)
+
+
+def dev_grid(prep: Prepared, split: Split) -> np.ndarray:
+    """Siatka 5 min części rozwojowej: od pierwszego odczytu (nie wcześniej niż początek dev) do `data_end_ms` włącznie."""
+    first = max(int(prep.cgm["t"].min()), split.dev_start_ms)
+    return grid(first, split.data_end_ms)
+
+
 def known_at_from_data(raw: dict, percentile: float = 95) -> dict:
     """Przedziały importu (paczki wstawień jak w inwentaryzacji) i opóźnienia po imporcie na kolekcję (PLAN 2.3, wariant B)."""
     windows, per = [], {}
@@ -103,14 +120,6 @@ def policy_from(meta: dict, extra_delay_ms: dict | None = None) -> nz.KnownAtPol
     return nz.KnownAtPolicy(tuple(tuple(w) for w in meta["przedzialy_importu"]), dict(meta["opoznienie_ms"]), dict(extra_delay_ms or {}))
 
 
-def _month_bounds(month_from: str, month_to: str) -> tuple[int, int]:
-    y, m = map(int, month_from.split("-"))
-    start = int(dt.datetime(y, m, 1, tzinfo=nz.TZ).timestamp() * 1000)
-    y, m = map(int, month_to.split("-"))
-    nxt = dt.datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=nz.TZ)
-    return start, int(nxt.timestamp() * 1000) - 1
-
-
 def build(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     cfg = load_config(person)
     pdir = data_root / person
@@ -122,12 +131,12 @@ def build(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
         ka = known_at_from_data(raw, cfg["known_at"]["percentyl"])
         ka_path.write_text(json.dumps(ka, indent=1) + "\n", encoding="utf-8")
     policy = policy_from(ka)
-    prep = prepare(raw["entries"], raw["treatments"], raw["devicestatus"], policy)
     split = Split.from_config(cfg)
-    dev_start, dev_end = _month_bounds(*split.dev)
-    first = max(int(prep.cgm["t"].min()), dev_start)
-    g = grid(first, dev_end)
-    log(f"  siatka: {g.size} chwil ({split.dev[0]} … {split.dev[1]})")
+    dev_end = split.data_end_ms
+    prep = cut_prepared(prepare(raw["entries"], raw["treatments"], raw["devicestatus"], policy), dev_end)
+    g = dev_grid(prep, split)
+    assert g.size and int(g.max()) <= dev_end
+    log(f"  siatka: {g.size} chwil ({split.dev[0]} … {split.dev_to_day or split.dev[1]})")
     feats = features(prep, g)
     labs = labels(prep, g, horizon_ms=cfg["horyzont_min"] * MIN, data_end_ms=dev_end)
     df = pd.concat([feats, labs], axis=1)
@@ -135,6 +144,7 @@ def build(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     df["fald"] = ""
     for f, _train, ev in split.fold_masks(g):
         df.loc[ev, "fald"] = f
+    df["poziom_faldu"] = df["fald"].map({f: split.fold_level(f) for f in split.folds}).fillna("")
     df["wiersz_treningowy"] = ~df["w_epizodzie"] & ~df["wynik_nieznany"] & df["cgm"].notna()
     out = pdir / "dataset-v1.parquet"
     df.to_parquet(out, index=False)
@@ -142,7 +152,9 @@ def build(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     syn = {k: float(np.mean(v)) if len(v) else None for k, v in (("entries", prep.cgm["synthetic"]), ("treatments", prep.tr["synthetic"]), ("devicestatus", prep.loop["synthetic"]))}
     meta = {
         "osoba": person, "utworzono": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "plik": out.name, "sha256": sha,
-        "wiersze": len(df), "kolumny": list(df.columns), "czesci": {"rozwojowe": list(split.dev), "potwierdzenie": "nie budowane do etapu 5 (PLAN 1.1)"},
+        "wiersze": len(df), "kolumny": list(df.columns), "czesci": {"rozwojowe": list(split.dev), "rozwojowe_do_dnia": split.dev_to_day, "data_end_ms": dev_end,
+                                                         "potwierdzenie": {"tryb": split.confirm_mode, "od_dnia": split.confirm_from_day, "budowane": False}},
+        "faldy": {f: split.fold_level(f) for f in split.folds}, "max_t_ms": int(g.max()),
         "wiersze_treningowe": int(df["wiersz_treningowy"].sum()), "z1_dodatnie": int(df.loc[df["wiersz_treningowy"], "z1"].sum()),
         "known_at": ka, "udzial_syntetycznych_known_at": syn,
         "manifest_eksportu_sha256": hashlib.sha256((pdir / "manifest.json").read_bytes()).hexdigest(),
