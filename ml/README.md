@@ -55,13 +55,21 @@ z Nightscouta 15.0.8; po zmianie `alerts.ts` trzeba je odświeżyć.
 .venv/bin/python -m ghml.track1 --osoba osoba-testowa-1
 ```
 
-Liczy na miesiącach rozwojowych (surowe dokumenty obcięte do końca kwietnia 2026, zanim cokolwiek się policzy): punkty
-odniesienia z PLAN 4, regresję logistyczną, LightGBM, alarm z prognozy i TCN z insuliną i posiłkami na fałdach, regułę
-progu (2.6), ocenę łączną z fałdów z analizami czułości 8a i 8b, krzywe kompromisu z przedziałami przy tych samych
-budżetach (`ghml/curves.py`) i ryzyko nocy (3.4). Wynik w `ml/data/<osoba>/`: `karta-v0.md` z wykresami, `wyniki-v0.json`,
-losowe przypadki 8a do przeglądu w `przeglad-8a/` i przebieg w MLflow (`ml/mlruns/`, eksperyment `tor1-karta-v0`).
-Uczenie TCN (procesor, 3 ziarna, około 25 min) zapisuje się w `ml/data/<osoba>/cache/`; zmiana zbioru, sekwencji albo sieci
-liczy je od nowa. Testy kodu etapu 2: `tests/test_stage2.py`; sekwencje TCN w testach 1 i 2 (`tests/test_no_future.py`).
+Liczy na części rozwojowej ze zbioru `dataset-v1.parquet` (surowe dokumenty obcięte do `data_end_ms`, 9.10.2026, zanim
+cokolwiek się policzy), według podziału v4 (PLAN 13): fałdy czyste (wynik główny), strojenia i opisowe, P_darmowa = B0-rodzina
+∪ B3-ULS. Zawiera:
+- punkty odniesienia z PLAN 4, regresję logistyczną, LightGBM, alarm z prognozy, TCN z insuliną i posiłkami oraz odtworzony
+  TCN v2 właściciela, z regułą progu (2.6) i analizami czułości 8a i 8b;
+- krzywe kompromisu z przedziałami przy tych samych budżetach (`ghml/curves.py`), ocenę według definicji właściciela
+  (`ghml/owner_eval.py`), porównanie sposobów ustawiania progu (`ghml/thresholds.py`) i ryzyko nocy (3.4).
+
+Wynik w `ml/data/<osoba>/`: `karta-v0.md` z wykresami, `wyniki-v0.json`, losowe przypadki 8a do przeglądu w `przeglad-8a/`
+i przebieg w MLflow (`ml/mlruns/`, eksperyment `tor1-karta-v0`; MLflow 3.17 wymaga `MLFLOW_ALLOW_FILE_STORE=true`, ustawia to
+`report.py`). Sieci uczą się w osobnym procesie (`ghml/models/tcn_run.py`), bo torch i LightGBM nie mogą działać w jednym
+procesie; wczesne zatrzymanie na walidacji wewnętrznej 21 dni z danymi (`Split.inner_validation_masks`), na GPU Maca (MPS;
+`GHML_URZADZENIE=cpu` wybiera procesor, który da inne liczby). Wyniki sieci zapisują się w `ml/data/<osoba>/cache/`; cały
+przebieg z uczeniem trwa około 35 min, z pamięci podręcznej około 2 min. Testy kodu etapu 2: `tests/test_stage2.py`; okna
+obu sieci w testach 1 i 2 (`tests/test_no_future.py`).
 
 ## Układ
 
@@ -69,5 +77,6 @@ liczy je od nowa. Testy kodu etapu 2: `tests/test_stage2.py`; sekwencje TCN w te
 `ghml/asof.py` wartości w chwili t, `ghml/labels.py` epizody, interwencje i etykiety, `ghml/features.py` cechy,
 `ghml/splits.py` podział, `ghml/baselines.py` B0-rodzina i AR2, `ghml/alerts_sim.py` klasy alarmów, `ghml/build.py` zbiór v1,
 `ghml/school_calendar.py` wakacje i ferie, `ghml/evaluate.py` ocena polityk na fałdach, `ghml/models/` modele toru 1 i TCN,
-`ghml/track1.py` tor 1, `ghml/curves.py` krzywe z przedziałami, `ghml/night.py` ryzyko nocy, `ghml/report.py` karta v0,
+`ghml/track1.py` tor 1, `ghml/curves.py` krzywe z przedziałami, `ghml/owner_eval.py` definicje właściciela, `ghml/thresholds.py`
+sposoby ustawiania progu, `ghml/night.py` ryzyko nocy, `ghml/report.py` karta v0,
 `config/` konfiguracje osób, `tests/` testy.

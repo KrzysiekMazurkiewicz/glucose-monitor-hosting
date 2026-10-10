@@ -165,7 +165,9 @@ def evaluate_rule(ctx: ev.EvalCtx, tab: DailyTable, score: np.ndarray, th_by_fol
         thd, thn = th_by_fold[f]
         rows.append({"fald": f, "prog_dzien": float(np.nanmedian(thd)) if np.isfinite(thd).any() else None,
                      "prog_noc": float(np.nanmedian(thn)) if np.isfinite(thn).any() else None, "falszywe_dzien_na_dobe": f_day,
-                     "falszywe_noc_na_tydzien": f_night, "ostrzezone": float((leads[sel] > 0).mean()) if sel.size else None, "epizody": int(sel.size)})  # fmt: skip
+                     "falszywe_noc_na_tydzien": f_night, "ostrzezone": float((leads[sel] > 0).mean()) if sel.size else None, "epizody": int(sel.size),
+                     "n_falszywe_dzien": nfd, "n_falszywe_noc": nfn, "h_dzien": float(hd), "h_noc": float(hn), "n_ostrzezone": int((leads[sel] > 0).sum()),
+                     "suma_wyprzedzenia_min": float(leads[sel].sum() / 60_000)})  # fmt: skip
     f_day = tot["fd"] / (tot["hd"] / ev.DAY_H) if tot["hd"] else np.nan
     f_night = tot["fn"] / (tot["hn"] / ev.NIGHT_H_WEEK) if tot["hn"] else np.nan
     fdays = np.array([r["falszywe_dzien_na_dobe"] for r in rows], dtype=float)
@@ -217,9 +219,10 @@ def owner_rule(ctx: ev.EvalCtx, score: np.ndarray, cgm_now: np.ndarray, month: n
         if sel.size:
             leads[sel] = oe.detections(ctx, slots, starts[sel], h_ms)
         rows.append({"fald": f, "prog": float(th), "falszywe_na_dobe": float(ff.sum() / dd) if dd else None,
-                     "wykryte": float(np.isfinite(leads[sel]).mean()) if sel.size else None, "epizody": int(sel.size)})  # fmt: skip
+                     "wykryte": float(np.isfinite(leads[sel]).mean()) if sel.size else None, "epizody": int(sel.size),
+                     "n_falszywe": int(ff.sum()), "doby": float(dd), "n_wykryte": int(np.isfinite(leads[sel]).sum())})  # fmt: skip
     return {"faldy": rows, "falszywe_na_dobe": nfa / ndays if ndays else np.nan, "wykryte": float(np.isfinite(leads).mean()),
-            "wyprzedzenie": oe.lead_summary(leads), "cel": target}  # fmt: skip
+            "wyprzedzenie": oe.lead_summary(leads), "cel": target, "_leads": leads}  # fmt: skip
 
 
 def previous_months(per: list, folds: list[str], inner_month: str) -> dict[str, list[str]]:

@@ -1,7 +1,8 @@
-"""Tor 1, MVP (ml/PLAN.md 5): punkty odniesienia z sekcji 4, regresja logistyczna, LightGBM i „alarm z prognozy” na fałdach
-miesięcy rozwojowych; reguła progu (2.6, z fałdem wewnętrznym dla listopada); ocena łączna z fałdów; ryzyko nocy (3.4);
-analizy czułości 8a i 8b; dane do karty przewagi v0 (report.py). Miesięcy potwierdzenia nie dotyka: surowe dokumenty są
-obcinane do końca kwietnia 2026, zanim cokolwiek się policzy.
+"""Tor 1, MVP (ml/PLAN.md 5): punkty odniesienia z sekcji 4, regresja logistyczna, LightGBM, „alarm z prognozy” i sieci TCN na
+fałdach części rozwojowej; reguła progu (2.6, z fałdem wewnętrznym dla listopada); ocena łączna z fałdów; ryzyko nocy (3.4);
+analizy czułości 8a i 8b; dane do karty przewagi v0 (report.py). Podział według Split v4 (PLAN 13): fałdy strojenia, czyste
+i opisowe, wynik główny na fałdach czystych, P_darmowa = B0-rodzina ∪ B3-ULS (13.4), walidacja wewnętrzna sieci 21 dni z danymi
+(13.3). Danych potwierdzenia nie dotyka: surowe dokumenty są obcinane do `data_end_ms` (9.10.2026), zanim cokolwiek się policzy.
 
 Uruchomienie: python -m ghml.track1 --osoba osoba-testowa-1
 """
@@ -25,15 +26,17 @@ from ghml import owner_eval as oe
 from ghml import thresholds as thr
 from ghml import evaluate as ev
 from ghml import normalize as nz
-from ghml.build import DATASET, policy_from, prepare
+from ghml.build import policy_from, prepare
 from ghml.export import DATA_ROOT
-from ghml.labels import LEVEL1, LEVEL2, find_episodes, intervention_times, value_at
+from ghml.labels import LEVEL1, LEVEL2, find_episodes, intervention_times, unknown_outcome, value_at, z1_labels
 from ghml.models.tabular import fit_predict
-from ghml.splits import Split, load_config
+from ghml.splits import LEVELS, Split, load_config
 
 MIN = 60_000
 DAY = 86_400_000
 SEED = 20261010
+DATASET = "dataset-v1"  # nazwa z build.py v4: część rozwojowa do 9.10.2026 z kolumną poziom_faldu
+FREE = "b3_uls"  # P_darmowa = B0-rodzina ∪ B3-ULS (PLAN 13.4)
 BASELINES = ("b0_prog", "b0_prog_spadek", "b1", "b3", "b3_uls", "b4_wierny", "b4_5min", "b5_min", "b5_uam", "b5_zero", "b6", "c1")
 MODELS = ("lightgbm", "logistyczna", "prognoza", "tcn", "tcn_v2")
 NAMES = {
@@ -69,7 +72,7 @@ def periods(split: Split, inner: str = "2025-10") -> list[tuple[str, int, int, i
     out = []
     for i, f in enumerate(names):
         p0 = month_start(f)
-        p1 = month_start(names[i + 1]) if i + 1 < len(names) else split.dev_end_ms + 1
+        p1 = month_start(names[i + 1]) if i + 1 < len(names) else split.data_end_ms + 1
         out.append(("wewnetrzny" if i == 0 else f, p0 - split.gap_days * DAY, p0, p1))
     return out
 
@@ -135,7 +138,21 @@ def forecast_targets(ds: pd.DataFrame, cgm_t: np.ndarray, cgm_v: np.ndarray) -> 
     return np.stack([value_at(t, cgm_t, cgm_v, h * MIN) - cgm for h in (15, 30, 60)], axis=1).astype(np.float32)
 
 
-def tcn_scores(prep, ds: pd.DataFrame, per: list, cgm_t: np.ndarray, cgm_v: np.ndarray, cache_dir: Path, log=print) -> tuple[np.ndarray, np.ndarray]:
+def inner_masks(split: Split, ds: pd.DataFrame, per: list) -> tuple[np.ndarray, np.ndarray]:
+    """Uczenie i walidacja wewnętrzna każdego okresu jako tablice (okres × wiersze): Split.inner_validation_masks, czyli ostatnie
+    21 dni z danymi przed fałdem z 1 dniem przerwy po obu stronach (PLAN 13.3). Okres wewnętrzny (październik 2025) tak samo."""
+    t = ds["t"].to_numpy(dtype="int64")
+    days = sorted(set(pd.to_datetime(t[ds["cgm"].notna().to_numpy()], unit="ms", utc=True).tz_convert(nz.TZ).date))
+    tr, va = [], []
+    for _name, _train_end, p0, _p1 in per:
+        a, b = split.inner_validation_masks(t, dt.datetime.fromtimestamp(p0 / 1000, nz.TZ).strftime("%Y-%m"), days)
+        tr.append(a)
+        va.append(b)
+    return np.array(tr), np.array(va)
+
+
+def tcn_scores(prep, ds: pd.DataFrame, per: list, cgm_t: np.ndarray, cgm_v: np.ndarray, masks: tuple[np.ndarray, np.ndarray], cache_dir: Path,
+               log=print) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
     """Wyniki TCN na fałdach, uczonej w osobnym procesie (ghml/models/tcn_run.py). Uczenie na procesorze jest powtarzalne,
     więc wynik zapisujemy w ml/data/<osoba>/cache/ pod kluczem ze skrótu zbioru, celów, okresów i kodu (sekwencje, sieć,
     proces potomny); zmiana czegokolwiek z tego liczy od nowa."""
@@ -148,6 +165,7 @@ def tcn_scores(prep, ds: pd.DataFrame, per: list, cgm_t: np.ndarray, cgm_v: np.n
     y = forecast_targets(ds, cgm_t, cgm_v)
     models_dir = Path(tcn_run.__file__).parent
     key_src = (pd.util.hash_pandas_object(ds[tcn_run.DS_COLUMNS], index=False).values.tobytes() + y.tobytes() + repr(per).encode()
+               + masks[0].tobytes() + masks[1].tobytes()
                + (models_dir / "tcn.py").read_bytes() + (models_dir / "tcn_run.py").read_bytes() + tcn_run.DEVICE.encode()
                + "".join(inspect.getsource(f) for f in (ft.build_sequences, ft._sequence_entries, ft.loop_values, ft._fill_loop, ft._step_ends)).encode())  # fmt: skip
     key = hashlib.sha256(key_src).hexdigest()[:16]
@@ -157,27 +175,30 @@ def tcn_scores(prep, ds: pd.DataFrame, per: list, cgm_t: np.ndarray, cgm_v: np.n
         log(f"  TCN z pamięci podręcznej ({path.name})")
         return z["score"], z["pred"]
     seqs = ft.build_sequences(ds["t"].to_numpy(dtype="int64"), prep.cgm_view, prep.tr_view, prep.loop_view)
-    out = tcn_run.in_subprocess("tcn", {"ds": ds[tcn_run.DS_COLUMNS], "seqs": seqs, "y": y}, per, cache_dir / f"tcn-{key}-praca")
+    out = tcn_run.in_subprocess("tcn", {"ds": ds[tcn_run.DS_COLUMNS], "seqs": seqs, "y": y, "train_masks": masks[0], "val_masks": masks[1]}, per,
+                                cache_dir / f"tcn-{key}-praca")  # fmt: skip
     np.savez_compressed(path, score=out["score"], pred=out["pred"])
     return out["score"], out["pred"]
 
 
-def tcn_v2_inputs(ds: pd.DataFrame) -> dict[str, np.ndarray]:
+def tcn_v2_inputs(ds: pd.DataFrame, z1_60: np.ndarray, unknown_75: np.ndarray) -> dict[str, np.ndarray]:
     """Wejście i cele TCN v2 (models/tcn_v2.py): macierz wierszy siatki (features.v2_matrix), zmiana cukru na 30 i 60 min / 50,
-    etykiety niskiego na 30 i 60 min (tylko przy cukrze ≥ 70, poza epizodem i przy znanym wyniku) i maski."""
+    etykiety niskiego na 30 i 60 min (tylko przy cukrze ≥ 70, poza epizodem i przy znanym wyniku) i maski. Etykieta na 60 min
+    i jej maska (okno 75 min, jak `wynik_nieznany_75` w TRENING.md 3) liczone w torze 1 z tych samych surowych odczytów."""
     from ghml.features import v2_matrix
 
     cgm = ds["cgm"].to_numpy(dtype=float)
     ok_cls = ~ds["w_epizodzie"].to_numpy(bool) & (np.nan_to_num(cgm, nan=-1) >= 70)
     Y = np.stack([(ds["z4_30"].to_numpy(dtype=float) - cgm) / 50, (ds["z4_60"].to_numpy(dtype=float) - cgm) / 50,
-                  ds["z1"].to_numpy(dtype=float), ds["z1_60"].to_numpy(dtype=float)], axis=1)  # fmt: skip
+                  ds["z1"].to_numpy(dtype=float), np.asarray(z1_60, dtype=float)], axis=1)  # fmt: skip
     M = np.stack([np.isfinite(Y[:, 0]), np.isfinite(Y[:, 1]), ok_cls & ~ds["wynik_nieznany"].to_numpy(bool),
-                  ok_cls & ~ds["wynik_nieznany_60"].to_numpy(bool)], axis=1)  # fmt: skip
+                  ok_cls & ~np.asarray(unknown_75, dtype=bool)], axis=1)  # fmt: skip
     return {"X": v2_matrix(ds), "Y": np.nan_to_num(Y).astype(np.float32), "M": M.astype(np.float32), "t": ds["t"].to_numpy(dtype="int64"),
             "train_ok": ((ds["czesc"] == "rozwojowe").to_numpy() & np.isfinite(cgm))}  # fmt: skip
 
 
-def tcn_v2_outputs(ds: pd.DataFrame, per: list, cache_dir: Path, log=print) -> np.ndarray:
+def tcn_v2_outputs(ds: pd.DataFrame, per: list, masks: tuple[np.ndarray, np.ndarray], z1_60: np.ndarray, unknown_75: np.ndarray, cache_dir: Path,
+                   log=print) -> np.ndarray:  # fmt: skip
     """Surowe wyjścia TCN v2 na fałdach (zmiana 30 i 60 min / 50, logity niskiego 30 i 60 min), z pamięcią podręczną jak TCN."""
     import hashlib
     import inspect
@@ -185,7 +206,7 @@ def tcn_v2_outputs(ds: pd.DataFrame, per: list, cache_dir: Path, log=print) -> n
     from ghml import features as ft
     from ghml.models import tcn_run
 
-    inp = tcn_v2_inputs(ds)
+    inp = tcn_v2_inputs(ds, z1_60, unknown_75) | {"train_masks": masks[0], "val_masks": masks[1]}
     models_dir = Path(tcn_run.__file__).parent
     key_src = (b"".join(np.ascontiguousarray(v).tobytes() for v in inp.values()) + repr(per).encode() + tcn_run.DEVICE.encode()
                + (models_dir / "tcn_v2.py").read_bytes() + (models_dir / "tcn_run.py").read_bytes() + inspect.getsource(ft.v2_matrix).encode()
@@ -278,22 +299,44 @@ def run_policy(ctx: ev.EvalCtx, score: np.ndarray, folds: list[str], cal: dict, 
             res["klasy"][name] = res["klasy"].get(name, 0) + int((cls == name).sum())
         res["klasy_fald"][f] = {name: int((cls == name).sum()) for name in ev.CLASSES}
         nightv = ctx.night[st]
-        res["f_day_n"] += int(((cls == "falszywy") & ~nightv).sum())
-        res["f_night_n"] += int(((cls == "falszywy") & nightv).sum())
-        res["h_day"] += (ctx.has_data & evm & ~ctx.night).sum() * ev.GRID_MS / 3_600_000
-        res["h_night"] += (ctx.has_data & evm & ctx.night).sum() * ev.GRID_MS / 3_600_000
+        fd_n, fn_n = int(((cls == "falszywy") & ~nightv).sum()), int(((cls == "falszywy") & nightv).sum())
+        hd = (ctx.has_data & evm & ~ctx.night).sum() * ev.GRID_MS / 3_600_000
+        hn = (ctx.has_data & evm & ctx.night).sum() * ev.GRID_MS / 3_600_000
+        res["f_day_n"] += fd_n
+        res["f_night_n"] += fn_n
+        res["h_day"] += hd
+        res["h_night"] += hn
         sel = epf["fald"].to_numpy() == f
         if sel.any():
             res["leads"][sel] = ev.episode_leads(ctx, [ctx.eps[k] for k in epf.loc[sel, "k"]], on)
         sel2 = epf2["fald"].to_numpy() == f
         if sel2.any():
             res["leads2"][sel2] = ev.episode_leads(ctx, [ctx.eps2[k] for k in epf2.loc[sel2, "k"]], on)
-        res["powiadomienia"] += ev.notifications(ctx, on & evm).tolist()
+        notif = ev.notifications(ctx, on & evm).tolist()
+        res["powiadomienia"] += notif
+        res.setdefault("per_fald", {})[f] = {"fd": fd_n, "fn": fn_n, "hd": float(hd), "hn": float(hn), "powiadomienia": len(notif),
+                                             "powiadomienia_noc": int(sum(_is_night_ms(x) for x in notif))}  # fmt: skip
         res.setdefault("_on", {})[f] = on
         res.setdefault("_onsets", []).extend([(int(ctx.t[i]), c_) for i, c_ in zip(st.tolist(), cls.tolist())])
     res["f_day"] = res["f_day_n"] / (res["h_day"] / ev.DAY_H) if res["h_day"] else np.nan
     res["f_night"] = res["f_night_n"] / (res["h_night"] / ev.NIGHT_H_WEEK) if res["h_night"] else np.nan
     return res
+
+
+def _is_night_ms(ms: int) -> bool:
+    h = dt.datetime.fromtimestamp(ms / 1000, nz.TZ).hour
+    return h >= 22 or h < 7
+
+
+def cost_on(res: dict, folds) -> dict:
+    """Zrealizowane wyraźnie fałszywe (dzień na dobę, noc na tydzień) i powiadomienia na wybranych fałdach."""
+    pf = [res["per_fald"][f] for f in folds if f in res.get("per_fald", {})]
+    hd, hn = sum(x["hd"] for x in pf), sum(x["hn"] for x in pf)
+    fd, fn = sum(x["fd"] for x in pf), sum(x["fn"] for x in pf)
+    nn = sum(x["powiadomienia_noc"] for x in pf)
+    nd = sum(x["powiadomienia"] for x in pf) - nn
+    return {"falszywe_dzien_na_dobe": fd / (hd / ev.DAY_H) if hd else np.nan, "falszywe_noc_na_tydzien": fn / (hn / ev.NIGHT_H_WEEK) if hn else np.nan,
+            "powiadomienia_dzien_na_dobe": nd / (hd / ev.DAY_H) if hd else np.nan, "powiadomienia_noc_na_tydzien": nn / (hn / ev.NIGHT_H_WEEK) if hn else np.nan}  # fmt: skip
 
 
 def summary(res: dict, epf: pd.DataFrame, mask=None) -> dict:
@@ -398,16 +441,18 @@ def forecast_errors(ds: pd.DataFrame, y: np.ndarray, preds: dict[str, np.ndarray
     return out
 
 
-def family_cost(res: dict) -> dict:
+def family_cost(res: dict, folds) -> dict:
+    """Pełny koszt dla rodziny na wybranych fałdach: powiadomienia (włączenia i ponowienia sygnału ponad B0-rodzina) w dzień
+    na dobę i w nocy na tydzień, plus 5 najgorszych nocy."""
     n = np.array(res["powiadomienia"], dtype="int64")
     lt = pd.to_datetime(n, unit="ms", utc=True).tz_convert(nz.TZ)
+    keep = np.isin(lt.strftime("%Y-%m").to_numpy(), list(folds)) if n.size else np.zeros(0, dtype=bool)
+    lt = lt[keep]
     night = (lt.hour >= 22) | (lt.hour < 7)
     evening = (lt - pd.to_timedelta(np.where(lt.hour < 7, 1, 0), unit="D")).date
     per_night = pd.Series(1, index=evening[night]).groupby(level=0).sum().sort_values(ascending=False)
-    days = res["h_day"] / ev.DAY_H
-    nights = res["h_night"] / 9.0
-    return {"dzien_na_dobe": float((~night).sum() / days) if days else np.nan, "noc_na_noc": float(night.sum() / nights) if nights else np.nan,
-            "noc_na_tydzien": float(night.sum() / nights * 7) if nights else np.nan,
+    c = cost_on(res, folds)
+    return {"dzien_na_dobe": c["powiadomienia_dzien_na_dobe"], "noc_na_tydzien": c["powiadomienia_noc_na_tydzien"],
             "najgorsze_noce": [(str(k), int(v)) for k, v in per_night.head(5).items()]}  # fmt: skip
 
 
@@ -417,7 +462,7 @@ def run(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     cfg = load_config(person)
     split = Split.from_config(cfg)
     pdir = data_root / person
-    dev_end = split.dev_end_ms
+    dev_end = split.data_end_ms
     ds = pd.read_parquet(pdir / f"{DATASET}.parquet")
     assert (ds["t"] <= dev_end).all() and set(ds["czesc"]) <= {"rozwojowe", ""}, "w zbiorze są dane potwierdzenia"
     raw = {}
@@ -432,9 +477,12 @@ def run(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     scores = baseline_scores(prep, ds)
     log(f"  punkty odniesienia: {time.time() - t0:.0f} s")
     per = periods(split)
+    masks_in = inner_masks(split, ds, per)
+    z1_60 = z1_labels(ctx.t, ctx.eps, horizon_ms=60 * MIN)
+    unknown_75 = unknown_outcome(ctx.t, ctx.cgm_t, horizon_ms=60 * MIN)
     mls = ml_scores(ds, per)
-    mls["tcn"], tcn_pred = tcn_scores(prep, ds, per, ctx.cgm_t, ctx.cgm_v, pdir / "cache", log=log)
-    v2 = tcn_v2_outputs(ds, per, pdir / "cache", log=log)
+    mls["tcn"], tcn_pred = tcn_scores(prep, ds, per, ctx.cgm_t, ctx.cgm_v, masks_in, pdir / "cache", log=log)
+    v2 = tcn_v2_outputs(ds, per, masks_in, z1_60, unknown_75, pdir / "cache", log=log)
     with np.errstate(over="ignore"):
         mls["tcn_v2"] = 1 / (1 + np.exp(-v2[:, 2].astype(float)))
         extra = {"tcn_v2_60": 1 / (1 + np.exp(-v2[:, 3].astype(float)))}
@@ -444,8 +492,14 @@ def run(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     folds = list(split.folds)
     fold_of = {f: f for f in folds}
     epf, epf2 = episode_frame(ctx, ctx.eps, fold_of), episode_frame(ctx, ctx.eps2, fold_of)
-    out: dict = {"osoba": person, "foldy": folds, "dni_kalibracji": {f: int(len(set(pd.to_datetime(ctx.t[cal[f]], unit='ms', utc=True).tz_convert(nz.TZ).date))) for f in folds},
-                 "epizody": len(epf), "epizody_poziom2": len(epf2), "warianty": {}}  # fmt: skip
+    levels = {f: split.fold_level(f) for f in folds}
+    for e in (epf, epf2):
+        e["poziom"] = e["fald"].map(levels)
+    by_level = {lvl: [f for f in folds if levels[f] == lvl] for lvl in LEVELS}
+    out: dict = {"osoba": person, "foldy": folds, "poziomy": levels, "faldy_czesciowo_widziane": list(split.partially_seen),
+                 "dni_kalibracji": {f: int(len(set(pd.to_datetime(ctx.t[cal[f]], unit='ms', utc=True).tz_convert(nz.TZ).date))) for f in folds},
+                 "epizody": len(epf), "epizody_poziom2": len(epf2), "epizody_poziomy": {lvl: int((epf["poziom"] == lvl).sum()) for lvl in LEVELS},
+                 "walidacja_wewnetrzna_dni": split.inner_val_days, "warianty": {}}  # fmt: skip
     for v in (ev.MAIN, ev.V8A, ev.V8B):
         pol = {}
         for k in BASELINES:
@@ -457,7 +511,9 @@ def run(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     main = out["warianty"]["glowny"]
     in_budget = [k for k in BASELINES if not any(v_["poza_budzetem_dzien"] or v_["poza_budzetem_noc"] for v_ in main[k]["progi"].values())]
     pool = in_budget or list(BASELINES)
-    best = max(pool, key=lambda k: (summary(main[k], epf)["wyprzedzenie_min"], -main[k]["f_day"]))
+    clean_mask = (epf["poziom"] == "czyste").to_numpy()
+    out["najlepsza_wedlug_reguly_v3"] = max(pool, key=lambda k: (summary(main[k], epf, clean_mask)["wyprzedzenie_min"], -main[k]["f_day"]))
+    best = FREE  # PLAN 13.4: przeciwnik zawsze B0-rodzina ∪ B3-ULS
     out["najlepsza_darmowa"] = best
     out["darmowe_w_budzecie"] = in_budget
     # B0-rodzina i B0-70 jako polityki bez sygnału
@@ -474,51 +530,67 @@ def run(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
         cls = ctx.classify(idx, ev.MAIN) if idx.size else np.zeros(0, dtype=object)
         b0_alarms[name] = (on, idx)
         r["klasy"] = {c: int((cls == c).sum()) for c in ev.CLASSES}
-        notif = np.array([n[1] for n in res_b0.notifications], dtype="int64")
-        r["powiadomienia"] = notif[np.isin(pd.to_datetime(notif, unit="ms", utc=True).tz_convert(nz.TZ).strftime("%Y-%m").to_numpy(), folds)].tolist()
-        r["h_day"], r["h_night"] = main[best]["h_day"], main[best]["h_night"]
         out[name] = r
-    masks = {"wszystkie": None, "dzien": ~epf["noc"].to_numpy(), "noc": epf["noc"].to_numpy(),
-             "G6 (listopad, grudzień)": epf["fald"].isin(["2025-11", "2025-12"]).to_numpy(), "G7 (marzec – 9 października)": (epf["fald"] >= "2026-03").to_numpy(),
-             "fałd marcowy (uczony na G6, oceniany na G7)": (epf["fald"] == "2026-03").to_numpy(),
-             "pierwotne fałdy (XI, XII, III, IV)": epf["fald"].isin(["2025-11", "2025-12", "2026-03", "2026-04"]).to_numpy(),
-             "dawne potwierdzenie (V – 9.10)": (epf["fald"] >= "2026-05").to_numpy()}  # fmt: skip
+    masks: dict[str, np.ndarray | None] = {"wszystkie": None}
+    for lvl in ("wszystkie",) + LEVELS:
+        base = np.ones(len(epf), dtype=bool) if lvl == "wszystkie" else (epf["poziom"] == lvl).to_numpy()
+        if lvl != "wszystkie":
+            masks[lvl] = base
+        masks[f"{lvl}: dzień"] = base & ~epf["noc"].to_numpy()
+        masks[f"{lvl}: noc"] = base & epf["noc"].to_numpy()
+    masks |= {"G6 (listopad, grudzień)": epf["fald"].isin(["2025-11", "2025-12"]).to_numpy(), "G7 (marzec – 9 października)": (epf["fald"] >= "2026-03").to_numpy(),
+              "fałd marcowy (uczony na G6, oceniany na G7)": (epf["fald"] == "2026-03").to_numpy(),
+              "pierwotne fałdy karty v0 (XI, XII, III, IV)": epf["fald"].isin(["2025-11", "2025-12", "2026-03", "2026-04"]).to_numpy(),
+              "częściowo widziane (VIII, IX)": epf["fald"].isin(list(split.partially_seen)).to_numpy()}  # fmt: skip
+    bd, bn = cfg["budzety"]["dzien_na_dobe"], cfg["budzety"]["noc_na_tydzien"]
     out["porownania"] = {}
     for vname, pol in out["warianty"].items():
         free = pol[best]
         comp = {}
         for k in MODELS:
             comp[k] = {mk: compare(pol[k], free, epf, mm) for mk, mm in masks.items()}
-            cost_ok = pol[k]["f_day"] <= 1.3 * cfg["budzety"]["dzien_na_dobe"] and pol[k]["f_night"] <= 1.3 * cfg["budzety"]["noc_na_tydzien"]
-            c = comp[k]["wszystkie"]
-            comp[k]["werdykt"] = ev.verdict(c["roznica_min"], c["ci"][0], c["ci"][1], cost_ok, cfg["margines_min"])
-            comp[k]["koszt_w_budzecie"] = bool(cost_ok)
+            for scope, fs, mk in (("czyste", by_level["czyste"], "czyste"), ("wszystkie", folds, "wszystkie")):  # wynik główny: fałdy czyste (PLAN 13.2)
+                cst = cost_on(pol[k], fs)
+                ok = cst["falszywe_dzien_na_dobe"] <= 1.3 * bd and cst["falszywe_noc_na_tydzien"] <= 1.3 * bn
+                c = comp[k][mk]
+                comp[k][f"werdykt_{scope}"] = ev.verdict(c["roznica_min"], c["ci"][0], c["ci"][1], ok, cfg["margines_min"])
+                comp[k][f"koszt_w_budzecie_{scope}"] = bool(ok)
+            comp[k]["werdykt"], comp[k]["koszt_w_budzecie"] = comp[k]["werdykt_czyste"], comp[k]["koszt_w_budzecie_czyste"]
         out["porownania"][vname] = comp
     out["podsumowania"] = {
-        vname: {k: {mk: summary(pol[k], epf, mm) for mk, mm in masks.items()} | {"falszywe_dzien_na_dobe": pol[k]["f_day"], "falszywe_noc_na_tydzien": pol[k]["f_night"],
-                                                                                  "klasy": pol[k]["klasy"], "progi": pol[k]["progi"], "koszt_rodziny": family_cost(pol[k]),
-                                                                                  "poziom2_ostrzezone": float((pol[k]["leads2"] > 0).mean()) if len(epf2) else None}
+        vname: {k: {mk: summary(pol[k], epf, mm) for mk, mm in masks.items()}
+                | {"koszt": {lvl: cost_on(pol[k], folds if lvl == "wszystkie" else by_level[lvl]) for lvl in ("wszystkie",) + LEVELS},
+                   "klasy": pol[k]["klasy"], "progi": pol[k]["progi"], "koszt_rodziny": family_cost(pol[k], by_level["czyste"]),
+                   "poziom2_ostrzezone": {lvl: float((pol[k]["leads2"][m2] > 0).mean()) if m2.any() else None
+                                          for lvl, m2 in (("wszystkie", np.ones(len(epf2), dtype=bool)), ("czyste", (epf2["poziom"] == "czyste").to_numpy()))}}
                 for k in BASELINES + MODELS}
         for vname, pol in out["warianty"].items()
     }  # fmt: skip
     for name in ("b0_rodzina", "b0_70"):
         r = out[name]
         out["podsumowania"]["glowny"][name] = {mk: summary(r, epf, mm) for mk, mm in masks.items()} | {
-            "klasy": r["klasy"], "koszt_rodziny": family_cost(r), "poziom2_ostrzezone": float((r["leads2"] > 0).mean()) if len(epf2) else None}
-    out["budzety"] = budget_comparison(ctx, scores, mls, folds, month, epf, best, b0_alarms, cfg["budzety"])
+            "klasy": r["klasy"], "poziom2_ostrzezone": {"wszystkie": float((r["leads2"] > 0).mean()) if len(epf2) else None,
+                                                        "czyste": float((r["leads2"][(epf2["poziom"] == "czyste").to_numpy()] > 0).mean()) if len(epf2) else None}}
+    clean = by_level["czyste"]
+    epf_clean = epf[epf["poziom"] == "czyste"].reset_index(drop=True)
+    out["budzety"] = budget_comparison(ctx, scores, mls, clean, month, epf_clean, best, b0_alarms, cfg["budzety"])
+    out["budzety_wszystkie"] = budget_comparison(ctx, scores, mls, folds, month, epf, best, b0_alarms, cfg["budzety"])
     log(f"  krzywe z przedziałami: {time.time() - t0:.0f} s")
     y = forecast_targets(ds, ctx.cgm_t, ctx.cgm_v)
     cgm_now = ds["cgm"].to_numpy(dtype=float)
     lgb30 = -mls["prognoza"] - cgm_now
-    out["prognoza_bledy"] = forecast_errors(ds, y, {
+    preds = {
         "bez zmiany (persystencja)": np.zeros_like(y),
         "alarm z prognozy (LightGBM, 30 min)": np.stack([np.full_like(lgb30, np.nan), lgb30, np.full_like(lgb30, np.nan)], axis=1),
         "TCN z insuliną i posiłkami": tcn_pred.astype(float),
         "TCN v2 właściciela": np.stack([np.full(len(ds), np.nan), v2[:, 0] * 50.0, v2[:, 1] * 50.0], axis=1).astype(float),
-    }, np.isin(month, folds))  # fmt: skip
+    }  # fmt: skip
+    out["prognoza_bledy"] = forecast_errors(ds, y, preds, np.isin(month, clean))
+    out["prognoza_bledy_wszystkie"] = forecast_errors(ds, y, preds, np.isin(month, folds))
     prev = thr.previous_months(per, folds, dt.datetime.fromtimestamp(per[0][2] / 1000, nz.TZ).strftime("%Y-%m"))
     allm = mls | extra
-    out["wlasciciel"] = owner_comparison(ctx, scores, allm, folds, month, epf, cgm_now)
+    out["wlasciciel"] = owner_comparison(ctx, scores, allm, clean, month, epf_clean, cgm_now)
+    out["wlasciciel_wszystkie"] = owner_comparison(ctx, scores, allm, folds, month, epf, cgm_now)
     log(f"  ocena właściciela: {time.time() - t0:.0f} s")
     out["reguly_progu"] = threshold_comparison(ctx, scores, mls, folds, month, epf, prev, cfg["budzety"])
     out["regula_wlasciciela"] = {"60": thr.owner_rule(ctx, extra["tcn_v2_60"], cgm_now, month, folds, prev, epf, 0.6, 60 * MIN),
@@ -531,7 +603,7 @@ def run(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     out["noc_ryzyko"] = nt.run(nights, per, seed=SEED)
     out["czas_s"] = round(time.time() - t0)
     out["_ctx"], out["_prep"], out["_scores"], out["_ml"], out["_epf"], out["_month"] = ctx, prep, scores, mls, epf, month
-    out["_tcn_pred"], out["_y"], out["_v2"], out["_extra"] = tcn_pred, y, v2, extra
+    out["_tcn_pred"], out["_y"], out["_v2"], out["_extra"], out["_masks_in"] = tcn_pred, y, v2, extra, masks_in
     return out
 
 

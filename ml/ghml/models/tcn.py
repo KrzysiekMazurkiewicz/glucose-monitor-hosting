@@ -3,8 +3,8 @@
 Wejście: sekwencja 2 h po 5 min z features.sequence_at (CGM, znacznik braku, bolus NORMAL, SMB, węglowodany, aktywna insulina
 i węglowodany z pętli, znacznik braku pętli; tylko dokumenty znane w chwili t), pora doby i znacznik sensora G7 (jak w MVP).
 Sieć uczona jako prognoza (PLAN 6): zmiana cukru za 15, 30 i 60 min względem bieżącego odczytu, strata Hubera z maską
-brakujących etykiet, wczesne zatrzymanie na ostatnich 15% okresu uczenia (w kolejności czasu), średnia z 3 ziaren (procesor
-albo GPU Maca, MPS). Alarm:
+brakujących etykiet, wczesne zatrzymanie na walidacji wewnętrznej (ostatnie 21 dni z danymi przed fałdem, Split v4,
+TRENING.md 1.3), średnia z 3 ziaren (procesor albo GPU Maca, MPS). Alarm:
 minimum prognozy w horyzoncie 30 min poniżej strojonego progu. Uwaga z PLAN 6: SMB to działanie pętli, więc ten model łączy
 wpisy terapii ze stanem pętli (T5 b i c razem); osobne kanały bolusa i SMB pozwalają to później rozdzielić.
 """
@@ -66,17 +66,16 @@ def prepare_input(seq: np.ndarray, static: np.ndarray) -> np.ndarray:
     return np.concatenate([x, st], axis=1)
 
 
-def fit_predict(x_tr: np.ndarray, y_tr: np.ndarray, x_pr: np.ndarray, *, seed: int = 20261010, epochs: int = 15, batch: int = 512,
-                lr: float = 2e-3, val_frac: float = 0.15, patience: int = 3, device: str = "cpu") -> np.ndarray:  # fmt: skip
-    """`y_tr`: zmiany cukru (mg/dL) dla HORIZONS_MIN, NaN = brak etykiety. Zwraca prognozowane zmiany dla `x_pr` (mg/dL).
-    Wynik jest powtarzalny na danym urządzeniu (procesor albo MPS), ale procesor i MPS dają różne liczby."""
+def fit_predict(x_tr: np.ndarray, y_tr: np.ndarray, x_va: np.ndarray, y_va: np.ndarray, x_pr: np.ndarray, *, seed: int = 20261010,
+                epochs: int = 15, batch: int = 512, lr: float = 2e-3, patience: int = 3, device: str = "cpu") -> np.ndarray:  # fmt: skip
+    """`y_*`: zmiany cukru (mg/dL) dla HORIZONS_MIN, NaN = brak etykiety; (`x_va`, `y_va`) to walidacja wewnętrzna do wczesnego
+    zatrzymania. Zwraca prognozowane zmiany dla `x_pr` (mg/dL). Wynik jest powtarzalny na danym urządzeniu (procesor albo MPS),
+    ale procesor i MPS dają różne liczby."""
     torch.manual_seed(seed)
     np.random.seed(seed)
     torch.set_num_threads(4)
-    n = len(x_tr)
-    cut = int(n * (1 - val_frac))  # wiersze są w kolejności czasu: walidacja to ostatni fragment okresu uczenia
-    xt, yt = torch.from_numpy(x_tr[:cut]), torch.from_numpy((y_tr[:cut] / SCALE).astype(np.float32))
-    xv, yv = torch.from_numpy(x_tr[cut:]).to(device), torch.from_numpy((y_tr[cut:] / SCALE).astype(np.float32)).to(device)
+    xt, yt = torch.from_numpy(x_tr), torch.from_numpy((y_tr / SCALE).astype(np.float32))
+    xv, yv = torch.from_numpy(x_va).to(device), torch.from_numpy((y_va / SCALE).astype(np.float32)).to(device)
     model = TCN(x_tr.shape[1]).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=lr)
     lossf = nn.SmoothL1Loss(reduction="none", beta=0.2)
@@ -118,8 +117,10 @@ def fit_predict(x_tr: np.ndarray, y_tr: np.ndarray, x_pr: np.ndarray, *, seed: i
 SEEDS = (20261010, 20261011, 20261012)
 
 
-def fold_scores(ds, seqs: np.ndarray, y: np.ndarray, per: list, *, seeds=SEEDS, device: str = "cpu", log=print) -> tuple[np.ndarray, np.ndarray]:
+def fold_scores(ds, seqs: np.ndarray, y: np.ndarray, per: list, train_masks: np.ndarray, val_masks: np.ndarray, *, seeds=SEEDS,
+                device: str = "cpu", log=print) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
     """Uczenie i przewidywanie na fałdach jak w track1.ml_scores (te same okresy i wiersze treningowe), średnia z kilku ziaren.
+    `train_masks`, `val_masks` (okres × wiersze): uczenie i walidacja wewnętrzna okresu (Split.inner_validation_masks).
     `y` z track1.forecast_targets. Zwraca (wynik alarmowy = −min(cgm + Δ15, cgm + Δ30), prognozy Δ15/Δ30/Δ60 w mg/dL).
     Uruchamiane w osobnym procesie (tcn_run.py), bo torch i LightGBM nie mogą działać w jednym procesie."""
     import time
@@ -129,17 +130,18 @@ def fold_scores(ds, seqs: np.ndarray, y: np.ndarray, per: list, *, seeds=SEEDS, 
     static = np.stack([ds["hour_sin"].to_numpy(float), ds["hour_cos"].to_numpy(float), (ds["sensor"] == "dexcom-g7").to_numpy(float)], axis=1)
     x = prepare_input(seqs, static)
     pred = np.full((len(ds), len(HORIZONS_MIN)), np.nan, dtype=np.float32)
-    for name, train_end, p0, p1 in per:
-        trm = ((t < train_end) & ds["wiersz_treningowy"].to_numpy(bool) & (ds["czesc"] == "rozwojowe").to_numpy() & np.isfinite(cgm)
-               & np.isfinite(y).any(axis=1))  # fmt: skip
+    base = ds["wiersz_treningowy"].to_numpy(bool) & (ds["czesc"] == "rozwojowe").to_numpy() & np.isfinite(cgm) & np.isfinite(y).any(axis=1)
+    for i, (name, train_end, p0, p1) in enumerate(per):
+        trm = base & train_masks[i] & (t < train_end)
+        vam = base & val_masks[i] & (t < train_end)
         pm = (t >= p0) & (t < p1)
-        if not pm.any() or not trm.any():
+        if not pm.any() or not trm.any() or not vam.any():
             continue
         t0 = time.time()
         acc = np.zeros((int(pm.sum()), len(HORIZONS_MIN)))
         for sd in seeds:
-            acc += fit_predict(x[trm], y[trm], x[pm], seed=sd, device=device)
+            acc += fit_predict(x[trm], y[trm], x[vam], y[vam], x[pm], seed=sd, device=device)
         pred[pm] = acc / len(seeds)
-        log(f"    TCN {name}: uczenie {int(trm.sum())} wierszy, {len(seeds)} ziarna, {device}, {time.time() - t0:.0f} s")
+        log(f"    TCN {name}: uczenie {int(trm.sum())} wierszy (walidacja {int(vam.sum())}), {len(seeds)} ziarna, {device}, {time.time() - t0:.0f} s")
     score = -(cgm + np.fmin(pred[:, 0], pred[:, 1]))
     return score, pred

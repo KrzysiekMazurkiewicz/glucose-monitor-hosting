@@ -11,7 +11,8 @@ bez poprawy, średnia wyjść z 3 ziaren.
 
 Świadome różnice wobec oryginału (PLAN 2.6):
 - wejście z okna `features.v2_windows`, czyli cechy w chwili każdego kroku przez `known_at`;
-- wczesne zatrzymanie na ostatnich 15% okresu uczenia, a nie na miesiącu oceny;
+- wczesne zatrzymanie na walidacji wewnętrznej (ostatnie 21 dni z danymi przed fałdem, Split v4, TRENING.md 1.3),
+  a nie na miesiącu oceny;
 - etykieta niskiego to początek epizodu poziomu 1 z PLAN 2.5 w (t, t + H].
 """
 
@@ -25,7 +26,6 @@ from torch import nn
 
 CFG = {"c": 48, "dil": (1, 2, 4, 8), "drop": 0.1, "lr": 1e-3, "wc": 1.0, "pw": 3.0, "pat": 5, "L": 48, "epochs": 30, "batch": 512, "wd": 1e-4}
 SEEDS = (0, 1, 2)
-VAL_FRAC = 0.15
 SCALE = 50.0
 
 
@@ -114,25 +114,26 @@ def predict(model: TCNv2, win: _Windows, idx: np.ndarray) -> np.ndarray:
     return np.concatenate(out) if out else np.zeros((0, 4), dtype=np.float32)
 
 
-def fold_outputs(X: np.ndarray, Y: np.ndarray, M: np.ndarray, t: np.ndarray, train_ok: np.ndarray, per: list, *, device: str,
-                 seeds=SEEDS, cfg: dict = CFG, log=print) -> np.ndarray:  # fmt: skip
+def fold_outputs(X: np.ndarray, Y: np.ndarray, M: np.ndarray, t: np.ndarray, train_ok: np.ndarray, train_masks: np.ndarray,
+                 val_masks: np.ndarray, per: list, *, device: str, seeds=SEEDS, cfg: dict = CFG, log=print) -> np.ndarray:  # fmt: skip
     """Surowe wyjścia (zmiana 30 i 60 min / 50, logity niskiego 30 i 60 min), średnia z ziaren, dla okresów przewidywania
-    `per` (jak track1.periods). Uczenie na wierszach `train_ok` sprzed końca uczenia; walidacja to ostatnie 15% z nich."""
+    `per` (jak track1.periods). `train_masks`, `val_masks` (okres × wiersze): uczenie i walidacja wewnętrzna okresu
+    (Split.inner_validation_masks); oba tylko na wierszach `train_ok` sprzed końca uczenia."""
     L = cfg["L"]
     win = _Windows(X, Y, M, L, device)
     out = np.full((len(t), 4), np.nan, dtype=np.float32)
-    for name, train_end, p0, p1 in per:
-        rows = np.flatnonzero(train_ok & (t < train_end))
-        rows = rows[rows >= L - 1]
+    for i, (name, train_end, p0, p1) in enumerate(per):
+        tr = np.flatnonzero(train_ok & train_masks[i] & (t < train_end))
+        va = np.flatnonzero(train_ok & val_masks[i] & (t < train_end))
+        tr, va = tr[tr >= L - 1], va[va >= L - 1]
         pm = np.flatnonzero((t >= p0) & (t < p1))
         pm = pm[pm >= L - 1]
-        if not rows.size or not pm.size:
+        if not tr.size or not va.size or not pm.size:
             continue
-        cut = int(len(rows) * (1 - VAL_FRAC))
         t0 = time.time()
         acc = np.zeros((pm.size, 4), dtype=np.float64)
         for sd in seeds:
-            acc += predict(train(win, rows[:cut], rows[cut:], sd, cfg), win, pm)
+            acc += predict(train(win, tr, va, sd, cfg), win, pm)
         out[pm] = acc / len(seeds)
-        log(f"    TCN v2 {name}: uczenie {cut} wierszy (walidacja {len(rows) - cut}), {len(seeds)} ziarna, {device}, {time.time() - t0:.0f} s")
+        log(f"    TCN v2 {name}: uczenie {tr.size} wierszy (walidacja {va.size}), {len(seeds)} ziarna, {device}, {time.time() - t0:.0f} s")
     return out

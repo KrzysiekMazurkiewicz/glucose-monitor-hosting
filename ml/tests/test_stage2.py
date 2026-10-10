@@ -161,9 +161,9 @@ seq[:, 1] = 0
 x = tcn.prepare_input(seq, rng.normal(size=(400, 3)))
 y = (seq[:, 0, -1:] * 3 + rng.normal(size=(400, 3))).astype(np.float32)
 y[::7, 2] = np.nan
-a = tcn.fit_predict(x, y, x[:50], epochs=2)
-b = tcn.fit_predict(x, y, x[:50], epochs=2)
-c = tcn.fit_predict(x, y, x[:5], epochs=2)
+a = tcn.fit_predict(x[:340], y[:340], x[340:], y[340:], x[:50], epochs=2)
+b = tcn.fit_predict(x[:340], y[:340], x[340:], y[340:], x[:50], epochs=2)
+c = tcn.fit_predict(x[:340], y[:340], x[340:], y[340:], x[:5], epochs=2)
 assert a.shape == (50, 3) and np.isfinite(a).all() and np.array_equal(a, b) and np.allclose(a[:5], c, atol=1e-5)
 print("ok")
 """
@@ -321,11 +321,13 @@ Y = np.c_[rng.normal(size=(N, 2)), rng.random((N, 2)) < 0.2].astype(np.float32)
 M = np.ones((N, 4), dtype=np.float32)
 t = np.arange(N, dtype="int64") * 300_000
 per = [("a", int(t[600]), int(t[600]), int(t[N - 1]) + 1)]
+trm = np.zeros((1, N), bool); trm[0, :500] = True
+vam = np.zeros((1, N), bool); vam[0, 510:600] = True
 cfg = dict(tcn_v2.CFG, epochs=2)
 devs = ["cpu"] + (["mps"] if torch.backends.mps.is_available() else [])
 for d in devs:
-    a = tcn_v2.fold_outputs(X, Y, M, t, np.ones(N, bool), per, device=d, seeds=(0,), cfg=cfg, log=lambda m: None)
-    b = tcn_v2.fold_outputs(X, Y, M, t, np.ones(N, bool), per, device=d, seeds=(0,), cfg=cfg, log=lambda m: None)
+    a = tcn_v2.fold_outputs(X, Y, M, t, np.ones(N, bool), trm, vam, per, device=d, seeds=(0,), cfg=cfg, log=lambda m: None)
+    b = tcn_v2.fold_outputs(X, Y, M, t, np.ones(N, bool), trm, vam, per, device=d, seeds=(0,), cfg=cfg, log=lambda m: None)
     assert np.array_equal(a, b, equal_nan=True), d
     assert np.isnan(a[:600]).all() and np.isfinite(a[600:]).all()
 print("ok", len(devs))
@@ -335,3 +337,27 @@ print("ok", len(devs))
 def test_tcn_v2_matches_owner_size_and_is_repeatable():
     r = _run_isolated(TCN_V2_CHECK)
     assert r.returncode == 0 and r.stdout.startswith("ok"), (r.returncode, r.stderr[-800:])
+
+
+def test_network_validation_is_21_days_with_data_before_the_fold():
+    """Walidacja wewnętrzna sieci (PLAN 13.3, Split v4): ostatnie 21 dni z danymi przed fałdem, 1 dzień przerwy po obu stronach,
+    dni bez danych się nie liczą; uczenie kończy się przed nią."""
+    import datetime as dt
+
+    from ghml.splits import Split
+    from ghml.track1 import inner_masks, periods
+
+    split = Split(dev=("2025-08", "2025-12"), folds_tune=("2025-11",), folds_clean=("2025-12",))
+    t = np.arange(int(dt.datetime(2025, 8, 1, tzinfo=TZ).timestamp() * 1000), int(dt.datetime(2026, 1, 1, tzinfo=TZ).timestamp() * 1000), 300_000, dtype="int64")
+    days = pd.to_datetime(t, unit="ms", utc=True).tz_convert(TZ).date
+    cgm = np.where((days >= dt.date(2025, 10, 15)) & (days <= dt.date(2025, 10, 19)), np.nan, 120.0)  # 5 dni bez danych w październiku
+    ds = pd.DataFrame({"t": t, "cgm": cgm})
+    per = periods(split, inner="2025-10")
+    tr, va = inner_masks(split, ds, per)
+    assert tr.shape == va.shape == (len(per), t.size)
+    nov = [i for i, p in enumerate(per) if p[0] == "2025-11"][0]
+    vdays = sorted(set(days[va[nov]]))
+    assert len(vdays) == 21 and vdays[-1] == dt.date(2025, 10, 30)  # 31.10 to przerwa przed fałdem listopadowym
+    assert not any(dt.date(2025, 10, 15) <= d <= dt.date(2025, 10, 19) for d in vdays)  # dni bez danych pominięte
+    assert max(days[tr[nov]]) < vdays[0] - dt.timedelta(days=1)  # dzień przerwy między uczeniem a walidacją
+    assert not (tr[nov] & va[nov]).any()

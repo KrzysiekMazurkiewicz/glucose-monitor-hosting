@@ -61,12 +61,13 @@ def main(argv: list[str]) -> int:
     if job["rodzaj"] == "tcn":
         from ghml.models import tcn
 
-        score, pred = tcn.fold_scores(frames["ds"], arr["seqs"], arr["y"], per, device=device, log=log)
+        score, pred = tcn.fold_scores(frames["ds"], arr["seqs"], arr["y"], per, arr["train_masks"], arr["val_masks"], device=device, log=log)
         out = {"score": score, "pred": pred}
     elif job["rodzaj"] == "tcn_v2":
         from ghml.models import tcn_v2
 
-        out = {"wyjscia": tcn_v2.fold_outputs(arr["X"], arr["Y"], arr["M"], arr["t"], arr["train_ok"], per, device=device, log=log)}
+        out = {"wyjscia": tcn_v2.fold_outputs(arr["X"], arr["Y"], arr["M"], arr["t"], arr["train_ok"], arr["train_masks"], arr["val_masks"], per,
+                                              device=device, log=log)}  # fmt: skip
     else:
         raise ValueError(job["rodzaj"])
     assert "lightgbm" not in sys.modules
