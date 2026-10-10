@@ -11,6 +11,7 @@ cd ml
 python3.11 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m pytest
+.venv/bin/python -m pip install -r requirements-ml.txt   # etapy C–I: PyTorch CPU, LightGBM, Optuna, MLflow (lokalnie)
 ```
 
 Notatniki tylko bez wyników komórek: przed pierwszym commitem notatnika `nbstripout --install`.
@@ -39,9 +40,9 @@ Notatniki tylko bez wyników komórek: przed pierwszym commitem notatnika `nbstr
 .venv/bin/python -m ghml.build --osoba osoba-testowa-1
 ```
 
-Buduje `ml/data/<osoba>/dataset-v1.parquet` (siatka 5 min miesięcy rozwojowych: cechy, etykiety, znaczniki, fałd) i opis
+Buduje `ml/data/<osoba>/dataset-v1.parquet` (siatka 5 min części rozwojowej do `data_end_ms` z granicy dziennej w konfiguracji, PLAN 13.10: cechy, etykiety, znaczniki, fałd) i opis
 `dataset-v1.json` ze skrótem sha256. `known_at` liczy się według `ml/data/<osoba>/known_at.json` (przedziały importu
-i 95. percentyl opóźnienia po imporcie, zamrażane przy pierwszym przebiegu). Miesięcy potwierdzenia nie buduje (PLAN 1.1).
+i 95. percentyl opóźnienia po imporcie, zamrażane przy pierwszym przebiegu). Potwierdzenia prospektywnego (od 10.10.2026) nie buduje (PLAN 1.1, 13.1). Podział: `tests/test_splits.py`.
 
 Testy z PLAN 9: 1 i 2 w `tests/test_no_future.py`, 3 w `tests/test_golden.py`, 4 w `tests/test_normalize_stage1.py`,
 5 w `tests/test_labels*.py`, 6 w `tests/test_alerts_sim.py`. Wzorce testu 3 odświeża `tests/golden/generate.sh`
