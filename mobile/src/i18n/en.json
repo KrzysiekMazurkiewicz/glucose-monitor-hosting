@@ -124,21 +124,27 @@
     "statusWarn": "Attention",
     "notif": {
       "title": "Notifications",
-      "ok": "On for GlucareHub."
+      "ok": "On for GlucareHub.",
+      "bad": "Off – without them the alarm will not show on the phone.",
+      "fix": "Allow notifications"
     },
     "dnd": {
       "title": "Overrides Do Not Disturb",
-      "ok": "The “Critical alarm” channel is allowed."
+      "ok": "The “Critical alarm” channel is allowed.",
+      "bad": "A critical alarm may be silenced in “Do not disturb”."
     },
     "fsi": {
       "title": "Full-screen alarm",
-      "ok": "The alarm opens on a locked phone too."
+      "ok": "The alarm opens on a locked phone too.",
+      "bad": "On the lock screen you will only see a notification, without the full screen."
     },
     "battery": {
       "title": "Battery saving",
       "bad": "Samsung may put the app to sleep and delay alarms.",
       "ok": "GlucareHub is in “Never sleeping apps”.",
-      "fix": "Open battery settings"
+      "fix": "Open battery settings",
+      "badAny": "The phone may put the app to sleep and delay alarms.",
+      "okAny": "Off for GlucareHub."
     },
     "sms": {
       "title": "Emergency SMS",
@@ -147,10 +153,22 @@
     "test": {
       "title": "Test alarm",
       "never": "No test on this phone yet.",
-      "sent": "Sent at {{time}} – waiting for you to confirm it."
+      "sent": "Sent at {{time}} – waiting for you to confirm it.",
+      "sentLive": "Sent at {{time}} – the alarm will ring within a minute."
     },
     "sendTest": "Send a test alarm",
-    "sentInfo": "Sent. The test alarm comes within a minute – on a silenced phone too. Tap “On it” in it."
+    "sentInfo": "Sent. The test alarm comes within a minute – on a silenced phone too. Tap “On it” in it.",
+    "alarms": {
+      "title": "Alarms on this phone",
+      "ok": "On – the phone rings for alarms.",
+      "bad": "Off – the phone will not ring.",
+      "fix": "Turn on alarms"
+    },
+    "push": {
+      "title": "Connection to the server (push)",
+      "ok": "The server can send alarms to this phone.",
+      "bad": "Missing – close and reopen the app."
+    }
   },
   "today": {
     "title": "Today",
@@ -362,7 +380,6 @@
     "versionLive": "Version {{v}} · server {{server}}"
   },
   "live": {
-    "ackSoon": "“On it” from the app comes in the next version. For now use the button in Telegram, in the browser notification or in the alarm e-mail.",
     "deleteWeb": "In this version you delete the account in the web panel, in the account settings.",
     "loadError": "Could not load data from the server. We will try again shortly.",
     "loading": "Loading…",
@@ -370,9 +387,7 @@
     "pairDemo": "Connecting a caregiver phone to the server comes in the next version. For now the code opens the caregiver preview.",
     "pairingSoon": "Caregiver phones (code and QR) come in the next version. Below are the alarm recipients from the panel and their channels.",
     "swapWeb": "For now you swap a shift in the web panel.",
-    "unreachable": "This person's Nightscout is not responding – showing the last known data.",
-    "noAlarmsYet": "This phone does not get GlucareHub alarms yet: notifications come in the next app version. Below is an example of this list. Until then alarms go as before: Telegram, SMS, e-mail and browser push.",
-    "noAlarmsShort": "This version of the app does not ring for alarms yet. Alarms go as before: Telegram, SMS, e-mail and browser push."
+    "unreachable": "This person's Nightscout is not responding – showing the last known data."
   },
   "channel": {
     "push": "Push",
@@ -416,6 +431,45 @@
     "openAppSettings": "App settings in the system",
     "testChannelName": "Notification test from the panel",
     "testTitle": "GlucareHub: test from the panel",
-    "testText": "This phone receives notifications from the GlucareHub server. The web panel will show that the test arrived."
+    "testText": "This phone receives notifications from the GlucareHub server. The web panel will show that the test arrived.",
+    "alarmCriticalChannel": "Critical alarms (urgent low, no data)",
+    "alarmChannel": "Glucose alarms",
+    "reminderChannel": "Reminders (sensor, battery)",
+    "updateChannel": "Alarm updates",
+    "alarmLabel": "ALARM",
+    "alarmTestLabel": "TEST ALARM",
+    "alarmSilence": "Silence",
+    "alarmOpenApp": "Open the app",
+    "alarmClose": "Close",
+    "alarmSending": "Sending…",
+    "alarmFailed": "Not sent. Check the internet and try again."
+  },
+  "alarms": {
+    "section": "ALARMS ON THIS PHONE",
+    "switch": "Alarms on this phone",
+    "switchHint": "The phone rings for glucose alarms like an alarm clock, also when locked, with “On it” and “Snooze” buttons.",
+    "push": "Connection to the server (push)",
+    "pushOn": "ready – the server can send alarms to this phone",
+    "pushOff": "missing – close and reopen the app; if that does not help, check the internet",
+    "channel": "Alarm channel",
+    "channelOn": "on",
+    "channelOff": "turned off in the phone settings – the alarm will not ring",
+    "channelFix": "Open the channel settings",
+    "fullScreen": "Full-screen alarm",
+    "fullScreenOn": "the alarm opens even on a locked phone",
+    "fullScreenOff": "off – on the lock screen you will only see a notification",
+    "fullScreenFix": "Allow full screen",
+    "dnd": "“Do not disturb”",
+    "dndOn": "critical alarms break through it",
+    "dndOff": "critical alarms may be silenced when “Do not disturb” is on",
+    "dndFix": "Set up the critical alarm channel",
+    "dndHint": "On the screen that opens, turn on “Override Do Not Disturb”, then come back here.",
+    "test": "Send a test alarm",
+    "testSent": "Sent. The test alarm will ring within a minute, also on a locked phone. Tap “On it” in it.",
+    "testThrottled": "A test went out a moment ago – you can send the next one in a minute.",
+    "testFailed": "The test was not sent ({{code}}).",
+    "enableFailed": "The setting was not changed ({{code}}).",
+    "offNotice": "Alarms on this phone are off. Tap to turn them on in Settings – then the phone rings for alarms.",
+    "actFailed": "Not saved ({{code}}). Try again."
   }
 }

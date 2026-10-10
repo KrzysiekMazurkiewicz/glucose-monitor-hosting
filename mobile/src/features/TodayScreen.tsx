@@ -1,12 +1,13 @@
 import { Pressable, View } from 'react-native';
 import { router } from 'expo-router';
 import { Check, Clock, SlidersHorizontal, TriangleAlert } from 'lucide-react-native';
-import { useActiveAlarm, useNow, usePeople } from '@/data/hooks';
+import { useActiveAlarm, useNow, usePeople, useThisDevice } from '@/data/hooks';
 import { currentShifts, nextShiftOf } from '@/domain/shifts';
 import { useFormat } from '@/i18n/format';
 import { SAMPLE_FAMILY, sampleWeek } from '@/mock/sample';
 import { useSession } from '@/state/session';
 import { sleepRisk, useKeepAlive } from '@/live/useKeepAlive';
+import { liveSupported } from '@/live/live';
 import { MedicalNotice, PersonCard } from '@/ui/glucose';
 import { Screen } from '@/ui/layout';
 import { Chip, Notice, Txt } from '@/ui/primitives';
@@ -23,6 +24,8 @@ export function TodayScreen({ caregiver }: { caregiver?: boolean }) {
   const { alarm: alarmState, alarmActedAt, source } = useSession();
   const live = source === 'live';
   const keepAlive = useKeepAlive(15_000);
+  const device = useThisDevice();
+  const alarmsOff = live && liveSupported() && !caregiver && device.data !== undefined && !device.data.alarmsEnabled;
   const shifts = currentShifts(now, sampleWeek);
   const myNext = caregiver ? nextShiftOf(SAMPLE_FAMILY.caregiverName, now, sampleWeek) : null;
   const alarmPerson = alarm ? people.find((p) => p.id === alarm.personId) : undefined;
@@ -51,7 +54,12 @@ export function TodayScreen({ caregiver }: { caregiver?: boolean }) {
           </Pressable>
         ) : null}
       </View>
-      {!live ? <Chip label={tr('demo.badge')} bg={t.surface2} fg={t.muted} style={{ marginLeft: 4 }} /> : <Notice tone="warning">{tr('live.noAlarmsShort')}</Notice>}
+      {!live ? <Chip label={tr('demo.badge')} bg={t.surface2} fg={t.muted} style={{ marginLeft: 4 }} /> : null}
+      {alarmsOff ? (
+        <Pressable accessibilityRole="button" onPress={() => router.push('/settings')}>
+          <Notice tone="warning">{tr('alarms.offNotice')}</Notice>
+        </Pressable>
+      ) : null}
       {live && sleepRisk(keepAlive) ? (
         <Pressable accessibilityRole="button" onPress={() => router.push('/settings')}>
           <Notice tone="danger">{tr('today.keepAlive')}</Notice>

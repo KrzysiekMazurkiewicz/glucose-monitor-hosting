@@ -6,6 +6,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useActiveAlarm, useNow, usePeople } from '@/data/hooks';
 import { useFormat } from '@/i18n/format';
 import { useSession } from '@/state/session';
+import { actionable } from '@/live/alarms';
+import { useAlarmAction } from '@/live/useAlarmAction';
 import { useReadingView } from '@/ui/glucose';
 import { Button, Card, Txt } from '@/ui/primitives';
 import { useTheme } from '@/ui/theme';
@@ -19,7 +21,7 @@ export default function AlarmScreen() {
   const now = useNow(15_000);
   const { alarm: state, source } = useSession();
   if (!alarm || !person) return null;
-  // na żywo stan alarmu jest na serwerze: „Zajmuję się” z aplikacji przyjdzie z B7, do tego czasu ekran pokazuje alarm bez przycisków akcji
+  // na żywo stan alarmu jest na serwerze: „Zajmuję się” / „Odłóż” zapisuje POST /v1/app/alerts/{id}/act (B7)
   return source === 'live' || state === 'open' ? <Ringing alarm={alarm} person={person} now={now} live={source === 'live'} /> : <Handled alarm={alarm} person={person} now={now} />;
 }
 
@@ -27,6 +29,9 @@ function Ringing({ alarm, person, now, live }: { alarm: ActiveAlarm; person: Per
   const { t: tr, time } = useFormat();
   const { ack, snooze } = useSession();
   const v = useReadingView(person, now);
+  const act = useAlarmAction();
+  const done = live && act.result?.ok && act.result.action !== 'undo';
+  const back = () => (router.canGoBack() ? router.back() : router.replace('/'));
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: '#9b1c1c' }}>
       <StatusBar style="light" />
@@ -77,16 +82,29 @@ function Ringing({ alarm, person, now, live }: { alarm: ActiveAlarm; person: Per
           ) : null}
         </View>
         <View style={{ marginTop: 'auto', gap: 10 }}>
-          {live ? (
-            <Txt size={15} color="#ffffff" style={{ backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 14, padding: 12 }}>
-              {tr('live.ackSoon')}
+          {act.result ? (
+            <Txt size={16} weight="bold" color="#ffffff" style={{ backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 14, padding: 12 }}>
+              {act.result.ok ? `✓ ${act.result.text}` : act.result.text}
             </Txt>
+          ) : null}
+          {live ? (
+            done ? (
+              <Button label={tr('alarm.backToday')} variant="onAlarm" size="xl" onPress={back} />
+            ) : actionable(alarm.id) && !alarm.ackedBy ? (
+              <Button label={tr('alarm.ack')} variant="onAlarm" size="xl" disabled={act.busy} onPress={() => void act.run(alarm.id, 'ack')} />
+            ) : null
           ) : (
             <Button label={tr('alarm.ack')} variant="onAlarm" size="xl" onPress={ack} />
           )}
           <View style={{ flexDirection: 'row', gap: 10 }}>
             {live ? (
-              <Button label={tr('alarm.close')} variant="onAlarmOutline" size="md" onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))} style={{ flex: 1 }} />
+              done && act.result?.action === 'ack' ? (
+                <Button label={tr('common.undo')} variant="onAlarmOutline" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'undo')} style={{ flex: 1 }} />
+              ) : actionable(alarm.id) && !alarm.ackedBy && !done ? (
+                <Button label={tr('alarm.snooze')} variant="onAlarmOutline" size="md" disabled={act.busy} onPress={() => void act.run(alarm.id, 'snooze')} style={{ flex: 1 }} />
+              ) : (
+                <Button label={tr('alarm.close')} variant="onAlarmOutline" size="md" onPress={back} style={{ flex: 1 }} />
+              )
             ) : (
               <Button label={tr('alarm.snooze')} variant="onAlarmOutline" size="md" onPress={snooze} style={{ flex: 1 }} />
             )}

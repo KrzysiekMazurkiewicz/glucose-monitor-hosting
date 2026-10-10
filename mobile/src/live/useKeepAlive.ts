@@ -20,15 +20,19 @@ export interface KeepAlive {
 export function useKeepAlive(pollMs = 5_000): KeepAlive {
   const [status, setStatus] = useState(() => liveStatus());
   const [unused, setUnused] = useState<UnusedState>('unavailable');
-  const reload = useCallback(() => {
-    setStatus(liveStatus());
+  const refreshUnused = useCallback(() => {
     void liveNative
       ?.unusedAppRestrictions()
       .then(setUnused)
       .catch(() => setUnused('unavailable'));
   }, []);
+  const reload = useCallback(() => {
+    setStatus(liveStatus());
+    refreshUnused();
+  }, [refreshUnused]);
   useEffect(() => {
-    reload();
+    // stan zgód jest już świeży z useState; tu tylko asynchroniczne „wstrzymywanie nieużywanej aplikacji”
+    refreshUnused();
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') reload();
     });
@@ -37,7 +41,7 @@ export function useKeepAlive(pollMs = 5_000): KeepAlive {
       sub.remove();
       if (id) clearInterval(id);
     };
-  }, [reload, pollMs]);
+  }, [reload, refreshUnused, pollMs]);
   return { status, unused, reload };
 }
 

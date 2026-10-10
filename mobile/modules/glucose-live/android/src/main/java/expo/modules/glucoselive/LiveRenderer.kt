@@ -155,6 +155,7 @@ object LiveRenderer {
 
   private fun notification(ctx: Context, snap: LiveSnapshot?, error: String?, s: LiveStrings, locale: Locale, now: Long): Notification {
     val b = NotificationCompat.Builder(ctx, CHANNEL_ID)
+      .setGroup("gh_live")
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setSilent(true)

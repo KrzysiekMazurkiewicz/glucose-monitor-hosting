@@ -40,6 +40,17 @@ export function nativeStrings(tr: TFunction): string {
     testChannelName: tr('liveView.testChannelName'),
     testTitle: tr('liveView.testTitle'),
     testText: tr('liveView.testText'),
+    alarmCriticalChannel: tr('liveView.alarmCriticalChannel'),
+    alarmChannel: tr('liveView.alarmChannel'),
+    reminderChannel: tr('liveView.reminderChannel'),
+    updateChannel: tr('liveView.updateChannel'),
+    alarmLabel: tr('liveView.alarmLabel'),
+    alarmTestLabel: tr('liveView.alarmTestLabel'),
+    alarmSilence: tr('liveView.alarmSilence'),
+    alarmOpenApp: tr('liveView.alarmOpenApp'),
+    alarmClose: tr('liveView.alarmClose'),
+    alarmSending: tr('liveView.alarmSending'),
+    alarmFailed: tr('liveView.alarmFailed'),
   });
 }
 

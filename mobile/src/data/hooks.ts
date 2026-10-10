@@ -153,3 +153,9 @@ export function usePhones() {
   const sample = useQuery({ queryKey: ['demo', 'phones'], queryFn: async () => samplePhones(startedAt), staleTime: Infinity, enabled: !live });
   return live ? server : sample;
 }
+
+/** this phone on the server (GET /v1/app/device): alarms on, Firebase token registered; live data only */
+export function useThisDevice() {
+  const live = useLive();
+  return useQuery({ queryKey: ['live', 'app-device'], queryFn: () => api<AppDeviceDto>('GET', '/v1/app/device'), enabled: live, staleTime: 30_000 });
+}
