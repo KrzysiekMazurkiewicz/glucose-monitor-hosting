@@ -9,6 +9,12 @@
 > - SMS idzie tylko jako zapas, gdy telefon nie potwierdzi doręczenia.
 >
 > Klikalne makiety hi-fi (19 ekranów): https://claude.ai/artifact/6Ds5R1oV6EeRbxrkPnVr6z
+> Decyzja właściciela z 10.10.2026 (trzecia): **najpierw tylko Android, testy na Samsungu; iOS na razie w ogóle nie robimy.** Budowanie lokalnie na Macu (Java 17 + Android SDK), bez EAS. Co to zmienia:
+> - F0: konto Apple i wniosek o alarmy krytyczne – później; spike S2 (iOS) i S4 (Live Activity) – później;
+> - B5: na razie tylko FCM, APNs później; B10: tylko stałe powiadomienie Androida;
+> - A9: tylko Android (stałe powiadomienie + widżet);
+> - testy na Samsungu (One UI): „Aplikacje nigdy nieusypiane”, kanał alarmu przebijający „Nie przeszkadzać”, pełny ekran na blokadzie.
+> Kod aplikacji: gałąź `claude/mobile-android-a1`, katalog `mobile/`.
 > **ZATWIERDZONY przez właściciela 10.10.2026.** Nic nie idzie na serwer ani do sklepu bez „wdróż”. Kopia robocza planu: `~/.claude/plans/teraz-trzeba-zbudowac-na-humble-petal.md`; obowiązuje ten plik w repo.
 
 ---
