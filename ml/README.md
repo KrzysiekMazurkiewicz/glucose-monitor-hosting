@@ -49,9 +49,25 @@ Testy z PLAN 9: 1 i 2 w `tests/test_no_future.py`, 3 w `tests/test_golden.py`, 4
 (node ≥ 23.6 i `npm ci` w `backend/`): oryginalne `evaluateRule` i `evaluateAlerts` z backendu oraz `ar2.js` i `bgnow.js`
 z Nightscouta 15.0.8; po zmianie `alerts.ts` trzeba je odświeżyć.
 
+## Etap 2: tor 1 i karta przewagi v0
+
+```sh
+.venv/bin/python -m ghml.track1 --osoba osoba-testowa-1
+```
+
+Liczy na miesiącach rozwojowych (surowe dokumenty obcięte do końca kwietnia 2026, zanim cokolwiek się policzy): punkty
+odniesienia z PLAN 4, regresję logistyczną, LightGBM, alarm z prognozy i TCN z insuliną i posiłkami na fałdach, regułę
+progu (2.6), ocenę łączną z fałdów z analizami czułości 8a i 8b, krzywe kompromisu z przedziałami przy tych samych
+budżetach (`ghml/curves.py`) i ryzyko nocy (3.4). Wynik w `ml/data/<osoba>/`: `karta-v0.md` z wykresami, `wyniki-v0.json`,
+losowe przypadki 8a do przeglądu w `przeglad-8a/` i przebieg w MLflow (`ml/mlruns/`, eksperyment `tor1-karta-v0`).
+Uczenie TCN (procesor, 3 ziarna, około 25 min) zapisuje się w `ml/data/<osoba>/cache/`; zmiana zbioru, sekwencji albo sieci
+liczy je od nowa. Testy kodu etapu 2: `tests/test_stage2.py`; sekwencje TCN w testach 1 i 2 (`tests/test_no_future.py`).
+
 ## Układ
 
 `ghml/export.py` eksport i pseudonimizacja, `ghml/inventory.py` raport etapu 0, `ghml/normalize.py` czyszczenie i `known_at`,
 `ghml/asof.py` wartości w chwili t, `ghml/labels.py` epizody, interwencje i etykiety, `ghml/features.py` cechy,
 `ghml/splits.py` podział, `ghml/baselines.py` B0-rodzina i AR2, `ghml/alerts_sim.py` klasy alarmów, `ghml/build.py` zbiór v1,
-`ghml/school_calendar.py` wakacje i ferie, `config/` konfiguracje osób, `tests/` testy.
+`ghml/school_calendar.py` wakacje i ferie, `ghml/evaluate.py` ocena polityk na fałdach, `ghml/models/` modele toru 1 i TCN,
+`ghml/track1.py` tor 1, `ghml/curves.py` krzywe z przedziałami, `ghml/night.py` ryzyko nocy, `ghml/report.py` karta v0,
+`config/` konfiguracje osób, `tests/` testy.
