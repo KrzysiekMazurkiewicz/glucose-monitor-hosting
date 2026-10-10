@@ -35,3 +35,7 @@ skalowanie_tcn:
   basal_rel: [1, 1]
   smb_krok: [0, 0.5]
   carbs_krok: [0, 20]
+# Uczenie modeli (TRENING.md 6): stała lista ziaren i stała liczba wątków (powtarzalność); sieci na MPS
+uczenie:
+  ziarna: [0, 1, 2, 3, 4]
+  watki: 4                       # 4 rdzenie wydajne M2; 8 wątków jest wolniej (4 rdzenie energooszczędne)
