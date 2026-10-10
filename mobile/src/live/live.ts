@@ -37,6 +37,9 @@ export function nativeStrings(tr: TFunction): string {
     per5: tr('liveView.per5'),
     rules,
     ackedBy: tr('liveView.ackedBy', { who: '{who}' }),
+    testChannelName: tr('liveView.testChannelName'),
+    testTitle: tr('liveView.testTitle'),
+    testText: tr('liveView.testText'),
   });
 }
 
@@ -92,9 +95,10 @@ export async function disableLive(native: LiveNative | null = liveNative, opts: 
  */
 export async function syncLive(tr: TFunction, language: string, native: LiveNative | null = liveNative): Promise<void> {
   if (!native) return;
+  // teksty modułu zawsze (także test z panelu przy wyłączonym podglądzie ma mówić w języku aplikacji)
+  await native.updateStrings(nativeStrings(tr), localeTag(language));
   const st = liveStatus(native);
   if (st?.enabled) {
-    await native.updateStrings(nativeStrings(tr), localeTag(language));
     await syncPushToken(native);
     return;
   }

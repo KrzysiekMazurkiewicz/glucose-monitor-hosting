@@ -111,6 +111,12 @@ class LiveModelTest {
   }
 
   @Test
+  fun `nagłówek zgód telefonu dla panelu`() {
+    assertEquals("notif=1;battery=0", LiveModel.phoneStateHeader(true, false))
+    assertEquals("notif=0;battery=1", LiveModel.phoneStateHeader(false, true))
+  }
+
+  @Test
   fun `wstrzymywanie nieużywanej aplikacji z kodów androidx`() {
     assertEquals("enabled", LiveModel.unusedRestrictionsName(3))
     assertEquals("enabled", LiveModel.unusedRestrictionsName(4))

@@ -7,6 +7,8 @@ import android.appwidget.AppWidgetProvider
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
+import androidx.core.app.NotificationManagerCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import java.util.concurrent.Executors
@@ -45,7 +47,7 @@ object LiveRefresher {
       stopSignedOut(ctx, store)
       return@synchronized
     }
-    when (val r = LiveApi.fetch(api, token, store.etag, userAgent(ctx))) {
+    when (val r = LiveApi.fetch(api, token, store.etag, userAgent(ctx), phoneState(ctx))) {
       is LiveFetch.Ok -> {
         store.lastJson = r.body
         store.etag = r.etag
@@ -74,6 +76,13 @@ object LiveRefresher {
     store.token = null
     LiveScheduler.cancel(ctx)
     LiveRenderer.signedOut(ctx, store)
+  }
+
+  /** zgody telefonu dla panelu WWW (nagłówek X-GH-Phone) */
+  private fun phoneState(ctx: Context): String {
+    val notif = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+    val battery = ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
+    return LiveModel.phoneStateHeader(notif, battery)
   }
 
   private fun userAgent(ctx: Context): String {
@@ -138,9 +147,12 @@ class GlucoseWidgetProvider : AppWidgetProvider() {
  */
 class LiveMessagingService : FirebaseMessagingService() {
   override fun onMessageReceived(message: RemoteMessage) {
-    if (message.data["t"] != "live") return
+    val t = message.data["t"]
+    if (t != "live" && t != "test") return
     val store = LiveStore(this)
     store.pushAt = System.currentTimeMillis()
+    // test z panelu WWW: widoczne powiadomienie z dźwiękiem; pobranie danych niżej potwierdza w panelu, że push dotarł
+    if (t == "test") LiveRenderer.testNotification(applicationContext, store)
     if (store.enabled) LiveRefresher.refresh(applicationContext) // wątek roboczy Firebase, kilkanaście sekund na sieć
   }
 

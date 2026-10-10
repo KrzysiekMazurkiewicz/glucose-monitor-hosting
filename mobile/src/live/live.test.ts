@@ -96,11 +96,12 @@ describe('enableLive / disableLive / syncLive', () => {
   it('niewłączony podgląd: propozycja raz na zalogowanie (też po aktualizacji z wersji bez podglądu), potem pytanie o baterię', async () => {
     const off = fakeNative({ enabled: false });
     await syncLive(i18n.t, 'pl', off);
-    expect(off.calls).toEqual(['start https://app.glucarehub.com ghl1.dev.secret pl-PL']);
+    // teksty modułu zawsze (powiadomienie testowe z panelu przy wyłączonym podglądzie), potem propozycja
+    expect(off.calls).toEqual(['strings pl-PL', 'start https://app.glucarehub.com ghl1.dev.secret pl-PL']);
     expect(off.requestBatteryExemption).toHaveBeenCalledTimes(1);
     // drugi start aplikacji (np. użytkownik wyłączył podgląd w Ustawieniach): bez ponownej propozycji
     await syncLive(i18n.t, 'pl', off);
-    expect(off.calls).toHaveLength(1);
+    expect(off.calls.filter((c) => c.startsWith('start'))).toHaveLength(1);
     // wyłączenie w Ustawieniach nie kasuje propozycji; wylogowanie tak – po następnym zalogowaniu znowu
     await disableLive(off);
     await syncLive(i18n.t, 'pl', off);

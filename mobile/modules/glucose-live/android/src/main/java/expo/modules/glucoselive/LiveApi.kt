@@ -15,7 +15,7 @@ sealed class LiveFetch {
 
 /** jedno krótkie zapytanie HTTPS (10 s), bez bibliotek; wołane z wątku tła */
 object LiveApi {
-  fun fetch(apiUrl: String, token: String, etag: String?, userAgent: String): LiveFetch {
+  fun fetch(apiUrl: String, token: String, etag: String?, userAgent: String, phoneState: String? = null): LiveFetch {
     var conn: HttpURLConnection? = null
     return try {
       conn = (URL(apiUrl.trimEnd('/') + "/v1/app/live").openConnection() as HttpURLConnection).apply {
@@ -27,6 +27,7 @@ object LiveApi {
         setRequestProperty("User-Agent", userAgent)
         setRequestProperty("X-App-Platform", "android")
         if (etag != null) setRequestProperty("If-None-Match", etag)
+        if (phoneState != null) setRequestProperty("X-GH-Phone", phoneState)
         useCaches = false
       }
       when (val code = conn.responseCode) {
