@@ -3,7 +3,8 @@
 Wejście: sekwencja 2 h po 5 min z features.sequence_at (CGM, znacznik braku, bolus NORMAL, SMB, węglowodany, aktywna insulina
 i węglowodany z pętli, znacznik braku pętli; tylko dokumenty znane w chwili t), pora doby i znacznik sensora G7 (jak w MVP).
 Sieć uczona jako prognoza (PLAN 6): zmiana cukru za 15, 30 i 60 min względem bieżącego odczytu, strata Hubera z maską
-brakujących etykiet, wczesne zatrzymanie na ostatnich 15% okresu uczenia (w kolejności czasu), średnia z 3 ziaren. Alarm:
+brakujących etykiet, wczesne zatrzymanie na ostatnich 15% okresu uczenia (w kolejności czasu), średnia z 3 ziaren (procesor
+albo GPU Maca, MPS). Alarm:
 minimum prognozy w horyzoncie 30 min poniżej strojonego progu. Uwaga z PLAN 6: SMB to działanie pętli, więc ten model łączy
 wpisy terapii ze stanem pętli (T5 b i c razem); osobne kanały bolusa i SMB pozwalają to później rozdzielić.
 """
@@ -66,16 +67,17 @@ def prepare_input(seq: np.ndarray, static: np.ndarray) -> np.ndarray:
 
 
 def fit_predict(x_tr: np.ndarray, y_tr: np.ndarray, x_pr: np.ndarray, *, seed: int = 20261010, epochs: int = 15, batch: int = 512,
-                lr: float = 2e-3, val_frac: float = 0.15, patience: int = 3) -> np.ndarray:  # fmt: skip
-    """`y_tr`: zmiany cukru (mg/dL) dla HORIZONS_MIN, NaN = brak etykiety. Zwraca prognozowane zmiany dla `x_pr` (mg/dL)."""
+                lr: float = 2e-3, val_frac: float = 0.15, patience: int = 3, device: str = "cpu") -> np.ndarray:  # fmt: skip
+    """`y_tr`: zmiany cukru (mg/dL) dla HORIZONS_MIN, NaN = brak etykiety. Zwraca prognozowane zmiany dla `x_pr` (mg/dL).
+    Wynik jest powtarzalny na danym urządzeniu (procesor albo MPS), ale procesor i MPS dają różne liczby."""
     torch.manual_seed(seed)
     np.random.seed(seed)
     torch.set_num_threads(4)
     n = len(x_tr)
     cut = int(n * (1 - val_frac))  # wiersze są w kolejności czasu: walidacja to ostatni fragment okresu uczenia
     xt, yt = torch.from_numpy(x_tr[:cut]), torch.from_numpy((y_tr[:cut] / SCALE).astype(np.float32))
-    xv, yv = torch.from_numpy(x_tr[cut:]), torch.from_numpy((y_tr[cut:] / SCALE).astype(np.float32))
-    model = TCN(x_tr.shape[1])
+    xv, yv = torch.from_numpy(x_tr[cut:]).to(device), torch.from_numpy((y_tr[cut:] / SCALE).astype(np.float32)).to(device)
+    model = TCN(x_tr.shape[1]).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=lr)
     lossf = nn.SmoothL1Loss(reduction="none", beta=0.2)
 
@@ -91,7 +93,7 @@ def fit_predict(x_tr: np.ndarray, y_tr: np.ndarray, x_pr: np.ndarray, *, seed: i
         for i in range(0, len(xt), batch):
             j = perm[i:i + batch]
             opt.zero_grad()
-            loss = masked(model(xt[j]), yt[j])
+            loss = masked(model(xt[j].to(device)), yt[j].to(device))
             loss.backward()
             opt.step()
         model.eval()
@@ -109,14 +111,14 @@ def fit_predict(x_tr: np.ndarray, y_tr: np.ndarray, x_pr: np.ndarray, *, seed: i
     out = []
     with torch.no_grad():
         for i in range(0, len(x_pr), 4096):
-            out.append(model(torch.from_numpy(x_pr[i:i + 4096])).numpy())
+            out.append(model(torch.from_numpy(x_pr[i:i + 4096]).to(device)).cpu().numpy())
     return np.concatenate(out) * SCALE if out else np.zeros((0, len(HORIZONS_MIN)))
 
 
 SEEDS = (20261010, 20261011, 20261012)
 
 
-def fold_scores(ds, seqs: np.ndarray, y: np.ndarray, per: list, *, seeds=SEEDS, log=print) -> tuple[np.ndarray, np.ndarray]:
+def fold_scores(ds, seqs: np.ndarray, y: np.ndarray, per: list, *, seeds=SEEDS, device: str = "cpu", log=print) -> tuple[np.ndarray, np.ndarray]:
     """Uczenie i przewidywanie na fałdach jak w track1.ml_scores (te same okresy i wiersze treningowe), średnia z kilku ziaren.
     `y` z track1.forecast_targets. Zwraca (wynik alarmowy = −min(cgm + Δ15, cgm + Δ30), prognozy Δ15/Δ30/Δ60 w mg/dL).
     Uruchamiane w osobnym procesie (tcn_run.py), bo torch i LightGBM nie mogą działać w jednym procesie."""
@@ -136,8 +138,8 @@ def fold_scores(ds, seqs: np.ndarray, y: np.ndarray, per: list, *, seeds=SEEDS, 
         t0 = time.time()
         acc = np.zeros((int(pm.sum()), len(HORIZONS_MIN)))
         for sd in seeds:
-            acc += fit_predict(x[trm], y[trm], x[pm], seed=sd)
+            acc += fit_predict(x[trm], y[trm], x[pm], seed=sd, device=device)
         pred[pm] = acc / len(seeds)
-        log(f"    TCN {name}: uczenie {int(trm.sum())} wierszy, {len(seeds)} ziarna, {time.time() - t0:.0f} s")
+        log(f"    TCN {name}: uczenie {int(trm.sum())} wierszy, {len(seeds)} ziarna, {device}, {time.time() - t0:.0f} s")
     score = -(cgm + np.fmin(pred[:, 0], pred[:, 1]))
     return score, pred

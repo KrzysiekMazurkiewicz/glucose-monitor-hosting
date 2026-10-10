@@ -1,7 +1,9 @@
-"""Uczenie TCN w osobnym procesie (ghml/models/__init__.py: torch i LightGBM nie mogą być w jednym procesie).
+"""Uczenie sieci w osobnym procesie (ghml/models/__init__.py: torch i LightGBM nie mogą być w jednym procesie).
 
-Proces nadrzędny zapisuje wejście do katalogu roboczego i uruchamia `python -m ghml.models.tcn_run <katalog>`; ten moduł
-nie importuje niczego, co ładuje LightGBM, a torch dopiero w procesie potomnym.
+Proces nadrzędny zapisuje zadanie do katalogu roboczego i uruchamia `python -m ghml.models.tcn_run <katalog>`. Ten moduł
+nie importuje niczego, co ładuje LightGBM, a torch ładuje dopiero proces potomny. Rodzaje zadań: `tcn` (moja TCN z insuliną
+i posiłkami, tcn.py) i `tcn_v2` (TCN v2 właściciela, tcn_v2.py). Urządzenie: GPU Maca (MPS) na macOS, inaczej procesor;
+zmienna GHML_URZADZENIE wybiera inne. Na jednym urządzeniu wynik jest powtarzalny, ale procesor i MPS dają różne liczby.
 """
 
 from __future__ import annotations
@@ -16,36 +18,59 @@ import numpy as np
 import pandas as pd
 
 DS_COLUMNS = ["t", "cgm", "hour_sin", "hour_cos", "sensor", "wiersz_treningowy", "czesc"]
+DEVICE = os.environ.get("GHML_URZADZENIE", "mps" if sys.platform == "darwin" else "cpu")
 
 
-def in_subprocess(ds: pd.DataFrame, seqs: np.ndarray, y: np.ndarray, per: list, workdir: Path) -> tuple[np.ndarray, np.ndarray]:
+def in_subprocess(kind: str, inputs: dict, per: list, workdir: Path, device: str = DEVICE) -> dict[str, np.ndarray]:
+    """`inputs`: tablice numpy i ramki pandas (te zapisane osobno). Zwraca tablice wyniku procesu potomnego."""
     workdir.mkdir(parents=True, exist_ok=True)
-    ds[DS_COLUMNS].to_pickle(workdir / "ds.pkl")
-    np.save(workdir / "seqs.npy", seqs)
-    np.save(workdir / "y.npy", y)
-    (workdir / "okresy.json").write_text(json.dumps([list(p) for p in per]))
+    frames = {k: v for k, v in inputs.items() if isinstance(v, pd.DataFrame)}
+    np.savez(workdir / "wejscie.npz", **{k: v for k, v in inputs.items() if k not in frames})
+    for k, f in frames.items():
+        f.to_pickle(workdir / f"{k}.pkl")
+    (workdir / "zadanie.json").write_text(json.dumps({"rodzaj": kind, "okresy": [list(p) for p in per], "urzadzenie": device, "ramki": list(frames)}))
     root = Path(__file__).resolve().parents[2]
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))}
     r = subprocess.run([sys.executable, "-m", "ghml.models.tcn_run", str(workdir)], cwd=root, env=env, check=False)
     if r.returncode != 0:
-        raise RuntimeError(f"uczenie TCN w osobnym procesie zakończone kodem {r.returncode}")
-    z = np.load(workdir / "wynik.npz")
-    score, pred = z["score"], z["pred"]
-    for f in ("ds.pkl", "seqs.npy", "y.npy", "okresy.json", "wynik.npz"):
+        raise RuntimeError(f"uczenie {kind} w osobnym procesie zakończone kodem {r.returncode}")
+    with np.load(workdir / "wynik.npz") as z:
+        out = {k: z[k] for k in z.files}
+    for f in ["wejscie.npz", "zadanie.json", "wynik.npz"] + [f"{k}.pkl" for k in frames]:
         (workdir / f).unlink()
     workdir.rmdir()
-    return score, pred
+    return out
 
 
 def main(argv: list[str]) -> int:
     wd = Path(argv[0])
-    from ghml.models import tcn
+    job = json.loads((wd / "zadanie.json").read_text())
+    with np.load(wd / "wejscie.npz") as z:
+        arr = {k: z[k] for k in z.files}
+    frames = {k: pd.read_pickle(wd / f"{k}.pkl") for k in job["ramki"]}
+    per = [tuple(p) for p in job["okresy"]]
+    device = job["urzadzenie"]
+    import torch
 
-    ds = pd.read_pickle(wd / "ds.pkl")
-    per = [tuple(p) for p in json.loads((wd / "okresy.json").read_text())]
-    score, pred = tcn.fold_scores(ds, np.load(wd / "seqs.npy"), np.load(wd / "y.npy"), per, log=lambda m: print(m, flush=True))
+    if device == "mps" and not torch.backends.mps.is_available():
+        raise RuntimeError("MPS niedostępne; ustaw GHML_URZADZENIE=cpu (wynik będzie inny niż z MPS)")
+
+    def log(m: str) -> None:
+        print(m, flush=True)
+
+    if job["rodzaj"] == "tcn":
+        from ghml.models import tcn
+
+        score, pred = tcn.fold_scores(frames["ds"], arr["seqs"], arr["y"], per, device=device, log=log)
+        out = {"score": score, "pred": pred}
+    elif job["rodzaj"] == "tcn_v2":
+        from ghml.models import tcn_v2
+
+        out = {"wyjscia": tcn_v2.fold_outputs(arr["X"], arr["Y"], arr["M"], arr["t"], arr["train_ok"], per, device=device, log=log)}
+    else:
+        raise ValueError(job["rodzaj"])
     assert "lightgbm" not in sys.modules
-    np.savez(wd / "wynik.npz", score=score, pred=pred)
+    np.savez(wd / "wynik.npz", **out)
     return 0
 
 
