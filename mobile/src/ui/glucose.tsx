@@ -55,8 +55,11 @@ function useWidth(initial = 300) {
 
 const HOURS_TICK: Record<number, number> = { 3: 1, 6: 2, 12: 3, 24: 6 };
 
-/** the person's chart: band 70–180, lines 70/180/250, colour by range, meal and insulin markers, hour ticks */
-export function GlucoseChart({ person, now, hours, height = 200 }: { person: Person; now: number; hours: 3 | 6 | 12 | 24; height?: number }) {
+/**
+ * the person's chart: band 70–180, lines 70/180/250, colour by range, meal and insulin markers, hour ticks. `compact` (the Today card): no 250 line and the
+ * markers along the top edge, so they never cover the 70 / 180 labels of a short chart
+ */
+export function GlucoseChart({ person, now, hours, height = 200, compact }: { person: Person; now: number; hours: 3 | 6 | 12 | 24; height?: number; compact?: boolean }) {
   const t = useTheme();
   const { t: tr } = useFormat();
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
@@ -94,7 +97,7 @@ export function GlucoseChart({ person, now, hours, height = 200 }: { person: Per
             </ClipPath>
           </Defs>
           <Rect x={0} y={g.y180} width={width} height={g.y70 - g.y180} fill={t.chartBand} />
-          <Line x1={0} y1={g.y250} x2={width} y2={g.y250} stroke={t.border} strokeDasharray="4 4" />
+          {!compact ? <Line x1={0} y1={g.y250} x2={width} y2={g.y250} stroke={t.border} strokeDasharray="4 4" /> : null}
           <Line x1={0} y1={g.y180} x2={width} y2={g.y180} stroke={t.chartGrid} />
           <Line x1={0} y1={g.y70} x2={width} y2={g.y70} stroke={t.chartGrid} />
           {g.segments.map((d, i) => (
@@ -108,12 +111,22 @@ export function GlucoseChart({ person, now, hours, height = 200 }: { person: Per
           ))}
           {g.last && lastValue != null ? <Circle cx={g.last.x - 3} cy={g.last.y} r={4.5} fill={levelColors(t, levelOf(lastValue)).value} /> : null}
           {markers.map((m, i) => (
-            <Circle key={`e${i}`} cx={xOf(m.at)} cy={m.kind === 'meal' ? height - 10 : height - 24} r={5} fill={m.kind === 'meal' ? t.meal : t.insulin} stroke={t.surface} strokeWidth={2} />
+            <Circle
+              key={`e${i}`}
+              cx={xOf(m.at)}
+              cy={compact ? (m.kind === 'meal' ? 6 : 16) : m.kind === 'meal' ? height - 10 : height - 24}
+              r={compact ? 4 : 5}
+              fill={m.kind === 'meal' ? t.meal : t.insulin}
+              stroke={t.surface}
+              strokeWidth={2}
+            />
           ))}
         </Svg>
-        <Txt size={11} color={t.muted} style={{ position: 'absolute', left: 4, top: g.y250 - 16 }}>
-          250
-        </Txt>
+        {!compact ? (
+          <Txt size={11} color={t.muted} style={{ position: 'absolute', left: 4, top: g.y250 - 16 }}>
+            250
+          </Txt>
+        ) : null}
         <Txt size={11} color={t.muted} style={{ position: 'absolute', left: 4, top: g.y180 - 16 }}>
           180
         </Txt>
@@ -197,7 +210,7 @@ export function PersonCard({ person, now, onPress, showLoop }: { person: Person;
           {tr('live.unreachable')}
         </Txt>
       ) : null}
-      <GlucoseChart person={person} now={now} hours={3} height={96} />
+      <GlucoseChart person={person} now={now} hours={3} height={96} compact />
       {today ? (
         <Txt size={14} color={t.muted}>
           {tr('today.stats', { tir: today.tir, min: fmtValue(today.min, person.units, locale), max: fmtValue(today.max, person.units, locale) })}

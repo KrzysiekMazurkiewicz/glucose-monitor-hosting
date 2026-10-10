@@ -1,6 +1,6 @@
 import { LOCK_GRACE_MS, shouldLock } from './appLock';
 
-jest.mock('expo-local-authentication', () => ({ authenticateAsync: jest.fn(), hasHardwareAsync: jest.fn(), isEnrolledAsync: jest.fn() }));
+jest.mock('expo-local-authentication', () => ({ authenticateAsync: jest.fn(), getEnrolledLevelAsync: jest.fn(), SecurityLevel: { NONE: 0, SECRET: 1, BIOMETRIC_WEAK: 2, BIOMETRIC_STRONG: 3 } }));
 jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn(async () => null), setItemAsync: jest.fn(async () => undefined) }));
 
 describe('fingerprint lock: when to close the app again', () => {

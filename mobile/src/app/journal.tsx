@@ -112,10 +112,11 @@ export default function JournalScreen() {
     return parts.filter(Boolean).join(' · ');
   };
   const reaction = (e: JournalEntryDto) => {
+    // reakcja dopiero po pełnym czasie pomiaru (posiłek 3 h, ruch 2 h) – wcześniej „+0 po 5 min” tylko myli
     const m = e.response?.meal;
-    if (m) return tr('journal.mealRise', { rise: `${fmtDelta(m.rise, units, locale)} ${unitLabel(units)}`, min: m.peakAfterMin });
+    if (m?.complete) return tr('journal.mealRise', { rise: `${fmtDelta(m.rise, units, locale)} ${unitLabel(units)}`, min: m.peakAfterMin });
     const a = e.response?.activity;
-    if (a) return tr('journal.activityDrop', { drop: `${fmtDelta(a.drop, units, locale).replace(/^[+−-]/, '')} ${unitLabel(units)}` });
+    if (a?.complete) return tr('journal.activityDrop', { drop: `${fmtDelta(a.drop, units, locale).replace(/^[+−-]/, '')} ${unitLabel(units)}` });
     return null;
   };
   const dayLabel = (day: number) => {

@@ -158,7 +158,7 @@
       "queued": "Requested at {{time}} – the server sends it within seconds.",
       "waiting": "Sent at {{time}} – waiting for the phone to confirm it.",
       "delivered": "Reached this phone at {{done}} (sent {{time}}).",
-      "confirmed": "Reached it at {{done}} and “On it” was tapped (sent {{time}}).",
+      "confirmed": "It arrived; “On it” was tapped at {{done}} (sent {{time}}).",
       "late": "The test from {{time}} did not reach this phone. Check the internet and notifications, then send it again.",
       "missed": "The last test ({{time}}) did not reach this phone. Check that alarms are on and send it again."
     },
@@ -396,7 +396,6 @@
     "deleteButton": "Delete the account",
     "version": "Version {{v}} · sample data",
     "versionLive": "Version {{v}} · server {{server}}",
-    "lockNoHardware": "This phone has no fingerprint reader or face unlock.",
     "lockNotEnrolled": "Add a fingerprint or a screen lock in the phone's settings first.",
     "lockCancelled": "The lock was not turned on."
   },
@@ -532,7 +531,7 @@
     "title": "GlucareHub is locked",
     "prompt": "Unlock GlucareHub",
     "unlock": "Unlock",
-    "failed": "That did not work. Try again or use the phone's PIN.",
+    "failed": "Not unlocked. Tap “Unlock” and use your fingerprint or the phone’s PIN.",
     "alarmsWork": "Alarms ring while the app is locked too."
   },
   "cards": {
@@ -547,7 +546,7 @@
     "title": "ICE card",
     "sub": "The key facts for a paramedic. Edit it on the web panel.",
     "noPlan": "No person on this account has the ICE card in their plan.",
-    "empty": "{{person}}'s card is not filled in yet. Fill it in on the web panel (Care › ICE card).",
+    "empty": "{{person}}: the ICE card is not filled in yet. Fill it in on the web panel (Care › ICE card).",
     "born": "Born: {{date}}",
     "type": {
       "type1": "Type 1 diabetes",
@@ -577,7 +576,7 @@
     "title": "School package",
     "sub": "A card for the teacher and a link with live glucose. Edit it on the web panel.",
     "noPlan": "No person on this account has the school package in their plan.",
-    "empty": "{{person}}'s school card is not filled in yet. Fill it in on the web panel (Care › School package).",
+    "empty": "{{person}}: the school card is not filled in yet. Fill it in on the web panel (Care › School package).",
     "classLine": "Class {{c}}",
     "lowH": "Low glucose (below {{t}})",
     "highH": "High glucose (above {{t}})",
@@ -607,7 +606,7 @@
       "hba1c": "HbA1c"
     },
     "fromNs": "from Nightscout",
-    "mealRise": "glucose +{{rise}} after {{min}} min",
+    "mealRise": "glucose {{rise}} after {{min}} min",
     "activityDrop": "dropped by {{drop}}",
     "empty": "No entries from the last 7 days.",
     "today": "Today",
@@ -687,6 +686,7 @@
     },
     "noData": "Not enough readings in this period.",
     "openPanel": "Full report on the web panel",
-    "noPlan": "The report is not in this person's plan."
+    "noPlan": "The report is not in this person's plan.",
+    "emptyDays": "Days without readings: {{n}}"
   }
 }

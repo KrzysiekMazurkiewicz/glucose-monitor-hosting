@@ -46,8 +46,7 @@ export default function Settings() {
           onChange={(on) => {
             setLockNote(null);
             void appLock.setEnabled(on).then((r) => {
-              if (r === 'no_hardware') setLockNote(tr('settings.lockNoHardware'));
-              else if (r === 'not_enrolled') setLockNote(tr('settings.lockNotEnrolled'));
+              if (r === 'not_enrolled') setLockNote(tr('settings.lockNotEnrolled'));
               else if (r === 'cancelled') setLockNote(tr('settings.lockCancelled'));
             });
           }}

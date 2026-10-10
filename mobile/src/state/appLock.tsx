@@ -18,7 +18,7 @@ export function shouldLock(enabled: boolean, backgroundAt: number | null, now: n
   return enabled && backgroundAt !== null && now - backgroundAt > LOCK_GRACE_MS;
 }
 
-export type LockSetupResult = 'ok' | 'no_hardware' | 'not_enrolled' | 'cancelled';
+export type LockSetupResult = 'ok' | 'not_enrolled' | 'cancelled';
 
 interface AppLock {
   /** odczyt ustawienia skończony (do tego czasu ekrany są zakryte) */
@@ -82,8 +82,8 @@ export function AppLockProvider({ children, prompt, cancel }: { children: ReactN
   const setEnabled = useCallback(
     async (on: boolean): Promise<LockSetupResult> => {
       if (on) {
-        if (!(await LocalAuthentication.hasHardwareAsync())) return 'no_hardware';
-        if (!(await LocalAuthentication.isEnrolledAsync())) return 'not_enrolled';
+        // wystarczy blokada ekranu telefonu (PIN, wzór, hasło) – odcisk palca albo twarz, gdy są; bez żadnej nie ma czym odblokować
+        if ((await LocalAuthentication.getEnrolledLevelAsync()) === LocalAuthentication.SecurityLevel.NONE) return 'not_enrolled';
         if (!(await authenticate(prompt, cancel))) return 'cancelled';
       }
       await SecureStore.setItemAsync(KEY, on ? '1' : '0');

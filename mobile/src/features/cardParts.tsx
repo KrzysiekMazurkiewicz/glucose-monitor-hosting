@@ -25,8 +25,8 @@ export function InfoBlock({ title, text }: { title: string; text: string | null 
   if (!text?.trim()) return null;
   return (
     <View style={{ gap: 2 }}>
-      <Txt size={13} weight="bold" color={t.muted} style={{ letterSpacing: 0.4 }}>
-        {title.toUpperCase()}
+      <Txt size={14} weight="bold" color={t.muted}>
+        {title}
       </Txt>
       <Txt size={16}>{text}</Txt>
     </View>

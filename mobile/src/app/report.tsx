@@ -138,7 +138,8 @@ export default function ReportScreen() {
 
           <SectionLabel>{tr('report.dailyH')}</SectionLabel>
           <Card style={{ paddingVertical: 2 }}>
-            {rep.daily.map((d, i) => (
+            {/* najnowszy dzień na górze; dni bez odczytów jedną linią pod listą (sensor nie działał – liczba jest też w „Sensor działał”) */}
+            {[...rep.daily].reverse().filter((d) => d.tir != null).map((d, i) => (
               <View key={d.date} style={{ paddingVertical: 10, gap: 6, borderTopWidth: i === 0 ? 0 : 1, borderTopColor: t.divider }}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                   <Txt size={15} weight="bold">
@@ -160,6 +161,11 @@ export default function ReportScreen() {
                 ) : null}
               </View>
             ))}
+            {rep.daily.some((d) => d.tir == null) ? (
+              <Txt size={14} color={t.muted} style={{ paddingVertical: 12, borderTopWidth: rep.daily.some((d) => d.tir != null) ? 1 : 0, borderTopColor: t.divider }}>
+                {tr('report.emptyDays', { n: rep.daily.filter((d) => d.tir == null).length })}
+              </Txt>
+            ) : null}
           </Card>
         </>
       ) : null}

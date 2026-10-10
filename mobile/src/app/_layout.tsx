@@ -1,5 +1,5 @@
 import '@/i18n';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { AppState, StyleSheet, View } from 'react-native';
 import { Lock } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -72,11 +72,24 @@ function Navigation() {
   return (
     <AppLockProvider prompt={tr('lock.prompt')} cancel={tr('common.cancel')}>
       <StatusBar style={t.scheme === 'dark' ? 'light' : 'dark'} />
-      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: t.background }, animation: 'slide_from_right' }}>
-        <Stack.Screen name="alarm/[id]" options={{ presentation: 'fullScreenModal', animation: 'fade' }} />
-      </Stack>
+      <BehindLock>
+        <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: t.background }, animation: 'slide_from_right' }}>
+          <Stack.Screen name="alarm/[id]" options={{ presentation: 'fullScreenModal', animation: 'fade' }} />
+        </Stack>
+      </BehindLock>
       <LockOverlay />
     </AppLockProvider>
+  );
+}
+
+/** ekrany pod zasłoną blokady: niewidoczne także dla czytnika ekranu (TalkBack przeczytałby cukier spod zasłony) */
+function BehindLock({ children }: { children: ReactNode }) {
+  const { ready, locked } = useAppLock();
+  const hidden = !ready || locked;
+  return (
+    <View style={{ flex: 1 }} importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'} accessibilityElementsHidden={hidden}>
+      {children}
+    </View>
   );
 }
 

@@ -158,7 +158,7 @@
       "queued": "Zlecony o {{time}} – serwer wyśle go w ciągu kilkunastu sekund.",
       "waiting": "Wysłany o {{time}} – czekam, aż telefon potwierdzi odbiór.",
       "delivered": "Dotarł do tego telefonu o {{done}} (wysłany {{time}}).",
-      "confirmed": "Dotarł o {{done}} i kliknięto w nim „Zajmuję się” (wysłany {{time}}).",
+      "confirmed": "Dotarł; o {{done}} kliknięto w nim „Zajmuję się” (wysłany {{time}}).",
       "late": "Test z {{time}} nie dotarł do tego telefonu. Sprawdź internet i powiadomienia, potem wyślij go jeszcze raz.",
       "missed": "Ostatni test ({{time}}) nie dotarł do tego telefonu. Sprawdź, czy alarmy są włączone, i wyślij go jeszcze raz."
     },
@@ -396,7 +396,6 @@
     "deleteButton": "Usuń konto",
     "version": "Wersja {{v}} · dane przykładowe",
     "versionLive": "Wersja {{v}} · serwer {{server}}",
-    "lockNoHardware": "Ten telefon nie ma czytnika odcisków ani rozpoznawania twarzy.",
     "lockNotEnrolled": "Najpierw dodaj odcisk palca albo blokadę ekranu w ustawieniach telefonu.",
     "lockCancelled": "Blokada nie została włączona."
   },
@@ -532,7 +531,7 @@
     "title": "GlucareHub jest zablokowany",
     "prompt": "Odblokuj GlucareHub",
     "unlock": "Odblokuj",
-    "failed": "Nie udało się. Spróbuj jeszcze raz albo użyj PIN-u telefonu.",
+    "failed": "Nie odblokowano. Dotknij „Odblokuj” i użyj odcisku palca albo PIN-u telefonu.",
     "alarmsWork": "Alarmy dzwonią także przy zablokowanej aplikacji."
   },
   "cards": {
@@ -547,7 +546,7 @@
     "title": "Karta ICE",
     "sub": "Najważniejsze informacje dla ratownika. Edycja w panelu WWW.",
     "noPlan": "Karta ICE nie jest w planie żadnej osoby na tym koncie.",
-    "empty": "Karta {{person}} nie jest jeszcze wypełniona. Uzupełnij ją w panelu WWW (Opieka › Karta ICE).",
+    "empty": "{{person}}: karta ICE nie jest jeszcze wypełniona. Uzupełnij ją w panelu WWW (Opieka › Karta ICE).",
     "born": "Data urodzenia: {{date}}",
     "type": {
       "type1": "Cukrzyca typu 1",
@@ -577,7 +576,7 @@
     "title": "Pakiet szkolny",
     "sub": "Karta dla nauczycielki i link z cukrem na żywo. Edycja w panelu WWW.",
     "noPlan": "Pakiet szkolny nie jest w planie żadnej osoby na tym koncie.",
-    "empty": "Karta szkolna {{person}} nie jest jeszcze wypełniona. Uzupełnij ją w panelu WWW (Opieka › Pakiet szkolny).",
+    "empty": "{{person}}: karta szkolna nie jest jeszcze wypełniona. Uzupełnij ją w panelu WWW (Opieka › Pakiet szkolny).",
     "classLine": "Klasa {{c}}",
     "lowH": "Niski cukier (poniżej {{t}})",
     "highH": "Wysoki cukier (powyżej {{t}})",
@@ -607,7 +606,7 @@
       "hba1c": "HbA1c"
     },
     "fromNs": "z Nightscouta",
-    "mealRise": "cukier +{{rise}} po {{min}} min",
+    "mealRise": "cukier {{rise}} po {{min}} min",
     "activityDrop": "spadek o {{drop}}",
     "empty": "Brak wpisów z ostatnich 7 dni.",
     "today": "Dziś",
@@ -687,6 +686,7 @@
     },
     "noData": "Za mało odczytów w tym okresie.",
     "openPanel": "Pełny raport w panelu WWW",
-    "noPlan": "Raport nie jest w planie tej osoby."
+    "noPlan": "Raport nie jest w planie tej osoby.",
+    "emptyDays": "Dni bez odczytów: {{n}}"
   }
 }
