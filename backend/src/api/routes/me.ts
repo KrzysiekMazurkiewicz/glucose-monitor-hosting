@@ -36,6 +36,7 @@ import { changePassword } from '../../services/auth.js';
 import { startSession } from '../session.js';
 import { enableNoDataAlarm, onboardingBody, onboardingView, updateOnboarding } from '../../services/onboarding.js';
 import { deletePushSubscription, pushSubscriptionBody, pushUnsubscribeBody, savePushSubscription } from '../../services/push.js';
+import { listAppDevices, requestAppDeviceTest, revokeAppDevice } from '../../services/app-devices.js';
 
 /** no-store na KAŻDEJ odpowiedzi tras ICE (dane zdrowotne), także 401/403 z preHandlera i 429 z limitera (handler ich nie widzi) */
 const noStore: onSendHookHandler = (_req, reply, payload, done) => {
@@ -48,6 +49,11 @@ const subOf = (q: unknown) => subscriptionQuery.parse(q ?? {}).subscriptionId;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const uuidParam = (id: string) => {
   if (!UUID.test(id)) throw new ProblemError(404, 'recipient_not_found', 'No such recipient');
+  return id;
+};
+/** id telefonu z URL: nie-UUID = 404 jak nieznany */
+const deviceIdParam = (id: string) => {
+  if (!UUID.test(id)) throw new ProblemError(404, 'device_not_found', 'No such phone on this account');
   return id;
 };
 const channelIdParam = (id: string) => {
@@ -374,6 +380,14 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
 
   // Powiadomienia push w przeglądarce: subskrypcja tego urządzenia (klucz publiczny VAPID w GET /v1/me/onboarding → pushPublicKey)
   app.put('/v1/me/push-subscriptions', async (req) => savePushSubscription(ctx, principalOf(req).accountId, pushSubscriptionBody.parse(req.body ?? {})));
+  // telefony z aplikacją mobilną (panel › Powiadomienia › Odbiorcy i kanały): lista, test pushu, odłączenie
+  app.get('/v1/me/devices', async (req) => listAppDevices(ctx, principalOf(req).accountId));
+  app.post<{ Params: { id: string } }>('/v1/me/devices/:id/test', async (req, reply) =>
+    reply.status(202).send(await requestAppDeviceTest(ctx, principalOf(req).accountId, deviceIdParam(req.params.id))));
+  app.delete<{ Params: { id: string } }>('/v1/me/devices/:id', async (req, reply) => {
+    await revokeAppDevice(ctx, principalOf(req).accountId, deviceIdParam(req.params.id));
+    return reply.status(204).send();
+  });
   app.delete('/v1/me/push-subscriptions', async (req, reply) => {
     await deletePushSubscription(ctx, principalOf(req).accountId, pushUnsubscribeBody.parse(req.body ?? {}).endpoint);
     return reply.status(204).send();

@@ -66,8 +66,44 @@ export async function pushLiveUpdates(ctx: Ctx): Promise<LivePushReport> {
       report.errors.push(`live-push: ${(e as Error).message.slice(0, 80)}`);
     }
   }
+  await pushTests(ctx, sender, now, report);
   if (report.sent || report.gone || report.failed) ctx.log.info({ ...report, errors: report.errors.length }, 'live push');
   return report;
+}
+
+/**
+ * Testy z panelu (POST /v1/me/devices/:id/test): push `t=test` do telefonu, który o niego poproszono i jeszcze go nie dostał; telefon pokazuje
+ * powiadomienie testowe i pobiera dane (panel widzi to jako „dotarło”). Także przy wyłączonym cukrze na blokadzie.
+ */
+async function pushTests(ctx: Ctx, sender: NonNullable<Ctx['appPush']>, now: Date, report: LivePushReport): Promise<void> {
+  const rows = (await ctx.db.query(
+    `SELECT d.id, d.push_token FROM app_devices d JOIN accounts a ON a.id = d.account_id
+      WHERE d.revoked_at IS NULL AND d.push_token IS NOT NULL AND a.deleted_at IS NULL
+        AND d.test_requested_at IS NOT NULL AND (d.test_sent_at IS NULL OR d.test_sent_at < d.test_requested_at)`,
+  )).rows as { id: string; push_token: string }[];
+  for (const d of rows) {
+    const key = `test:${d.id}`;
+    const failed = failedAt.get(key);
+    if (failed !== undefined && now.getTime() - failed < RETRY_AFTER_FAILURE_MS) continue;
+    try {
+      const r = await sender.send(d.push_token, { t: 'test' }, { ttlSec: 120, collapseKey: 'test', priority: 'high' });
+      if (r.ok) {
+        failedAt.delete(key);
+        report.sent += 1;
+        await ctx.db.query('UPDATE app_devices SET test_sent_at=$2 WHERE id=$1', [d.id, now]);
+      } else if (r.error === 'gone') {
+        report.gone += 1;
+        await ctx.db.query('UPDATE app_devices SET push_token=NULL WHERE id=$1 AND push_token=$2', [d.id, d.push_token]);
+      } else {
+        report.failed += 1;
+        failedAt.set(key, now.getTime());
+      }
+    } catch (e) {
+      report.failed += 1;
+      failedAt.set(key, now.getTime());
+      report.errors.push(`live-push test: ${(e as Error).message.slice(0, 80)}`);
+    }
+  }
 }
 
 /** testy: czyści pamięć błędów między przypadkami */
