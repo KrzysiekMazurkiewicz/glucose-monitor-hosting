@@ -1,0 +1,46 @@
+# GlucareHub – aplikacja mobilna (Android)
+
+Plan: `backend/docs/plans/plan-mobile.md` na gałęzi `plans/2026-10`. Makiety: https://claude.ai/artifact/6Ds5R1oV6EeRbxrkPnVr6z
+
+Decyzje właściciela z 10.10.2026:
+- najpierw **tylko Android**, testy na Samsungu, iOS na razie odłożony;
+- budowanie lokalnie na Macu.
+
+## Stan (A1)
+
+React Native 0.86 + Expo SDK 57, Expo Router, TypeScript.
+
+Ekrany pierwszej wersji działają na **danych przykładowych**, bez serwera:
+- powitanie, logowanie, kod od rodziny, „Czy ten telefon Cię obudzi?”;
+- Dziś, Osoba (wykres), ekran alarmu, Alarmy, oś czasu, Dyżury, Więcej, Odbiorcy i telefony, Ustawienia;
+- tryb opiekuna.
+
+Połączenie z API dojdzie w A2, powiadomienia w A4.
+
+## Wymagania
+
+- Node 22 (np. `~/.nvm/versions/node/v22.22.3`). Domyślny Node 26 na tym Macu nie jest wspierany przez Expo SDK 57.
+- Java 17: `brew install openjdk@17`, potem `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home`.
+- Android SDK w `~/Library/Android/sdk` (`ANDROID_HOME`): platform-tools, platforms;android-36, build-tools;36.0.0, emulator.
+
+## Polecenia
+
+```sh
+npm install
+npm test            # testy jednostkowe (Jest)
+npm run typecheck   # TypeScript
+npx expo prebuild -p android        # katalog android/ (generowany, nie w repo)
+cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+# APK: android/app/build/outputs/apk/release/app-release.apk (podpisany kluczem debug – tylko do testów)
+```
+
+## Instalacja na Samsungu
+
+**Kablem USB:**
+1. Na telefonie: Ustawienia › Informacje o telefonie › Informacje o oprogramowaniu › 7× „Numer wersji”. Włączą się opcje programisty.
+2. Ustawienia › Opcje programisty › „Debugowanie USB”.
+3. Na Macu: `adb install -r android/app/build/outputs/apk/release/app-release.apk`.
+
+**Bez kabla:** prześlij plik APK na telefon i otwórz go. Samsung zapyta o zgodę na instalowanie z tego źródła.
+
+To wersja testowa, podpisana kluczem debug. Do Google Play pójdzie osobny klucz wydania (później).

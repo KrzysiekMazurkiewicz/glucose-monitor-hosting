@@ -1,0 +1,114 @@
+import { Pressable, View } from 'react-native';
+import { router } from 'expo-router';
+import { Check, Clock, SlidersHorizontal, TriangleAlert } from 'lucide-react-native';
+import { useActiveAlarm, useNow, usePeople } from '@/data/hooks';
+import { currentShifts, nextShiftOf } from '@/domain/shifts';
+import { useFormat } from '@/i18n/format';
+import { SAMPLE_FAMILY, sampleWeek } from '@/mock/sample';
+import { useSession } from '@/state/session';
+import { MedicalNotice, PersonCard } from '@/ui/glucose';
+import { Screen } from '@/ui/layout';
+import { Chip, Txt } from '@/ui/primitives';
+import { radius, useTheme } from '@/ui/theme';
+
+/** E05 Dziś (właściciel) i Dziś opiekuna: baner alarmu, karty osób, dyżur */
+export function TodayScreen({ caregiver }: { caregiver?: boolean }) {
+  const t = useTheme();
+  const { t: tr, time, ago } = useFormat();
+  const now = useNow();
+  const people = usePeople().data ?? [];
+  const alarm = useActiveAlarm().data;
+  const { alarm: alarmState, alarmActedAt } = useSession();
+  const shifts = currentShifts(now, sampleWeek);
+  const myNext = caregiver ? nextShiftOf(SAMPLE_FAMILY.caregiverName, now, sampleWeek) : null;
+  const alarmPerson = alarm ? people.find((p) => p.id === alarm.personId) : undefined;
+
+  return (
+    <Screen edges={['top']}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+        <View style={{ marginLeft: 4 }}>
+          <Txt size={30} weight="extrabold" style={{ lineHeight: 36 }} accessibilityRole="header">
+            {tr('today.title')}
+          </Txt>
+          {caregiver ? (
+            <Txt size={14} color={t.muted}>
+              {tr('today.caregiverSub', { name: SAMPLE_FAMILY.caregiverName, owner: SAMPLE_FAMILY.owner })}
+            </Txt>
+          ) : null}
+        </View>
+        {!caregiver ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={tr('today.settings')}
+            onPress={() => router.push('/settings')}
+            style={({ pressed }) => ({ width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 12, opacity: pressed ? 0.5 : 1 })}
+          >
+            <SlidersHorizontal size={22} color={t.text} />
+          </Pressable>
+        ) : null}
+      </View>
+      <Chip label={tr('demo.badge')} bg={t.surface2} fg={t.muted} style={{ marginLeft: 4 }} />
+
+      {alarm && alarmPerson ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.push({ pathname: '/alarm/[id]', params: { id: alarm.id } })}
+          style={({ pressed }) => ({
+            flexDirection: 'row',
+            gap: 12,
+            alignItems: 'center',
+            borderRadius: radius.lg,
+            padding: 14,
+            backgroundColor: alarmState === 'open' ? t.alarm : t.surface2,
+            opacity: pressed ? 0.85 : 1,
+          })}
+        >
+          {alarmState === 'open' ? <TriangleAlert size={24} color="#ffffff" /> : alarmState === 'acked' ? <Check size={24} color={t.success} /> : <Clock size={24} color={t.warning} />}
+          <View style={{ flex: 1 }}>
+            <Txt size={16} weight="extrabold" color={alarmState === 'open' ? '#ffffff' : t.text}>
+              {tr('today.alarmTitle', { person: alarmPerson.name, rule: tr(`rule.${alarm.rule}`).toLowerCase() })}
+            </Txt>
+            <Txt size={14} color={alarmState === 'open' ? '#ffffff' : t.muted}>
+              {alarmState === 'open'
+                ? tr('today.alarmOpen', { time: time(alarm.since), who: alarm.dutyName })
+                : alarmState === 'acked'
+                  ? tr('today.alarmAcked', { ago: ago(alarmActedAt ?? now, now) })
+                  : tr('today.alarmSnoozed', { time: time((alarmActedAt ?? now) + 15 * 60_000) })}
+            </Txt>
+          </View>
+          {alarmState === 'open' ? (
+            <View style={{ backgroundColor: '#ffffff', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 }}>
+              <Txt size={14} weight="extrabold" color={t.alarm}>
+                {tr('today.open')}
+              </Txt>
+            </View>
+          ) : null}
+        </Pressable>
+      ) : null}
+
+      {people.map((p) => (
+        <PersonCard key={p.id} person={p} now={now} showLoop={!caregiver} onPress={() => router.push({ pathname: '/person/[id]', params: { id: p.id } })} />
+      ))}
+
+      {caregiver ? (
+        <View style={{ backgroundColor: t.primarySoft, borderRadius: radius.xl, padding: 16, gap: 4 }}>
+          <Txt size={15}>
+            <Txt size={15} weight="bold">
+              {tr('care.dutyNow')}
+            </Txt>{' '}
+            {tr('shifts.nowLine', { who: shifts.current.who, time: time(shifts.current.end) })}
+          </Txt>
+          {myNext ? (
+            <Txt size={15}>
+              <Txt size={15} weight="bold">
+                {tr('care.yourDuty')}
+              </Txt>{' '}
+              {`${tr(`days.${myNext.day}`)} ${time(myNext.start)}–${time(myNext.end)}`}
+            </Txt>
+          ) : null}
+        </View>
+      ) : null}
+      <MedicalNotice />
+    </Screen>
+  );
+}
