@@ -49,6 +49,11 @@ NAMES = {
 }  # fmt: skip
 # kandydaci progów w jednostkach wyniku (większy wynik = alarm); zakresy pokręteł z PLAN 4
 FORECAST = -np.arange(200, -61, -1.0)  # próg prognozy od 200 do −60 mg/dL: reguła musi móc zejść poniżej podłogi krzywych
+# histereza (TRENING.md 5.4) według jednostek wyniku: prognozy i cukier w mg/dL (wynik = −wartość) wyłączają się przy wartości
+# powyżej progu + 5 mg/dL; szybkość spadku (B1), strata AR2 (B4-wierny), carbsReq (B6) i prawdopodobieństwa przy 0,8·progu
+BASELINE_KIND = {"b0_prog": "mgdl", "b0_prog_spadek": "mgdl", "b1": "wzgledna", "b3": "mgdl", "b3_uls": "mgdl", "b4_wierny": "wzgledna",
+                 "b4_5min": "mgdl", "b5_min": "mgdl", "b5_uam": "mgdl", "b5_zero": "mgdl", "b6": "wzgledna", "c1": "mgdl"}  # fmt: skip
+MODEL_KIND = {"lightgbm": "wzgledna", "logistyczna": "wzgledna", "prognoza": "mgdl", "tcn": "mgdl", "tcn_v2": "wzgledna"}
 CANDIDATES = {
     "b0_prog": -np.arange(110, 69, -1.0), "b0_prog_spadek": -np.arange(180, 69, -1.0), "b1": np.round(np.arange(1.5, 6.01, 0.1), 2),
     "b3": FORECAST, "b3_uls": FORECAST, "b4_wierny": np.geomspace(0.005, 2.0, 120), "b4_5min": FORECAST, "b5_min": FORECAST, "b5_uam": FORECAST,
@@ -280,7 +285,10 @@ def episode_frame(ctx: ev.EvalCtx, eps: list, fold_of: dict) -> pd.DataFrame:
 
 
 def run_policy(ctx: ev.EvalCtx, score: np.ndarray, folds: list[str], cal: dict, cand: np.ndarray, v: ev.Variant, epf: pd.DataFrame,
-               epf2: pd.DataFrame, month: np.ndarray) -> dict:  # fmt: skip
+               epf2: pd.DataFrame, month: np.ndarray, *, kind: str = "bez", factor: float = 1.0, min_days: tuple[int, int] = (0, 0),
+               budgets: tuple[float, float] = (1.0, 2.0)) -> dict:  # fmt: skip
+    """Polityka B0-rodzina ∪ sygnał na fałdach: próg z reguły progu (wariant 1, dni kalibracji `cal`), alarm z histerezą `kind`.
+    Domyślne parametry odtwarzają etap 2; etap C: `kind` z BASELINE_KIND, `factor` 0,75, `min_days` (30, 60)."""
     res = {"progi": {}, "leads": np.zeros(len(epf), dtype="int64"), "leads2": np.zeros(len(epf2), dtype="int64"), "klasy": {},
            "f_day_n": 0, "f_night_n": 0, "h_day": 0.0, "h_night": 0.0, "powiadomienia": [], "klasy_fald": {}}  # fmt: skip
     for f in folds:
@@ -289,9 +297,10 @@ def run_policy(ctx: ev.EvalCtx, score: np.ndarray, folds: list[str], cal: dict, 
             c = np.unique(np.quantile(s, np.linspace(0.5, 0.99995, 400))) if s.size else np.array([np.inf])
         else:
             c = cand
-        th_d, th_n, info = ev.threshold_rule(ctx, score, cal[f], c, v)
+        th_d, th_n, info = ev.threshold_rule(ctx, score, cal[f], c, v, budget_day=budgets[0], budget_night=budgets[1], kind=kind,
+                                             factor=factor, min_days=min_days)  # fmt: skip
         res["progi"][f] = {"dzien": th_d, "noc": th_n, **info}
-        on = ev.alarm_mask(score, th_d, th_n, ctx.night)
+        on = ev.alarm_mask(score, th_d, th_n, ctx.night, kind=kind)
         evm = month == f
         st, _ = ev.onsets(on & evm)
         cls = ctx.classify(st, v) if st.size else np.zeros(0, dtype=object)

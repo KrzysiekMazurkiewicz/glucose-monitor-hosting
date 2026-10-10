@@ -1,7 +1,11 @@
 """Symulacja polityk alarmowych i klasy alarmów (ml/PLAN.md 3.1–3.2), wspólna dla modeli i punktów odniesienia.
 
-Polityka daje wynik co 5 min; alarm jest włączony, dopóki wynik ≥ progu. Powiadomienie przy włączeniu i ponowienie co 30 min
-(jak `repeatMin` reguły `low`). Każde włączenie dostaje klasę (okno [t, t + H + 15 min], H = 30 min):
+Polityka daje wynik co 5 min. Bez histerezy alarm jest włączony, dopóki wynik ≥ progu; z histerezą (TRENING.md 5.4, ta sama
+dla modeli i reguł) włącza się przy wyniku ≥ progu, a wyłącza dopiero, gdy przez 2 kolejne kroki wynik do utrzymania spadnie
+poniżej 0,8·progu (klasyfikatory) albo prognoza jest wyżej niż próg + 5 mg/dL (prognozy i reguły w mg/dL). Progi osobno
+dla dnia i nocy; znak wyniku: domyślnie większy = groźniej, dla prognoz w mg/dL można podać „niżej = gorzej”. Powiadomienie
+przy włączeniu i ponowienie co 30 min (jak `repeatMin` reguły `low`). Każde włączenie dostaje klasę (okno [t, t + H + 15 min],
+H = 30 min):
 - `trafny`: epizod poziomu 1 zaczyna się w oknie co najmniej 15 min po włączeniu;
 - `spozniony`: epizod zaczyna się wcześniej niż 15 min po włączeniu (osobna kategoria, poza trafnością);
 - `prawie`: bez epizodu, ale minimum w oknie poniżej 80 (analiza czułości 8b: 90) albo krótki spadek poniżej 70;
@@ -30,6 +34,40 @@ MIN_LEAD_MS = 15 * MIN_MS
 MAX_LEAD_MS = 45 * MIN_MS
 NEAR_MGDL = 80
 DAY_HOURS, NIGHT_HOURS_WEEK = 15.0, 63.0  # dzień 07–22 to 15 h, noc 22–07 to 9 h × 7
+OFF_RATIO = 0.8  # histereza klasyfikatorów i reguł względnych: wyłączenie, gdy wynik do utrzymania < 0,8·progu
+OFF_MGDL = 5.0  # histereza prognoz i reguł w mg/dL: wyłączenie, gdy prognoza > próg + 5 mg/dL
+OFF_STEPS = 2  # przez tyle kolejnych kroków po 5 min
+KINDS = ("bez", "wzgledna", "mgdl")
+
+
+def alarm_state(score: np.ndarray, threshold, *, kind: str = "bez", lower_is_worse: bool = False, score_on: np.ndarray | None = None,
+                off_steps: int = OFF_STEPS) -> np.ndarray:  # fmt: skip
+    """Stan alarmu na siatce 5 min. `threshold`: liczba albo próg na każdy krok (np. osobno dzień i noc). `kind`:
+    „bez” (alarm, dopóki wynik ≥ progu), „wzgledna” (wyłączenie, gdy `score_on` < 0,8·progu przez `off_steps` kroków) albo
+    „mgdl” (wyłączenie, gdy wynik < próg − 5 przez `off_steps` kroków; dla wyniku „niżej = gorzej”: prognoza > próg + 5).
+    `score_on`: wynik do utrzymania alarmu (np. p(h0)+p(h1)+p(h2)), domyślnie ten sam. Brak wyniku (NaN) nie włącza alarmu
+    i liczy się jak spadek poniżej poziomu wyłączenia. Przerzutnik: włączony od ostatniego włączenia do pierwszego wyłączenia."""
+    sign = -1.0 if lower_is_worse else 1.0
+    s = sign * np.asarray(score, dtype=float)
+    th = sign * np.broadcast_to(np.asarray(threshold, dtype=float), s.shape)
+    son = s if score_on is None else sign * np.asarray(score_on, dtype=float)
+    trigger = np.nan_to_num(s, nan=-np.inf) >= th
+    if kind == "bez":
+        return trigger
+    if kind == "wzgledna":
+        release = ~(np.nan_to_num(son, nan=-np.inf) >= OFF_RATIO * th)
+    elif kind == "mgdl":
+        release = ~(np.nan_to_num(son, nan=-np.inf) >= th - OFF_MGDL)
+    else:
+        raise ValueError(kind)
+    reset = release.copy()
+    for k in range(1, off_steps):
+        reset[k:] &= release[:-k]
+        reset[:k] = False
+    idx = np.arange(s.size)
+    last_on = np.maximum.accumulate(np.where(trigger, idx, -1))
+    last_off = np.maximum.accumulate(np.where(reset & ~trigger, idx, -1))
+    return (last_on >= 0) & (last_on > last_off)
 
 
 @dataclass
@@ -42,9 +80,12 @@ class Alarm:
     night: bool = False
 
 
-def alarms_from_scores(grid_t: np.ndarray, score: np.ndarray, threshold: float) -> list[Alarm]:
-    """Włączenia alarmu: wynik ≥ progu (NaN to brak alarmu); powiadomienia przy włączeniu i co 30 min, dopóki trwa."""
-    on = np.nan_to_num(np.asarray(score, dtype=float), nan=-np.inf) >= threshold
+def alarms_from_scores(grid_t: np.ndarray, score: np.ndarray, threshold: float, *, threshold_night: float | None = None,
+                       kind: str = "bez", lower_is_worse: bool = False, score_on: np.ndarray | None = None) -> list[Alarm]:  # fmt: skip
+    """Włączenia alarmu ze stanu `alarm_state` (próg dzień albo osobno noc 22–07, histereza `kind`, znak wyniku); powiadomienia
+    przy włączeniu i co 30 min, dopóki trwa."""
+    th = threshold if threshold_night is None else np.where([_is_night(int(t)) for t in grid_t], threshold_night, threshold)
+    on = alarm_state(score, th, kind=kind, lower_is_worse=lower_is_worse, score_on=score_on)
     out, start = [], None
     for i, t in enumerate(grid_t.tolist()):
         if on[i] and start is None:

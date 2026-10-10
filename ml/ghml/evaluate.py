@@ -15,12 +15,14 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from ghml.alerts_sim import H_MS, MAX_LEAD_MS, MIN_LEAD_MS, NEAR_MGDL, REPEAT_MS, SLACK_MS
+from ghml.alerts_sim import H_MS, MAX_LEAD_MS, MIN_LEAD_MS, NEAR_MGDL, REPEAT_MS, SLACK_MS, alarm_state
 from ghml.labels import probably_treated
 from ghml.normalize import MIN_MS, TZ
 
 GRID_MS = 5 * MIN_MS
 DAY_H, NIGHT_H_WEEK = 15.0, 63.0
+CAL_FACTOR = 0.75  # TRENING.md 5.4: próg kalibrujemy na 0,75 budżetu (koszt zrealizowany ma się zmieścić w 1,3 × budżet)
+MIN_OOF_DAYS = (30, 60)  # TRENING.md 5.4: co najmniej 30 dni wyników poza próbą dla progu dnia, 60 dla nocy
 CLASSES = ("trafny", "spozniony", "prawie", "zapobiezony", "prawdopodobnie_leczony", "falszywy", "nieznany", "w_epizodzie")
 
 
@@ -116,10 +118,11 @@ def onsets(on: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.flatnonzero(d == 1), np.flatnonzero(d == -1)
 
 
-def alarm_mask(score: np.ndarray, th_day: float, th_night: float, night: np.ndarray, idx: np.ndarray | None = None) -> np.ndarray:
-    s = np.nan_to_num(score, nan=-np.inf)
+def alarm_mask(score: np.ndarray, th_day: float, th_night: float, night: np.ndarray, idx: np.ndarray | None = None, *, kind: str = "bez",
+               score_on: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
+    """Alarm na siatce przy progach dzień/noc; `kind` = histereza z alerts_sim.alarm_state („bez” jak w etapie 2)."""
     th = np.where(night, th_night, th_day)
-    on = s >= th
+    on = alarm_state(score, th, kind=kind, score_on=score_on)
     if idx is not None:
         m = np.zeros(on.size, dtype=bool)
         m[idx] = True
@@ -141,22 +144,30 @@ def false_rates(ctx: EvalCtx, on: np.ndarray, days_mask: np.ndarray, v: Variant)
 
 
 def threshold_rule(ctx: EvalCtx, score: np.ndarray, cal: np.ndarray, candidates: np.ndarray, v: Variant, *,
-                   budget_day: float = 1.0, budget_night: float = 2.0) -> tuple[float, float, dict]:  # fmt: skip
-    """Najczulszy próg (najniższy), przy którym wyraźnie fałszywe w dniach kalibracji mieszczą się w budżecie, osobno dla dnia
-    i nocy (PLAN 2.6, 3.2 pkt 5). Bez progu w budżecie: najwyższy kandydat i znacznik."""
+                   budget_day: float = 1.0, budget_night: float = 2.0, kind: str = "bez", factor: float = 1.0,
+                   min_days: tuple[int, int] = (0, 0), score_on: np.ndarray | None = None) -> tuple[float, float, dict]:  # fmt: skip
+    """Najczulszy próg (najniższy), przy którym wyraźnie fałszywe w dniach kalibracji mieszczą się w `factor` × budżet, osobno
+    dla dnia i nocy (PLAN 2.6, 3.2 pkt 5; TRENING.md 5.4: factor 0,75). Alarm liczony na całej siatce z histerezą `kind`,
+    potem zawężony do dni kalibracji. Bez progu w budżecie: najwyższy kandydat i znacznik. Gdy dni kalibracji z danymi jest
+    mniej niż `min_days` (dzień, noc), próg jest nieokreślony (NaN = brak alarmu) i oznaczony."""
     cand = np.sort(np.unique(candidates[np.isfinite(candidates)]))
+    cd = ctx.t[cal & ctx.has_data]
+    n_days = len(set(pd.to_datetime(cd, unit="ms", utc=True).tz_convert(TZ).date)) if cd.size else 0
     best_day = best_night = None
     for th in cand:
-        on = alarm_mask(score, th, th, ctx.night) & cal
+        on = alarm_mask(score, th, th, ctx.night, kind=kind, score_on=score_on) & cal
         fd, fn, _ = false_rates(ctx, on, cal, v)
-        if best_day is None and fd <= budget_day:
+        if best_day is None and fd <= factor * budget_day:
             best_day = th
-        if best_night is None and fn <= budget_night:
+        if best_night is None and fn <= factor * budget_night:
             best_night = th
         if best_day is not None and best_night is not None:
             break
-    info = {"poza_budzetem_dzien": best_day is None, "poza_budzetem_noc": best_night is None}
-    return (float(best_day if best_day is not None else cand[-1]), float(best_night if best_night is not None else cand[-1]), info)
+    info = {"poza_budzetem_dzien": best_day is None, "poza_budzetem_noc": best_night is None, "dni_kalibracji": n_days,
+            "okno_niepelne_dzien": n_days < min_days[0], "okno_niepelne_noc": n_days < min_days[1]}  # fmt: skip
+    th_d = float(best_day if best_day is not None else cand[-1])
+    th_n = float(best_night if best_night is not None else cand[-1])
+    return (np.nan if info["okno_niepelne_dzien"] else th_d, np.nan if info["okno_niepelne_noc"] else th_n, info)
 
 
 def episode_leads(ctx: EvalCtx, eps: list, on: np.ndarray, with_b0: bool = True) -> np.ndarray:

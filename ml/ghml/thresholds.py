@@ -5,7 +5,11 @@
 - `90_dni` (PLAN 2.6): ostatnie 90 dni z danymi i wynikami poza próbą przed fałdem; najczulszy próg w budżecie.
 - `30_dni`: to samo z 30 dniami.
 - `codziennie`: próg na każdy dzień fałdu z ostatnich 30 dni z danymi przed tym dniem, także z wcześniejszych dni tego samego
-  fałdu (wyniki obecnego modelu są tam już poza próbą).
+  fałdu (wyniki obecnego modelu są tam już poza próbą); wariant 3b z TRENING.md 5.4.
+
+Etap C (TRENING.md 5.4): warianty 3 (`codziennie_14`: dzień codziennie z ostatnich 14 dni, noc z 90 dni) i 4 (`walidacja_21`:
+dzień z 21-dniowej walidacji wewnętrznej tego samego modelu, noc z 90 dni OOF), kalibracja na `factor` × budżet (0,75) i
+minimum historii wyników poza próbą przed dniem progu (`min_days`: 30 dla dnia, 60 dla nocy; inaczej próg nieokreślony).
 
 Definicje planu (3.2): wyraźnie fałszywe włączenia sygnału, budżet dzień na dobę i noc na tydzień, progi osobno dla dnia
 i nocy. Tabela dzienna (kandydat × dzień: fałszywe w dzień i w nocy) liczy się raz na politykę; reguły tylko ją sumują.
@@ -24,9 +28,11 @@ from ghml import evaluate as ev
 from ghml import owner_eval as oe
 from ghml.normalize import TZ
 
-RULES = ("wyzszy_z_dwoch", "90_dni", "30_dni", "codziennie")
+RULES = ("wyzszy_z_dwoch", "90_dni", "30_dni", "codziennie")  # reguły porównane w etapie 2 (karta v0)
+VARIANTS = {"1": "90_dni", "2": "30_dni", "3": "codziennie_14", "3b": "codziennie", "4": "walidacja_21", "5": "wyzszy_z_dwoch"}  # TRENING.md 5.4
 RULE_NAMES = {"wyzszy_z_dwoch": "wyższy z dwóch fałdów (właściciel)", "90_dni": "90 dni (PLAN 2.6)", "30_dni": "30 dni",
-              "codziennie": "codziennie (30 dni wstecz)"}  # fmt: skip
+              "codziennie": "codziennie (30 dni wstecz)", "codziennie_14": "dzień codziennie z 14 dni, noc z 90 dni",
+              "walidacja_21": "dzień z walidacji wewnętrznej 21 dni, noc z 90 dni"}  # fmt: skip
 CAND_LEVELS = 1 - np.geomspace(0.5, 2e-5, 200)
 
 
@@ -54,9 +60,11 @@ def candidates(score: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return c[c > s.min()] if s.size and (c > s.min()).any() else c  # próg na minimum = alarm cały czas (curves.decompose)
 
 
-def daily_table(ctx: ev.EvalCtx, score: np.ndarray, eval_mask: np.ndarray, v: ev.Variant = ev.MAIN) -> DailyTable:
+def daily_table(ctx: ev.EvalCtx, score: np.ndarray, eval_mask: np.ndarray, v: ev.Variant = ev.MAIN, *, kind: str = "bez",
+                cands: np.ndarray | None = None) -> DailyTable:  # fmt: skip
+    """Kandydat × dzień: wyraźnie fałszywe włączenia w dzień i w nocy przy alarmie z histerezą `kind` (ten sam próg dzień i noc)."""
     dates, didx = local_dates(ctx.t)
-    cands = candidates(score, eval_mask)
+    cands = candidates(score, eval_mask) if cands is None else np.sort(np.unique(cands[np.isfinite(cands)]))
     nd = dates.size
     fd, fn = np.zeros((cands.size, nd)), np.zeros((cands.size, nd))
     h = ev.GRID_MS / 3_600_000
@@ -64,7 +72,7 @@ def daily_table(ctx: ev.EvalCtx, score: np.ndarray, eval_mask: np.ndarray, v: ev
     hn = np.bincount(didx[ctx.has_data & ctx.night], minlength=nd) * h
     oos = np.bincount(didx[ctx.has_data & np.isfinite(score)], minlength=nd) > 0
     for i, c in enumerate(cands):
-        st, _ = ev.onsets(ev.alarm_mask(score, c, c, ctx.night))
+        st, _ = ev.onsets(ev.alarm_mask(score, c, c, ctx.night, kind=kind))
         if not st.size:
             continue
         st = st[ctx.classify(st, v) == "falszywy"]
@@ -74,14 +82,14 @@ def daily_table(ctx: ev.EvalCtx, score: np.ndarray, eval_mask: np.ndarray, v: ev
     return DailyTable(dates, didx, cands, fd, fn, hd, hn, oos)
 
 
-def _pick(tab: DailyTable, sel: np.ndarray, budget_day: float, budget_night: float) -> tuple[float, float, bool, bool]:
-    """Najczulszy (najniższy) próg z kosztem w budżecie na dniach `sel`, osobno dla dnia i nocy; bez takiego: najwyższy."""
+def _pick(tab: DailyTable, sel: np.ndarray, budget_day: float, budget_night: float, factor: float = 1.0) -> tuple[float, float, bool, bool]:
+    """Najczulszy (najniższy) próg z kosztem w `factor` × budżet na dniach `sel`, osobno dla dnia i nocy; bez takiego: najwyższy."""
     hd, hn = tab.hd[sel].sum(), tab.hn[sel].sum()
     if hd <= 0 or hn <= 0:
         return np.nan, np.nan, True, True
     rd = tab.fd[:, sel].sum(axis=1) / (hd / ev.DAY_H)
     rn = tab.fn[:, sel].sum(axis=1) / (hn / ev.NIGHT_H_WEEK)
-    okd, okn = np.flatnonzero(rd <= budget_day), np.flatnonzero(rn <= budget_night)
+    okd, okn = np.flatnonzero(rd <= factor * budget_day), np.flatnonzero(rn <= factor * budget_night)
     return (float(tab.cands[okd[0]] if okd.size else tab.cands[-1]), float(tab.cands[okn[0]] if okn.size else tab.cands[-1]),
             not okd.size, not okn.size)  # fmt: skip
 
@@ -90,10 +98,22 @@ def fold_dates(tab: DailyTable, month: str) -> np.ndarray:
     return np.flatnonzero(np.array([d.strftime("%Y-%m") == month for d in tab.dates]))
 
 
-def thresholds(tab: DailyTable, rule: str, folds: list[str], prev_months: dict[str, list[str]], budget_day: float, budget_night: float) -> dict:
-    """{fałd: (próg dzień na datę, próg noc na datę)} jako tablice po wszystkich datach (NaN poza fałdem)."""
+def thresholds(tab: DailyTable, rule: str, folds: list[str], prev_months: dict[str, list[str]], budget_day: float, budget_night: float, *,
+               factor: float = 1.0, min_days: tuple[int, int] = (0, 0), inner_days: dict | None = None) -> dict:  # fmt: skip
+    """{fałd: (próg dzień na datę, próg noc na datę)} jako tablice po wszystkich datach (NaN poza fałdem). `factor`: część
+    budżetu, na którą kalibrujemy (TRENING.md 5.4: 0,75). `min_days`: ile dni z wynikami poza próbą musi być przed dniem progu
+    (dzień, noc); mniej = próg nieokreślony (NaN, brak alarmu). `inner_days`: {fałd: indeksy dat walidacji wewnętrznej} dla
+    wariantu 4 (`walidacja_21`)."""
     out = {}
     usable = tab.oos
+    n_prior = np.concatenate([[0], np.cumsum(usable)[:-1]])  # dni z wynikami poza próbą przed każdą datą
+
+    def pick(sel):
+        return _pick(tab, sel, budget_day, budget_night, factor)
+
+    def window(before, n):
+        return np.flatnonzero(usable & (tab.dates < before))[-n:]
+
     for f in folds:
         fd_idx = fold_dates(tab, f)
         thd, thn = np.full(tab.dates.size, np.nan), np.full(tab.dates.size, np.nan)
@@ -101,25 +121,36 @@ def thresholds(tab: DailyTable, rule: str, folds: list[str], prev_months: dict[s
         if start is None:
             continue
         if rule in ("90_dni", "30_dni"):
-            n = 90 if rule == "90_dni" else 30
-            prior = np.flatnonzero(usable & (tab.dates < start))[-n:]
-            d_, n_, _, _ = _pick(tab, prior, budget_day, budget_night)
+            d_, n_, _, _ = pick(window(start, 90 if rule == "90_dni" else 30))
             thd[fd_idx], thn[fd_idx] = d_, n_
         elif rule == "codziennie":
             for j in fd_idx:
-                prior = np.flatnonzero(usable & (tab.dates < tab.dates[j]))[-30:]
-                thd[j], thn[j], _, _ = _pick(tab, prior, budget_day, budget_night)
+                thd[j], thn[j], _, _ = pick(window(tab.dates[j], 30))
+        elif rule == "codziennie_14":
+            thn[fd_idx] = pick(window(start, 90))[1]
+            for j in fd_idx:
+                thd[j] = pick(window(tab.dates[j], 14))[0]
+        elif rule == "walidacja_21":
+            if inner_days is None or f not in inner_days:
+                raise ValueError("wariant 4 wymaga dni walidacji wewnętrznej (inner_days)")
+            thd[fd_idx] = pick(np.asarray(inner_days[f], dtype=int))[0]
+            thn[fd_idx] = pick(window(start, 90))[1]
         elif rule == "wyzszy_z_dwoch":
             picks = []
             for pm in prev_months[f]:
                 sel = fold_dates(tab, pm)
                 sel = sel[usable[sel]]
                 if sel.size:
-                    picks.append(_pick(tab, sel, budget_day, budget_night))
+                    picks.append(pick(sel))
             if picks:
                 thd[fd_idx], thn[fd_idx] = max(p[0] for p in picks), max(p[1] for p in picks)
         else:
             raise ValueError(rule)
+        # minimum historii: dla progu dziennego na każdy dzień, dla progu na cały fałd na jego pierwszy dzień
+        hist_d = n_prior[fd_idx] if rule in ("codziennie", "codziennie_14") else np.full(fd_idx.size, n_prior[fd_idx[0]])
+        hist_n = n_prior[fd_idx] if rule == "codziennie" else np.full(fd_idx.size, n_prior[fd_idx[0]])
+        thd[fd_idx] = np.where(hist_d >= min_days[0], thd[fd_idx], np.nan)
+        thn[fd_idx] = np.where(hist_n >= min_days[1], thn[fd_idx], np.nan)
         out[f] = (thd, thn)
     return out
 
@@ -140,14 +171,14 @@ def grid_threshold(tab: DailyTable, th: tuple[np.ndarray, np.ndarray], night: np
 
 
 def evaluate_rule(ctx: ev.EvalCtx, tab: DailyTable, score: np.ndarray, th_by_fold: dict, month: np.ndarray, epf, budget_day: float,
-                  budget_night: float, v: ev.Variant = ev.MAIN) -> dict:  # fmt: skip
+                  budget_night: float, v: ev.Variant = ev.MAIN, *, kind: str = "bez") -> dict:  # fmt: skip
     folds, rows = list(th_by_fold), []
     leads = np.zeros(len(epf), dtype="int64")
     fold_of_ep = epf["fald"].to_numpy()
     tot = {"fd": 0, "fn": 0, "hd": 0.0, "hn": 0.0}
     for f in folds:
         thg = grid_threshold(tab, th_by_fold[f], ctx.night)
-        on = np.nan_to_num(score, nan=-np.inf) >= thg
+        on = ev.alarm_state(score, thg, kind=kind)
         evm = month == f
         f_day, f_night, _ = ev.false_rates(ctx, on, evm, v)
         st, _ = ev.onsets(on & evm)
