@@ -467,3 +467,25 @@ Gdzie ta sekcja przeczy wcześniejszym, obowiązuje ta sekcja. Etapy A–I i prz
 8. **Obliczenia wyłącznie lokalnie.** W etapach A–I nie używamy Colaba ani żadnej usługi zdalnej; wszystko pochodne z danych osoby (zbiory, OOF, wagi, skalery, wykresy) zostaje w `ml/data/`. Wstępne uczenie na danych publicznych (`TRENING.md` 8) jest poza zakresem etapów A–I. Zastępuje „Gdzie liczyć” z 9.
 9. **Eksperymenty poboczne** (Gluformer, GlucoFM, TCN v1/v2) opisane w 6.1, z adnotacją o licencjach niekomercyjnych i o zużyciu miesięcy V–X 2026.
 10. **Granica dzienna w konfiguracji:** `podzial.rozwojowe: ["2025-08", "2026-10"]`, `podzial.rozwojowe_do_dnia: "2026-10-09"` (koniec dnia Europe/Warsaw), `podzial.potwierdzenie: {tryb: prospektywne, od_dnia: "2026-10-10"}`, `podzial.faldy_strojenia`, `podzial.faldy_czyste`, `podzial.faldy_opisowe`. `Split` i `build.py` honorują granicę dzienną (koniec siatki i `data_end_ms`); cięcie po **czasie zdarzenia**, nigdy przez modyfikację plików w `ml/data/`. Stałe skalowania okna TCN (`TRENING.md` 4) w `skalowanie_tcn` tej samej konfiguracji.
+
+11. **Eksperymenty poboczne: szczegóły z odpowiedzi właściciela (uzupełnienie 6.1, 10.10.2026).**
+    - Okna: fałd A uczony do 30.06.2026 i oceniany na lipcu (wczesne zatrzymanie i próg też na lipcu); fałd B uczony do 31.07.2026, walidacja 1.08–18.09, test 19.09–10.10.2026.
+    - `known_at`: nieznane; skrypt właściciela prawdopodobnie liczy `ins_1h` i `carb_2h` po czasie zdarzenia, więc widzi wpisy przed ich wpisaniem.
+    - Kolumny wyników: MAE +30 / +60 (mg/dL), wykryte niskie (alarm w dowolnej chwili do 30 albo 60 min przed początkiem epizodu, bez minimalnego wyprzedzenia), fałszywe na dobę, noc (wykryte z 5).
+    - Liczby: LightGBM 16,9 / 25,6, 72%, 0,7, 1 z 5; Gluformer dostrojony 18,4 / 29,0, 93%, 0,6, 5 z 5; GlucoFM + LightGBM 17,1 / 26,0, 76%, 0,7, 1 z 5; TCN v1 18,0 / 27,2, 97%, 1,3, 5 z 5.
+    - Pliki TCN v2 (konfiguracja, kod, wagi trzech ziaren, opis wyników) w `ml/data/osoba-testowa-1/zewnetrzne/tcn_v2/`; wag nie ładujemy (`TRENING.md` 9 pkt 8), odtworzenie w ghml uczy sieć od nowa.
+12. **Dane od 10.10.2026 przed zamrożeniem.** Nie wchodzą do eksportów ani do eksperymentów, także pobocznych.
+    - Tempo: 33–38 epizodów poziomu 1 na miesiąc, więc 201 epizodów (13.1) przyjdzie około marca–kwietnia 2027.
+    - W potwierdzeniu `known_at` są prawdziwe, a od 2.10.2026 alarmy daje GlucareHub, więc B0-rodzina i reakcje rodziny są rzeczywiste, nie symulowane.
+13. **Tryb cichy (polecenie właściciela 10.10.2026, po akceptacji etapu 2).** Obok siebie liczą się zamrożony zwycięzca, TCN v2 właściciela, B3-ULS i LightGBM, na danych od 10.10.2026 z prawdziwym `known_at`. Zapis prognoz i alarmów, bez wysyłania czegokolwiek (zgodne z `TRENING.md` 7, etap I).
+14. **Karta v0 etapu 2 (przed v4) zawiera:**
+    - wiersze TCN z insuliną i posiłkami (sekwencja 2 h) i odtworzonego TCN v2 właściciela (cechy przez `known_at`, w tym profil z `Note`/`profileJson`, `ins_1h`, `carb_2h`); testy 1 i 2 obejmują okna obu sieci;
+    - porównanie wszystkich polityk z PLAN 4 przy tych samych budżetach: krzywe dla dnia i nocy z przedziałami 95% z bootstrapu blokowego po dobach, te same losowania dla wszystkich polityk (różnice sparowane), odsetek ostrzeżonych przy budżecie, pole pod krzywą; B0-próg 80, 85 i 90 jako stałe punkty;
+    - ocenę według definicji właściciela (wykryte w ciągu 60 min, fałszywe na dobę, alarm tylko przy cukrze ≥ 70) z rozkładem wyprzedzenia w przedziałach po 5 min;
+    - porównanie sposobów ustawiania progu: wyższy z dwóch poprzednich okresów oceny (reguła właściciela), 90 dni, 30 dni, codziennie z 30 dni.
+15. **Wnioski techniczne z etapu 2 dla etapów C–I.**
+    - PyTorch i LightGBM nie mogą działać w jednym procesie na macOS (każdy ma własny `libomp`: proces pada albo się zawiesza, zależnie od kolejności ładowania). Sieci uczą się w osobnym procesie (`ghml/models/tcn_run.py`).
+    - Uczenie na GPU Maca (MPS) jest powtarzalne na tym sprzęcie, ale daje inne liczby niż procesor; urządzenie jest w kluczu pamięci podręcznej wyników.
+    - Na krzywych kompromisu próg z kwantyla nie może być równy minimum wyniku: przy wynikach z masą w zerze (B4-wierny, B6) daje alarm włączony bez przerwy, z jednym włączeniem i pozornie zerowym kosztem.
+    - B5 ma podłogę prognoz AAPS 39 mg/dL, więc jego krzywa nie schodzi poniżej około 0,4 wyraźnie fałszywych na dobę.
+16. **Ryzyko nocy na 10 fałdach** (karta v0 rozszerzona, LightGBM): BSS względem reguły odniesienia 0,10 [0,00; 0,19], AUC 0,56 [0,48; 0,64], czyli kryterium z 3.4 na granicy. Punkt 7 opiera się na wyniku z 4 fałdów (AUC 0,54); decyzja z punktu 7 bez zmian, do ewentualnego przeglądu przez właściciela.
