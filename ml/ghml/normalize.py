@@ -26,7 +26,9 @@ from dateutil import parser as dateutil_parser
 TZ = ZoneInfo("Europe/Warsaw")
 MIN_MS = 60_000
 CGM_MIN, CGM_MAX = 20, 600  # granice jak w buildReadings (włącznie); 39/40 („LOW”) zostają, czyli liczą się jako poniżej 54
-DEDUP_WINDOW_MS = 2 * MIN_MS  # odczyt innego uploadera w ±2 min od przyjętego to duplikat (PLAN 2.3)
+DEDUP_WINDOW_MS = 2 * MIN_MS  # cechy (asof.py, przyczynowo): odczyt innego uploadera w ±2 min od znanego wcześniej to duplikat
+SECONDARY_WINDOW_MS = 150_000  # etykiety i inwentaryzacja (TRENING 11 J0.2): poboczny w ±2,5 min od głównego to duplikat
+MAIN_GAP_FILL_MS = 450_000  # poboczne dopełniają tylko przerwy głównego od 7,5 min = 1,5 odstępu (brak co najmniej jednego odczytu)
 NIGHT_START_H, NIGHT_END_H = 22, 7  # noc 22:00–07:00 jak godziny ciszy (PLAN 2.5)
 
 # kolejność pól czasu zdarzenia; entries i treatments dokładnie jak entryTime / treatmentTime w backendzie
@@ -195,13 +197,27 @@ def _near(sorted_ref: np.ndarray, t: np.ndarray, window_ms: int) -> np.ndarray:
     return ((i < sorted_ref.size) & (right <= window_ms)) | ((i > 0) & (left <= window_ms))
 
 
-def dedup_cgm(df: pd.DataFrame, window_ms: int = DEDUP_WINDOW_MS) -> pd.DataFrame:
-    """Jedno główne źródło na dobę lokalną, duplikaty innych uploaderów w ±2 min odrzucone (PLAN 2.3).
+def _in_main_gap(main_t: np.ndarray, t: np.ndarray, gap_ms: int) -> np.ndarray:
+    """Dla każdego czasu z `t`: czy leży w przerwie głównego źródła trwającej co najmniej `gap_ms` (między sąsiednimi
+    odczytami głównego, przed pierwszym albo po ostatnim)."""
+    if main_t.size == 0:
+        return np.ones(t.shape, dtype=bool)
+    i = np.searchsorted(main_t, t, side="right")
+    prev = main_t[np.maximum(i - 1, 0)]
+    nxt = main_t[np.minimum(i, main_t.size - 1)]
+    return (i == 0) | (i == main_t.size) | (nxt - prev >= gap_ms)
+
+
+def dedup_cgm(df: pd.DataFrame, window_ms: int = SECONDARY_WINDOW_MS, gap_ms: int = MAIN_GAP_FILL_MS) -> pd.DataFrame:
+    """Jedno główne źródło na dobę lokalną; czyszczenie podwójnego źródła według TRENING.md 11 J0.2 (PLAN 2.3).
 
     Wejście: kolumny `t` (ms), `sgv`, `src` (skrót urządzenia albo "brak"). Ten sam czas z tego samego źródła: zostaje
-    ostatni dokument, jak Map w buildReadings. Główne źródło doby ma najwięcej odczytów; odczyt innego źródła zostaje tylko
-    wtedy, gdy w ±2 min nie ma odczytu już przyjętego (wypełnia lukę). Wyjście posortowane po `t`, z kolumnami `main`
-    (odczyt głównego źródła) i `day` (data lokalna).
+    ostatni dokument, jak Map w buildReadings. Główne źródło doby ma najwięcej odczytów i zostaje w całości. Odczyt
+    źródła pobocznego zostaje tylko wtedy, gdy leży w przerwie głównego trwającej co najmniej 7,5 min (brakuje co
+    najmniej jednego odczytu co 5 min) i w ±2,5 min nie ma odczytu już przyjętego. Próg 10 min z TRENING.md 11 J0.2
+    pomijałby pojedyncze braki: trwają 598–600 s, a ich łaty z drugiego uploadera zmieniłyby etykiety osoby 1. Odczyty
+    tego samego źródła blisko siebie (inne czasy) zostają. Wyjście posortowane po `t`, z kolumnami `main` (odczyt
+    głównego źródła) i `day` (data lokalna).
     """
     cols = ["t", "sgv", "src"]
     if df.empty:
@@ -214,12 +230,13 @@ def dedup_cgm(df: pd.DataFrame, window_ms: int = DEDUP_WINDOW_MS) -> pd.DataFram
     d["main"] = d["src"].to_numpy() == d["day"].map(main_src).to_numpy()
 
     kept = [d[d["main"]]]
-    accepted = np.sort(d.loc[d["main"], "t"].to_numpy(dtype="int64"))
+    main_t = np.sort(d.loc[d["main"], "t"].to_numpy(dtype="int64"))
+    accepted = main_t
     others = d[~d["main"]]
     for src in others.groupby("src").size().sort_values(ascending=False, kind="stable").index:
         g = others[others["src"] == src]
         tt = g["t"].to_numpy(dtype="int64")
-        keep = ~_near(accepted, tt, window_ms)
+        keep = _in_main_gap(main_t, tt, gap_ms) & ~_near(accepted, tt, window_ms)
         if keep.any():
             kept.append(g[keep])
             accepted = np.sort(np.concatenate([accepted, tt[keep]]))

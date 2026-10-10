@@ -38,6 +38,10 @@ IMPORT_MIN_DOCS, IMPORT_MIN_SPAN = 50, DAY  # paczka z czasami zdarzeń rozrzuco
 BACKLOG_MIN_DOCS, BACKLOG_MIN_SPAN = 20, HOUR  # od godziny do doby: zaległa wysyłka (prawdziwe opóźnienie)
 LATE_MONTH_MEDIAN_MIN = 60  # miesiąc z medianą opóźnienia powyżej 1 h (PLAN 2.2 pkt 2)
 CHANGE_PERSIST_DAYS = 3  # zmiana reżimu liczy się, gdy nowa wartość trzyma się co najmniej 3 dni
+# AAPS `configuration.insulin` (InsulinType) → nazwa i szczyt działania w min (TRENING.md 4); Free-Peak: szczyt z ustawienia
+INSULIN_MODELS = {-1: ("nieznany", None), 0: ("Fast-Acting (stary model)", None), 1: ("Fast-Acting Prolonged (stary model)", None),
+                  2: ("Rapid-Acting Oref", 75.0), 3: ("Ultra-Rapid Oref", 55.0), 4: ("Free-Peak Oref", None), 5: ("Lyumjev", 45.0)}  # fmt: skip
+INSULIN_FILL_DAYS = 7  # dni bez `configuration` dziedziczą model z poprzedniego dnia najwyżej przez tydzień
 
 CUT_MIN_CONFIRM_MONTHS, CUT_MIN_CONFIRM_L1, CUT_MIN_DEV_MONTHS = 6, 50, 6
 CUT_FALLBACK_DEV_MONTHS = 4  # mniej rozwojowych dopuszczamy tylko po to, żeby potwierdzenie miało 6 miesięcy
@@ -257,6 +261,13 @@ def _profile_summary(p: Any) -> dict[str, float] | None:
     }
 
 
+def _icfg(doc: dict) -> tuple[float, float]:
+    """(szczyt w min, DIA w h) z `icfg` bolusa (AAPS 4.0+: `insulinPeakTime`, `insulinEndTime` w ms); NaN, gdy brak."""
+    c = doc.get("icfg") if isinstance(doc.get("icfg"), dict) else {}
+    peak, end = nz.as_number(c.get("insulinPeakTime")), nz.as_number(c.get("insulinEndTime"))
+    return (peak / MIN if peak is not None else np.nan, end / HOUR if end is not None else np.nan)
+
+
 def _versions(doc: dict) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
 
@@ -331,7 +342,7 @@ def load(person_dir: Path) -> Loaded:
                      _str(doc.get("type")), doc.get("isSMB") if isinstance(doc.get("isSMB"), bool) else None,
                      _str(doc.get("reason")), _num(doc.get("duration")), _num(doc.get("percentage")),
                      g.get("enteredBy_class", "brak"), _str(doc.get("app")), v3, "identifier" in doc, "pumpId" in doc,
-                     _str(doc.get("pumpType")), _num(doc.get("utcOffset")), doc.get("isValid") is False, prof)
+                     _str(doc.get("pumpType")), _num(doc.get("utcOffset")), doc.get("isValid") is False, prof, *_icfg(doc))
                 )  # fmt: skip
             elif c == "devicestatus":
                 op = doc.get("openaps") if isinstance(doc.get("openaps"), dict) else None
@@ -359,7 +370,7 @@ def load(person_dir: Path) -> Loaded:
     treatments = pd.DataFrame(
         rows["treatments"],
         columns=["t", "known", "known_src", "event", "insulin", "carbs", "btype", "is_smb", "reason", "duration", "percentage",
-                 "src_class", "app", "v3", "identifier", "pump_id", "pump_type", "utc_offset", "invalid", "profile_json"],
+                 "src_class", "app", "v3", "identifier", "pump_id", "pump_type", "utc_offset", "invalid", "profile_json", "icfg_peak_min", "icfg_dia_h"],
     )  # fmt: skip
     devicestatus = pd.DataFrame(
         rows["devicestatus"],
@@ -1012,6 +1023,82 @@ def group_abc(d: pd.DataFrame, L: Loaded, months: Months, window: int = GROUP_WI
     return out.reset_index()
 
 
+def insulin_model(L: Loaded, months: Months) -> dict[str, Any]:
+    """Model insuliny na doby lokalne (TRENING.md 4 i 11 J0.7). Rodzaj i szczyt z `devicestatus.configuration` (`insulin`;
+    przy Free-Peak szczyt z `insulinConfiguration`), DIA z profilu obowiązującego AAPS (`Note` z `profileJson`), a przed
+    pierwszym takim profilem z profilu Nightscouta z okresu danych; `icfg` bolusa (AAPS 4.0+) ma pierwszeństwo w swojej
+    dobie. Zwraca okresy o stałych wartościach, zmiany między nimi i pokrycie."""
+    days = list(pd.date_range(months.first_day, months.last_day, freq="D").date)
+    end_ms = np.array([int(dt.datetime(d.year, d.month, d.day, tzinfo=nz.TZ).timestamp() * 1000) + DAY - 1 for d in days], dtype="int64")
+    model = pd.Series(np.nan, index=days)
+    peak_cfg = pd.Series(np.nan, index=days)
+    cfg = L.config
+    n_cfg = 0
+    if not cfg.empty and "insulin" in cfg:
+        c = cfg[cfg["insulin"].notna() & cfg["t"].notna()]
+        n_cfg = len(c)
+        if n_cfg:
+            day = local_day_series(c["t"].astype("int64")).to_numpy()
+            ids = pd.Series([int(x) if (x := nz.as_number(v)) is not None else -1 for v in c["insulin"]], index=day, dtype=float)
+            model = ids.groupby(level=0).agg(lambda s: s.mode().iloc[0]).reindex(days)
+            pk = [k for k in c.columns if k.startswith("insulinConfiguration.") and "peak" in k.lower()]
+            if pk:
+                peak_cfg = pd.Series([nz.as_number(v) for v in c[pk[0]]], index=day, dtype=float).groupby(level=0).median().reindex(days)
+    known_model = model.notna()
+    model = model.ffill(limit=INSULIN_FILL_DAYS)
+    peak_cfg = peak_cfg.ffill(limit=INSULIN_FILL_DAYS)
+    fixed = pd.Series([INSULIN_MODELS.get(int(m), ("", None))[1] if np.isfinite(m) else None for m in model], index=days, dtype=float)
+    peak = fixed.where(fixed.notna(), peak_cfg)
+
+    def last_at(ev_t: np.ndarray, ev_v: np.ndarray) -> np.ndarray:
+        o = np.argsort(ev_t, kind="stable")
+        i = np.searchsorted(ev_t[o], end_ms, side="right") - 1
+        return np.where(i >= 0, ev_v[o][np.maximum(i, 0)], np.nan) if ev_t.size else np.full(end_ms.size, np.nan)
+
+    tr = L.treatments[L.treatments["t"].notna()] if "t" in L.treatments else L.treatments
+    aaps = [(int(t), float(p["dia"])) for t, p in zip(tr.get("t", []), tr.get("profile_json", [])) if isinstance(p, dict) and np.isfinite(p.get("dia", np.nan))]
+    first_ms = int(end_ms[0]) - DAY + 1
+    ns = ([(int(r.t), float(r.dia)) for r in L.profiles.dropna(subset=["t", "dia"]).itertuples() if int(r.t) >= first_ms - 365 * DAY]
+          if not L.profiles.empty and {"t", "dia"} <= set(L.profiles.columns) else [])  # fmt: skip
+    dia_aaps = last_at(np.array([a for a, _ in aaps], dtype="int64"), np.array([b for _, b in aaps], dtype=float))
+    dia_ns = last_at(np.array([a for a, _ in ns], dtype="int64"), np.array([b for _, b in ns], dtype=float))
+    dia = pd.Series(np.where(np.isfinite(dia_aaps), dia_aaps, dia_ns), index=days)
+    n_icfg = 0
+    if "icfg_dia_h" in tr:
+        ic = tr[tr["icfg_dia_h"].notna() | tr["icfg_peak_min"].notna()]
+        n_icfg = len(ic)
+        if n_icfg:
+            day = local_day_series(ic["t"].astype("int64")).to_numpy()
+            dia = pd.Series(ic["icfg_dia_h"].to_numpy(dtype=float), index=day).groupby(level=0).median().reindex(days).combine_first(dia)
+            peak = pd.Series(ic["icfg_peak_min"].to_numpy(dtype=float), index=day).groupby(level=0).median().reindex(days).combine_first(peak)
+
+    daily = pd.DataFrame({"model_id": model, "szczyt_min": peak, "dia_h": dia})
+    key = daily.apply(lambda r: tuple(None if not np.isfinite(x) else float(x) for x in r), axis=1)
+    periods, changes = [], []
+    for _, g in daily.groupby((key != key.shift()).cumsum(), sort=False):
+        mid, pk_, dh = (None if not np.isfinite(x) else x for x in g.iloc[0])
+        periods.append({"od": g.index[0].isoformat(), "do": g.index[-1].isoformat(), "dni": len(g), "model_id": None if mid is None else int(mid),
+                        "model": INSULIN_MODELS.get(int(mid), ("nieznany", None))[0] if mid is not None else None,
+                        "szczyt_min": pk_, "dia_h": dh})  # fmt: skip
+    known = [p for p in periods if p["model_id"] is not None or p["dia_h"] is not None]
+    for a, b in zip(known, known[1:]):
+        for col, name in (("model", "model"), ("szczyt_min", "szczyt (min)"), ("dia_h", "DIA (h)")):
+            if a[col] is not None and b[col] is not None and a[col] != b[col]:
+                changes.append({"dzien": b["od"], "co": name, "z": a[col], "na": b[col]})
+    return {"okresy": periods, "zmiany": changes, "dni_z_modelem": float(known_model.mean()) if len(days) else float("nan"),
+            "dokumenty_configuration_insulin": n_cfg, "bolusy_z_icfg": n_icfg, "profile_aaps_z_dia": len(aaps)}  # fmt: skip
+
+
+def insulin_text(mi: dict | None) -> str:
+    """Jedna linia do zestawienia osób: ostatni znany model, szczyt i DIA oraz liczba zmian."""
+    ps = [p for p in (mi or {}).get("okresy", []) if p.get("model_id") is not None]
+    if not ps:
+        return "–"
+    p = ps[-1]
+    n = len((mi or {}).get("zmiany", []))
+    return f"{p['model']}, szczyt {fnum(p['szczyt_min'], 0)} min, DIA {fnum(p['dia_h'])} h" + (f" (zmian: {n})" if n else ", bez zmian")
+
+
 def reference_summary(ref_dir: Path) -> dict[str, Any] | None:
     """Zagregowane liczby osoby odniesienia z jej `inventory.json` i `known_at.json` (bez danych surowych)."""
     inv_path = ref_dir / "inventory.json"
@@ -1028,7 +1115,7 @@ def reference_summary(ref_dir: Path) -> dict[str, Any] | None:
     return {"osoba": inv.get("osoba"), "okres": inv.get("okres"), "miesiecy": len(ms), "pelnych": len(full), "l1": l1, "l2": sum(x.get("l2", 0) for x in ms),
             "l1_noc": sum(x.get("l1_noc", 0) for x in ms), "l1_na_miesiac_pelny": float(np.mean([x.get("l1", 0) for x in full])) if full else float("nan"),
             "l1_na_100h": l1 / hours * 100 if hours else float("nan"), "zrodla": runs_text(src) if len(src) else "–",
-            "importy": inv.get("importy"), "opoznienie_ms": ka.get("opoznienie_ms", {}), "grupa_abc": inv.get("grupa_abc"),
+            "importy": inv.get("importy"), "opoznienie_ms": ka.get("opoznienie_ms", {}), "grupa_abc": inv.get("grupa_abc"), "model_insuliny": inv.get("model_insuliny"),
             "pokrycie_cgm": float(np.mean([x.get("pokrycie_x") or 0 for x in full])) if full else float("nan")}  # fmt: skip
 
 
@@ -1406,8 +1493,26 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     gsum = {g: float((groups[g] * groups["dni"]).sum() / groups["dni"].sum()) for g in ("C", "B", "A", "brak")} if len(groups) else {}
     main_group = max(("C", "B", "A"), key=lambda g: gsum.get(g, 0)) if gsum else "–"
     w(f"Cały okres: C {fpct(gsum.get('C', np.nan))}, B {fpct(gsum.get('B', np.nan))}, A {fpct(gsum.get('A', np.nan))}; główna grupa: **{main_group}**.\n")
+    mi = insulin_model(L, months)
+    w("## 13. Model insuliny\n")
+    w("Rodzaj modelu z `devicestatus.configuration.insulin` (AAPS 3.x wysyła konfigurację mniej więcej co godzinę; przy Free-Peak szczyt z "
+      "`insulinConfiguration`), DIA z profilu obowiązującego AAPS (`Note` z `profileJson`), a przed pierwszym takim profilem z profilu Nightscouta; "
+      "od AAPS 4.0 pierwszeństwo w swojej dobie ma `icfg` przy bolusie. Szczyty modeli AAPS: Rapid-Acting Oref 75 min, Ultra-Rapid Oref 55 min, "
+      f"Lyumjev 45 min, Free-Peak według ustawienia. Dzień bez konfiguracji dziedziczy model najwyżej przez {INSULIN_FILL_DAYS} dni. Zmiana modelu "
+      "albo DIA to zmiana reżimu (TRENING.md 4).\n")  # fmt: skip
+    w(md_table(["od", "do", "dni", "model (`insulin`)", "szczyt (min)", "DIA (h)"],
+               [[p["od"], p["do"], p["dni"], f"{p['model']} ({p['model_id']})" if p["model_id"] is not None else "–", fnum(p["szczyt_min"], 0), fnum(p["dia_h"])]
+                for p in mi["okresy"]]))  # fmt: skip
+    if mi["zmiany"]:
+        w("**Zmiany modelu, szczytu albo DIA:**\n")
+        w(md_table(["dzień", "co", "z", "na"], [[z["dzien"], z["co"], z["z"] if isinstance(z["z"], str) else fnum(z["z"]),
+                                                 z["na"] if isinstance(z["na"], str) else fnum(z["na"])] for z in mi["zmiany"]]))  # fmt: skip
+    else:
+        w("**Zmiany modelu, szczytu albo DIA:** brak.\n")
+    w(f"Dni z `configuration.insulin`: {fpct(mi['dni_z_modelem'])} (dokumentów {fnum(mi['dokumenty_configuration_insulin'])}); profili AAPS z DIA: "
+      f"{fnum(mi['profile_aaps_z_dia'])}; bolusów z `icfg`: {fnum(mi['bolusy_z_icfg'])}.\n")  # fmt: skip
     if ref is not None:
-        w(f"## 13. Zestawienie z {who}\n")
+        w(f"## 14. Zestawienie z {who}\n")
         w(f"Z zagregowanych plików {who} (`inventory.json`, `known_at.json`); dane surowe obu osób nie są łączone.\n")
         hours = float((cov["pokrycie"] * cov["dni"] * 24).sum())
         full_l1 = per.loc[~per["czesciowy"].astype(bool), "l1"]
@@ -1429,6 +1534,7 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
                 ["udział nocnych (poziom 1)", me["noc"], fpct(ref["l1_noc"] / max(1, ref["l1"]))],
                 ["sensor (główne źródło)", me["zrodla"], ref["zrodla"]],
                 ["pętla", me["petla"], ref_loop],
+                ["model insuliny", insulin_text(mi), insulin_text(ref.get("model_insuliny"))],
                 ["czasy wstawienia", me["import"], "; ".join(f"{c}: {'import' if n else 'bez importu'}" for c, n in ref_imp.items()) or "–"]]  # fmt: skip
         w(md_table(["", person, who], rows))
     w("## Aneks A. Struktura dokumentów (pola i typy, bez wartości)\n")
@@ -1441,8 +1547,9 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
     w("## Aneks B. Definicje i parametry\n")
     w("- Odczyty CGM jak `buildReadings` w backendzie: `type` = `sgv` albo brak pola, wartości 20–600 mg/dL (39/40 „LOW” zostają), bez `isValid: false`; "
       "czas z `date`, a bez niego z `dateString`.")
-    w("- Deduplikacja: ten sam czas i to samo urządzenie raz; główne źródło doby to urządzenie z największą liczbą odczytów; odczyt innego urządzenia "
-      "w ±2 min od przyjętego odrzucony, poza tym wypełnia lukę.")
+    w("- Deduplikacja (TRENING.md 11 J0.2): ten sam czas i to samo urządzenie raz; główne źródło doby to urządzenie z największą liczbą odczytów i "
+      "zostaje w całości; odczyt innego urządzenia zostaje tylko w przerwie głównego od 7,5 min (brak co najmniej jednego odczytu) i dalej niż ±2,5 min "
+      "od odczytu już przyjętego. Odczyty tego samego urządzenia blisko siebie zostają.")
     w("- Epizod (poziom 1 < 70, poziom 2 < 54 mg/dL): początek przy pierwszym odczycie poniżej progu, po którym odczyty zostają poniżej przez co najmniej "
       "15 min bez przerwy dłuższej niż 10 min; każdy odczyt reprezentuje swój nominalny odstęp (przy co 5 min wystarczą 3 kolejne odczyty); przy danych "
       "co 1 min co najmniej 12 z 15 minut ma odczyt. Koniec: pierwszy odczyt na poziomie progu, po którym tak samo zostają 15 min. Przerwa dłuższa niż "
@@ -1484,6 +1591,7 @@ def build_report(person: str, L: Loaded, out_dir: Path, voivodeship: str | None,
         "known_at_werdykt": verdict,
         "opoznienia_wzgledem_odniesienia": delays,
         "grupa_abc": {"glowna": main_group, "udzialy": gsum, "miesiace": groups.to_dict("records")},
+        "model_insuliny": mi,
         "odniesienie": (ref or {}).get("osoba"),
     }
     return "\n".join(out) + "\n", summary

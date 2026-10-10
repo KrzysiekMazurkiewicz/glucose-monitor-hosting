@@ -6,6 +6,11 @@ dziennej części rozwojowej). Poziomy fałdów (TRENING.md 1.2): strojenia (Opt
 czyste (wynik główny karty) i opisowe. Reguła progu i fałdy liczą „ostatnie 90 dni z danymi” (dni bez odczytów CGM się
 nie liczą), więc przerwa w danych nie skraca okna kalibracji (PLAN 12 pkt 4). Dane od `potwierdzenie.od_dnia` to
 potwierdzenie prospektywne: `assign` tylko je oznacza, zbiór rozwojowy kończy się na `data_end_ms` (po czasie zdarzenia).
+
+Druga osoba (TRENING.md 11, J0): część rozwojowa to miesiące `kalibracja` (zamiast `rozwojowe`), fałdy tylko
+kalibracyjne, a po niej `potwierdzenie_wsteczne` (od dnia po kalibracji do dnia przed potwierdzeniem prospektywnym).
+`assign` oznacza je jako „potwierdzenie_wsteczne”; maski fałdów (uczenie, ocena, walidacja wewnętrzna) biorą tylko
+część rozwojową, więc nic z okna wstecznego nie trafia ani do uczenia, ani do oceny.
 """
 
 from __future__ import annotations
@@ -22,7 +27,8 @@ from ghml.normalize import TZ
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 DAY_MS = 86_400_000
-LEVELS = ("strojenia", "czyste", "opisowe")
+LEVELS = ("strojenia", "czyste", "opisowe", "kalibracyjne")
+RETRO = "potwierdzenie_wsteczne"
 
 
 def load_config(person: str) -> dict:
@@ -68,9 +74,12 @@ class Split:
     gap_days: int = 1
     calib_days: int = 90
     inner_val_days: int = 21
+    folds_calib: tuple[str, ...] = ()
+    retro_from_day: str | None = None  # potwierdzenie wsteczne (osoba 2), włącznie
+    retro_to_day: str | None = None
 
     def __post_init__(self):
-        all_f = self.folds_tune + self.folds_clean + self.folds_descr
+        all_f = self.folds_tune + self.folds_clean + self.folds_descr + self.folds_calib
         if len(set(all_f)) != len(all_f):
             raise ValueError("ten sam miesiąc na dwóch poziomach fałdów")
         if any(not (self.dev[0] <= f <= self.dev[1]) for f in all_f):
@@ -79,8 +88,15 @@ class Split:
             raise ValueError("granica dzienna musi leżeć w ostatnim miesiącu rozwojowym")
         if self.confirm_mode != "prospektywne":
             raise ValueError(f"nieznany tryb potwierdzenia: {self.confirm_mode}")
-        if self.confirm_from_day is not None and day_start_ms(self.confirm_from_day) != self.data_end_ms + 1:
-            raise ValueError("potwierdzenie musi zaczynać się dzień po granicy rozwojowej (bez luki i bez nakładania)")
+        if (self.retro_from_day is None) != (self.retro_to_day is None):
+            raise ValueError("potwierdzenie wsteczne: potrzebne od_dnia i do_dnia")
+        if self.has_retro:
+            if day_start_ms(self.retro_from_day) != self.data_end_ms + 1:
+                raise ValueError("potwierdzenie wsteczne musi zaczynać się dzień po części rozwojowej (bez luki i bez nakładania)")
+            if self.retro_to_day < self.retro_from_day:
+                raise ValueError("potwierdzenie wsteczne: do_dnia przed od_dnia")
+        if self.confirm_from_day is not None and day_start_ms(self.confirm_from_day) != self._before_confirm_ms + 1:
+            raise ValueError("potwierdzenie musi zaczynać się dzień po granicy rozwojowej albo po potwierdzeniu wstecznym (bez luki i bez nakładania)")
 
     @classmethod
     def from_config(cls, cfg: dict) -> "Split":
@@ -88,13 +104,36 @@ class Split:
         conf = p.get("potwierdzenie") or {}
         if not isinstance(conf, dict):
             raise ValueError("podzial.potwierdzenie: oczekiwano {tryb, od_dnia} (PLAN 2.6 v4)")
+        if ("kalibracja" in p) == ("rozwojowe" in p):
+            raise ValueError("podzial: podaj albo `rozwojowe`, albo `kalibracja` (druga osoba, TRENING.md 11)")
+        retro = p.get(RETRO) or {}
+        if not isinstance(retro, dict):
+            raise ValueError(f"podzial.{RETRO}: oczekiwano {{od_dnia, do_dnia}} (TRENING.md 11 J0.1)")
         return cls(
-            dev=tuple(p["rozwojowe"]), folds_tune=tuple(p.get("faldy_strojenia", ())), folds_clean=tuple(p.get("faldy_czyste", ())),
-            folds_descr=tuple(p.get("faldy_opisowe", ())), dev_to_day=p.get("rozwojowe_do_dnia"),
+            dev=tuple(p.get("kalibracja") or p["rozwojowe"]), folds_tune=tuple(p.get("faldy_strojenia", ())),
+            folds_clean=tuple(p.get("faldy_czyste", ())), folds_descr=tuple(p.get("faldy_opisowe", ())), dev_to_day=p.get("rozwojowe_do_dnia"),
             confirm_mode=conf.get("tryb", "prospektywne"), confirm_from_day=conf.get("od_dnia"),
             partially_seen=tuple(p.get("faldy_czesciowo_widziane", ())), gap_days=p.get("przerwa_dni", 1),
             calib_days=p.get("okno_progu_dni_z_danymi", 90), inner_val_days=p.get("walidacja_wewnetrzna_dni", 21),
+            folds_calib=tuple(p.get("faldy_kalibracyjne", ())), retro_from_day=retro.get("od_dnia"), retro_to_day=retro.get("do_dnia"),
         )  # fmt: skip
+
+    @property
+    def has_retro(self) -> bool:
+        return self.retro_from_day is not None
+
+    @property
+    def retro_from_ms(self) -> int | None:
+        return day_start_ms(self.retro_from_day) if self.has_retro else None
+
+    @property
+    def retro_to_ms(self) -> int | None:
+        """Ostatnia chwila potwierdzenia wstecznego (koniec dnia `retro_to_day`, Europe/Warsaw)."""
+        return day_end_ms(self.retro_to_day) if self.has_retro else None
+
+    @property
+    def _before_confirm_ms(self) -> int:
+        return self.retro_to_ms if self.has_retro else self.data_end_ms
 
     @property
     def dev_start_ms(self) -> int:
@@ -107,25 +146,27 @@ class Split:
 
     @property
     def confirm_from_ms(self) -> int:
-        return day_start_ms(self.confirm_from_day) if self.confirm_from_day else self.data_end_ms + 1
+        return day_start_ms(self.confirm_from_day) if self.confirm_from_day else self._before_confirm_ms + 1
 
     @property
     def folds(self) -> tuple[str, ...]:
         """Wszystkie fałdy chronologicznie."""
-        return tuple(sorted(self.folds_tune + self.folds_clean + self.folds_descr))
+        return tuple(sorted(self.folds_tune + self.folds_clean + self.folds_descr + self.folds_calib))
 
     def fold_level(self, fold: str) -> str:
-        for lvl, fs in zip(LEVELS, (self.folds_tune, self.folds_clean, self.folds_descr)):
+        for lvl, fs in zip(LEVELS, (self.folds_tune, self.folds_clean, self.folds_descr, self.folds_calib)):
             if fold in fs:
                 return lvl
         raise KeyError(fold)
 
     def assign(self, t_ms: np.ndarray) -> np.ndarray:
-        """'rozwojowe', 'potwierdzenie' albo '' (poza podziałem) dla każdej chwili (po czasie zdarzenia)."""
+        """'rozwojowe', 'potwierdzenie_wsteczne', 'potwierdzenie' albo '' (poza podziałem) dla każdej chwili (po czasie
+        zdarzenia)."""
         t = np.asarray(t_ms, dtype="int64")
         dev = (t >= self.dev_start_ms) & (t <= self.data_end_ms)
+        retro = (t >= self.retro_from_ms) & (t <= self.retro_to_ms) if self.has_retro else np.zeros(t.shape, dtype=bool)
         conf = t >= self.confirm_from_ms
-        return np.where(dev, "rozwojowe", np.where(conf, "potwierdzenie", ""))
+        return np.where(dev, "rozwojowe", np.where(retro, RETRO, np.where(conf, "potwierdzenie", "")))
 
     def fold_masks(self, t_ms: np.ndarray) -> list[tuple[str, np.ndarray, np.ndarray]]:
         """(miesiąc fałdu, maska uczenia, maska oceny) chronologicznie: uczenie na wszystkim przed początkiem miesiąca minus

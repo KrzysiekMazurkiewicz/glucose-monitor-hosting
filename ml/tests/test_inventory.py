@@ -153,9 +153,13 @@ def tiny_db():
         entries.append({"_id": oid, "type": "sgv", "sgv": sgv, "date": t, "device": "xDrip-DexcomG6"})
         ds.append({"_id": ObjectId(format(t // 1000 + 50, "08x") + format(10**6 + i, "016x")), "created_at": ex._iso(t), "device": "openaps://x",
                    "openaps": {"suggested": {"timestamp": ex._iso(t), "predBGs": {"IOB": [sgv]}}, "iob": {"iob": 1}}})  # fmt: skip
+        if i % 12 == 0:  # konfiguracja AAPS co godzinę: model insuliny Rapid-Acting Oref
+            ds[-1]["configuration"] = {"insulin": 2, "insulinConfiguration": {}}
         if i % 48 == 0:
             tr.append({"_id": ObjectId(format(t // 1000 + 60, "08x") + format(2 * 10**6 + i, "016x")), "eventType": "Meal Bolus", "insulin": 2,
                        "carbs": 30, "created_at": ex._iso(t), "type": "NORMAL", "enteredBy": "openaps://AndroidAPS"})  # fmt: skip
+    tr.append({"_id": ObjectId(format(T0 // 1000 + 70, "08x") + format(3 * 10**6, "016x")), "eventType": "Note", "created_at": ex._iso(T0),
+               "profileJson": json.dumps({"dia": 5, "basal": [{"time": "00:00", "timeAsSeconds": 0, "value": 0.8}]})})  # fmt: skip
     return Db(entries=Coll(entries), devicestatus=Coll(ds), treatments=Coll(tr), profile=Coll([]))
 
 
@@ -169,7 +173,10 @@ def test_build_report_end_to_end(tmp_path):
     assert summary["epizody"]["l1"] == 1 and summary["epizody"]["l2"] == 0
     assert summary["okres"] == ["2025-10-01", "2025-10-04"]
     assert "60" not in md.split("## Aneks A.")[1].split("## Aneks B.")[0]  # struktura bez wartości odczytów
-    assert "## 11." in md and "## 12." in md and "## 13." not in md  # bez osoby odniesienia nie ma zestawienia
+    assert "## 11." in md and "## 12." in md and "## 13. Model insuliny" in md and "## 14." not in md  # bez osoby odniesienia nie ma zestawienia
+    (p,) = summary["model_insuliny"]["okresy"]
+    assert (p["model"], p["szczyt_min"], p["dia_h"], p["dni"]) == ("Rapid-Acting Oref", 75.0, 5.0, 4) and summary["model_insuliny"]["zmiany"] == []
+    assert "Rapid-Acting Oref (2)" in md.split("## 13.")[1].split("## Aneks A.")[0]
     assert all(v["werdykt"].startswith("prawdziwe") for v in summary["known_at_werdykt"].values())  # dane „na żywo”, bez importu
 
 
@@ -186,8 +193,8 @@ def test_report_compares_with_reference_person(tmp_path):
                      {"miesiac": "2025-09", "czesciowy": False, "l1": 20, "l1_noc": 6, "l2": 1, "zrodlo": "dexcom-g6", "pokrycie_x": 0.8, "dni_x": 30}]}))
     (ref / "known_at.json").write_text(json.dumps({"opoznienie_ms": {"entries": 60_000, "treatments": 120_000, "devicestatus": 60_000}}))
     md, summary = inv.build_report("osoba-test", inv.load(person_dir), person_dir, None, charts=False, reference=ref)
-    assert "## 13. Zestawienie z osoba-ref" in md
-    sec = md.split("## 13.")[1].split("## Aneks A.")[0]
+    assert "## 14. Zestawienie z osoba-ref" in md
+    sec = md.split("## 14.")[1].split("## Aneks A.")[0]
     assert "30 / 3" in sec and "15,0" in sec  # epizody poziomu 1 / 2 i średnio 15 na pełny miesiąc u osoby odniesienia
     d = {r["kolekcja"]: r for r in summary["opoznienia_wzgledem_odniesienia"]}
     assert d["entries"]["p95_odniesienia"] == 1.0 and 0.0 <= d["entries"]["ponad_p95_odniesienia"] <= 1.0
@@ -219,6 +226,22 @@ def test_group_abc_uses_last_14_days():
     assert abs(share["brak"] - 6 / days) < 1e-9
     assert share["C"] > 0.3 and share["B"] > 0.3 and share["A"] == 0.0
     assert abs(sum(share.values()) - 1) < 1e-9
+
+
+def test_insulin_model_periods_and_changes():
+    """TRENING.md 11 J0.7: model z `configuration.insulin` (Free-Peak ze szczytem z ustawienia), DIA z profilu AAPS, zmiany w czasie."""
+    day = lambda d, h=12: T0 + d * 86_400_000 + h * 3_600_000  # noqa: E731
+    cfg = pd.DataFrame([{"t": day(d), "insulin": 2 if d < 10 else 4, **({"insulinConfiguration.insulin_oref_peak": 60} if d >= 10 else {})}
+                        for d in range(20)])  # fmt: skip
+    tr = pd.DataFrame({"t": pd.array([day(0, 1), day(15, 9)], dtype="Int64"), "profile_json": [{"dia": 5.0}, {"dia": 6.0}],
+                       "icfg_peak_min": np.nan, "icfg_dia_h": np.nan})  # fmt: skip
+    first = dt.datetime.fromtimestamp(T0 / 1000, inv.nz.TZ).date()
+    months = inv.Months.from_days(first, first + dt.timedelta(days=19))
+    mi = inv.insulin_model(inv.Loaded({}, pd.DataFrame(), tr, pd.DataFrame(), cfg, pd.DataFrame(), {}), months)
+    got = [(p["dni"], p["model"], p["szczyt_min"], p["dia_h"]) for p in mi["okresy"]]
+    assert got == [(10, "Rapid-Acting Oref", 75.0, 5.0), (5, "Free-Peak Oref", 60.0, 5.0), (5, "Free-Peak Oref", 60.0, 6.0)]
+    assert [(z["co"], z["z"], z["na"]) for z in mi["zmiany"]] == [("model", "Rapid-Acting Oref", "Free-Peak Oref"), ("szczyt (min)", 75.0, 60.0), ("DIA (h)", 5.0, 6.0)]
+    assert mi["dni_z_modelem"] == 1.0 and mi["bolusy_z_icfg"] == 0 and inv.insulin_text(mi) == "Free-Peak Oref, szczyt 60 min, DIA 6,0 h (zmian: 3)"
 
 
 def test_known_at_verdict_import_share():

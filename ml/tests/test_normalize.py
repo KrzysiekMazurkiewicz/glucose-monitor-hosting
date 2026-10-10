@@ -95,6 +95,40 @@ def test_main_source_changes_between_days():
     assert set(cad[d["src"] == "dev-a"]) == {5} and set(cad[d["src"] == "dev-b"]) == {1}
 
 
+def test_secondary_source_interleaved_is_dropped():
+    """TRENING.md 11 J0.2: drugie źródło z odczytami 0,5–2 min po głównym i innymi wartościami odpada w całości."""
+    day = int(dt.datetime(2026, 2, 1, 8, 0, tzinfo=nz.TZ).timestamp() * 1000)
+    t = day + np.arange(24) * 5 * nz.MIN_MS
+    a = pd.DataFrame({"t": t, "sgv": 100 + np.arange(24), "src": "dev-a"})
+    b = pd.DataFrame({"t": t[:20] + np.tile([30_000, 60_000, 90_000, 120_000], 5), "sgv": 160 - np.arange(20), "src": "dev-b"})
+    d = nz.dedup_cgm(pd.concat([a, b]))
+    assert (d["src"] == "dev-a").all() and d["sgv"].tolist() == a["sgv"].tolist()
+
+
+def test_secondary_fills_only_gaps_with_a_missing_main_reading():
+    """Poboczne dopełnia przerwy głównego od 7,5 min (brak co najmniej jednego odczytu; pojedynczy brak trwa ok. 598 s)
+    i tylko dalej niż ±2,5 min od przyjętego; w przerwie 7 min odpada, choć do sąsiadów ma po 3,5 min."""
+    day = int(dt.datetime(2026, 2, 1, 8, 0, tzinfo=nz.TZ).timestamp() * 1000)
+    t = day + np.arange(30) * 5 * nz.MIN_MS
+    main_t = np.delete(t, [10, 20, 21])  # pojedynczy brak (t9–t11) i podwójny (t19–t22)
+    main_t = np.where(main_t == t[11], t[11] - 2_000, main_t)  # pojedynczy brak trwa 598 s, nie równo 10 min
+    main_t = np.where(main_t == t[26], t[25] + 7 * nz.MIN_MS, main_t)  # przerwa 7 min: odczyt przesunięty, żaden nie brakuje
+    a = pd.DataFrame({"t": main_t, "sgv": 100, "src": "dev-a"})
+    b_t = np.r_[t[[8, 9, 10, 11, 18, 19, 20, 21, 22, 24]] + 60_000, t[25] + 210_000]  # minutę po siatce, plus środek przerwy 7 min
+    b = pd.DataFrame({"t": b_t, "sgv": 140, "src": "dev-b"})
+    d = nz.dedup_cgm(pd.concat([a, b]))
+    assert sorted(d.loc[d["src"] == "dev-b", "t"].tolist()) == [t[10] + 60_000, t[20] + 60_000, t[21] + 60_000]
+    assert d["main"].sum() == len(main_t)
+
+
+def test_secondary_window_is_2_5_min():
+    day = int(dt.datetime(2026, 2, 1, 8, 0, tzinfo=nz.TZ).timestamp() * 1000)
+    a = pd.DataFrame({"t": [day, day + 30 * nz.MIN_MS, day + 35 * nz.MIN_MS], "sgv": 100, "src": "dev-a"})  # przerwa 30 min
+    b = pd.DataFrame({"t": [day + 135_000, day + 30 * nz.MIN_MS - 165_000], "sgv": 120, "src": "dev-b"})  # 2,25 i 2,75 min od głównego
+    d = nz.dedup_cgm(pd.concat([a, b]))
+    assert d.loc[d["src"] == "dev-b", "t"].tolist() == [day + 30 * nz.MIN_MS - 165_000]
+
+
 def test_dedup_empty():
     d = nz.dedup_cgm(pd.DataFrame({"t": pd.Series(dtype="int64"), "sgv": pd.Series(dtype=float), "src": pd.Series(dtype=object)}))
     assert d.empty and {"main", "day"} <= set(d.columns)
