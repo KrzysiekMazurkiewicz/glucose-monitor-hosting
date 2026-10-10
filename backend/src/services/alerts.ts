@@ -65,6 +65,17 @@ export const RULE_DEFS: Record<AlertRule, RuleDef> = {
   sensor_ending: { enabled: true, threshold: 24, min: 2, max: 72, unit: 'h', email: true, sms: false, push: true, repeatMin: null, buttons: false, ackMin: 60 },
   phone_battery: { enabled: true, threshold: 20, min: 5, max: 50, unit: 'pct', email: false, sms: false, push: true, repeatMin: null, buttons: false, ackMin: 60 },
 };
+/**
+ * „Wycisz ten alarm” (polecenie właściciela 10.10.2026): drzemka do końca epizodu – `snooze_until` daleko w przyszłości. Ta sama ścieżka co drzemka:
+ * bez ponowień i bez eskalacji dyżuru; koniec epizodu kasuje wiersz alert_state, więc kolejny spadek (nowy epizod) dzwoni od nowa. „Cofnij” zdejmuje.
+ * Bez bardzo niskiego cukru i braku danych: tam „Zajmuję się” celowo wygasa po 30 min (AUD-007, decyzja D2) – wyciszony do końca bardzo niski w nocy
+ * to zero alarmów dla całej rodziny. Wyciszony „niski” nie wycisza „bardzo niskiego” (osobna reguła, osobny epizod).
+ */
+export const MUTE_UNTIL = new Date('9999-12-31T00:00:00.000Z');
+export const isMuted = (snoozeUntil: Date | string | null | undefined) => !!snoozeUntil && new Date(snoozeUntil).getTime() >= Date.UTC(9000, 0, 1);
+const NOT_MUTABLE: ReadonlySet<string> = new Set<AlertRule>(['urgent_low', 'no_data']);
+export const muteAllowed = (rule: AlertRule | 'test' | 'resolved') => rule === 'test' || (rule !== 'resolved' && RULE_DEFS[rule].buttons && !NOT_MUTABLE.has(rule));
+
 /** zakres ważności „Zajmuję się” reguł z przyciskami, np. „30–60” (powitanie bota) */
 const ACK_RANGE = (() => {
   const v = ALERT_RULES.filter((r) => RULE_DEFS[r].buttons).map((r) => RULE_DEFS[r].ackMin);
@@ -406,7 +417,9 @@ async function people(ctx: Ctx, accountId: string, subscriptionId?: string): Pro
 async function personView(ctx: Ctx, p: PersonRow) {
   const rules = (await ctx.db.query('SELECT * FROM alert_rules WHERE instance_id=$1', [p.instance_id])).rows as RuleRow[];
   const st = (await ctx.db.query('SELECT * FROM alert_settings WHERE instance_id=$1', [p.instance_id])).rows[0] as SettingsRow | undefined;
-  const active = new Set(((await ctx.db.query('SELECT rule FROM alert_state WHERE instance_id=$1', [p.instance_id])).rows as { rule: string }[]).map((r) => r.rule));
+  const states = (await ctx.db.query('SELECT rule, snooze_until FROM alert_state WHERE instance_id=$1', [p.instance_id])).rows as { rule: string; snooze_until: Date | null }[];
+  const active = new Set(states.map((r) => r.rule));
+  const muted = new Set(states.filter((r) => isMuted(r.snooze_until)).map((r) => r.rule));
   const q = quietOf(st);
   return {
     subscriptionId: p.sub_id,
@@ -418,17 +431,17 @@ async function personView(ctx: Ctx, p: PersonRow) {
     quiet: { enabled: q.enabled, start: toHHMM(q.start), end: toHHMM(q.end), muteLow: q.muteLow },
     rules: mergeRules(rules).map((r) => {
       const d = RULE_DEFS[r.rule];
-      return { ...r, free: !!d.free, breaksQuiet: breaksQuiet(r.rule, q), unit: d.unit, min: d.min, max: d.max, active: active.has(r.rule) };
+      return { ...r, free: !!d.free, breaksQuiet: breaksQuiet(r.rule, q), unit: d.unit, min: d.min, max: d.max, active: active.has(r.rule), muted: muted.has(r.rule) };
     }),
   };
 }
 
-type AlertEventAction = 'ack' | 'undo' | 'snooze' | 'delivered';
+type AlertEventAction = 'ack' | 'undo' | 'snooze' | 'mute' | 'delivered';
 type AlertChannel = ChannelKind;
 type ActionVia = ChannelKind | 'panel';
 interface HistoryEvent { action: AlertEventAction; by: string; at: Date; channel?: AlertChannel; via?: ActionVia }
 
-const eventRank = (a: AlertEventAction) => (a === 'delivered' ? 0 : a === 'ack' ? 1 : a === 'snooze' ? 2 : 3);
+const eventRank = (a: AlertEventAction) => (a === 'delivered' ? 0 : a === 'ack' ? 1 : a === 'snooze' ? 2 : a === 'mute' ? 3 : 4);
 
 function sortEvents(ev: HistoryEvent[]): HistoryEvent[] {
   return ev.sort((a, b) => a.at.getTime() - b.at.getTime() || eventRank(a.action) - eventRank(b.action));
@@ -489,7 +502,7 @@ export async function getAlerts(ctx: Ctx, accountId: string) {
   const now = ctx.clock.now();
   const list = await people(ctx, accountId);
   const recipients = await loadRecipients(ctx.db, accountId, now);
-  const acc = (await ctx.db.query('SELECT email FROM accounts WHERE id=$1', [accountId])).rows[0] as { email: string } | undefined;
+  const acc = (await ctx.db.query('SELECT email, app_alerts_edit FROM accounts WHERE id=$1', [accountId])).rows[0] as { email: string; app_alerts_edit: boolean } | undefined;
   const history = list.length ? (await ctx.db.query(
     `SELECT l.id, l.instance_id, i.subdomain, l.rule, l.of_rule, l.at, l.sent_at, l.value, l.status, l.delivered, l.acked_at, l.acked_by, l.undone_at, l.undone_by, l.telegram, l.email, l.sms, l.push
        FROM alert_log l JOIN instances i ON i.id = l.instance_id WHERE l.instance_id = ANY($1::uuid[]) ORDER BY l.at DESC, l.id DESC LIMIT ${HISTORY_LIMIT}`,
@@ -529,6 +542,8 @@ export async function getAlerts(ctx: Ctx, accountId: string) {
       },
     },
     recipients,
+    // telefony z aplikacją mogą zmieniać reguły i godziny ciszy (przełącznik w panelu, PUT /v1/me/alerts/app-edit)
+    appEdit: acc?.app_alerts_edit ?? true,
     items: await Promise.all(list.map((p) => personView(ctx, p))),
     history: history.map((h) => ({
       id: String(h.id), subscriptionId: list.find((p) => p.instance_id === h.instance_id)!.sub_id, subdomain: h.subdomain, rule: h.rule, ofRule: h.of_rule ?? null, at: h.at, value: h.value,
@@ -537,6 +552,23 @@ export async function getAlerts(ctx: Ctx, accountId: string) {
       deliveries: deliveries.filter((d) => String(d.alert_id) === String(h.id)).map((d) => ({ recipientId: d.recipient_id, recipient: d.recipient_name, channel: d.kind, status: d.status, error: d.error, at: d.at, updatedAt: d.updated_at })),
     })),
   };
+}
+
+/**
+ * Zmiana alarmów z aplikacji (polecenie właściciela 10.10.2026): przełącznik w panelu, czy telefony z aplikacją mogą zmieniać reguły, progi i godziny ciszy
+ * (PUT /v1/me/alerts z sesji telefonu). Domyślnie tak; wyłączony np. gdy aplikacja jest na telefonie dziecka. Akcje na alarmie (Zajmuję się, Wycisz)
+ * i alarm testowy działają zawsze. Przełącza go tylko sesja przeglądarki (trasa w me.ts).
+ */
+export const appEditBody = z.object({ enabled: z.boolean() }).strict();
+export async function setAppEdit(ctx: Ctx, accountId: string, b: z.infer<typeof appEditBody>) {
+  await ctx.db.query('UPDATE accounts SET app_alerts_edit=$2 WHERE id=$1', [accountId, b.enabled]);
+  await audit(ctx.db, ctx.clock.now(), { actorType: 'customer', actorId: accountId, action: 'alerts.app_edit', entityType: 'account', entityId: accountId, meta: { enabled: b.enabled } });
+  return { appEdit: b.enabled };
+}
+/** PUT /v1/me/alerts z sesji telefonu: 403 `app_edit_disabled`, gdy panel zablokował zmiany alarmów z aplikacji */
+export async function assertAppEdit(ctx: Ctx, accountId: string) {
+  const r = (await ctx.db.query('SELECT app_alerts_edit FROM accounts WHERE id=$1', [accountId])).rows[0] as { app_alerts_edit: boolean } | undefined;
+  if (r && !r.app_alerts_edit) throw new ProblemError(403, 'app_edit_disabled', 'Changing alarms from the app is turned off in the web panel');
 }
 
 export async function onePerson(ctx: Ctx, accountId: string, subscriptionId?: string): Promise<PersonRow> {
@@ -1163,6 +1195,8 @@ export function appAlarmData(ctx: Ctx, r: ClaimedRow, base: ReturnType<typeof me
     title: web.title, body: web.body, locale: web.locale, at: web.at,
     token: web.token, act: web.act, receipt: `${ctx.config.publicApiUrl.replace(/\/$/, '')}/v1/app/receipt`, dev: phoneId,
     ack: web.actions[0]?.title ?? '', snooze: web.actions[1]?.title ?? '',
+    // „Wycisz ten alarm” tylko tam, gdzie wolno (muteAllowed); pusty = aplikacja nie pokazuje przycisku
+    mute: web.actions.length && muteAllowed(r.rule) ? T(web.locale, '🔕 Wycisz ten alarm', '🔕 Mute this alarm') : '',
   };
 }
 
@@ -1226,6 +1260,30 @@ async function deliverTestNow(ctx: Ctx, id: string): Promise<void> {
   if (!r) return;
   const out = await deliverOne(ctx, r, now);
   if (out.email) await flushOutbox(ctx, 10, { dedupePrefix: `alert:${id}` });
+}
+
+/**
+ * Testy z kolejki w każdym przebiegu pętli `live` orchestratora (co 15 s, loops.ts): API nie ma nadawców, więc test z aplikacji albo z panelu czekał na tick
+ * opieki (do minuty; właściciel 10.10.2026: „zanim będzie alarm, mija 30–60 s”). Ta sama dzierżawa co claimNext (deliverTestNow), tylko wiersze `test`:
+ * prawdziwe alarmy dalej idą tickiem opieki, a wiersz w trakcie wysyłki albo czekający na ponowienie (`next_attempt_at`) zostaje.
+ */
+export async function flushQueuedTests(ctx: Ctx): Promise<{ sent: number; errors: string[] }> {
+  const now = ctx.clock.now();
+  const ids = (await ctx.db.query(
+    `SELECT id FROM alert_log WHERE rule = 'test' AND status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= $1)
+        AND (claimed_until IS NULL OR claimed_until <= $1) ORDER BY id LIMIT 20`,
+    [now],
+  )).rows as { id: string }[];
+  const errors: string[] = [];
+  for (const { id } of ids) {
+    try {
+      await deliverTestNow(ctx, String(id));
+    } catch (e) {
+      // wiersz zostaje zajęty do końca dzierżawy, potem bierze go tick opieki (attempts już podbite)
+      errors.push(`test ${id}: ${(e as Error).message}`);
+    }
+  }
+  return { sent: ids.length - errors.length, errors };
 }
 
 /**
@@ -1902,7 +1960,9 @@ async function safeEdit(ctx: Ctx, chatId: string, messageId: number | undefined,
   }
 }
 
-type ButtonAction = 'ack' | 'snooze' | 'undo' | 'invalid';
+/** akcje na alarmie: „Zajmuję się”, „Drzemka”, „Cofnij”, „Wycisz do końca alarmu” */
+export type AlarmAct = 'ack' | 'snooze' | 'undo' | 'mute';
+type ButtonAction = AlarmAct | 'invalid';
 type PressResult = 'ok' | 'rejected';
 
 /** Każde naciśnięcie: kto, który alarm, akcja, wynik, kanał. Bez tokenu, bez callback id i bez treści wiadomości. */
@@ -2006,6 +2066,12 @@ function telegramEdits(ctx: Ctx, log: ButtonLog, who: string, now: Date, actorCh
       const chart = alarmButtons(ctx, log, loc).filter((b) => b.url);
       for (const c of copies()) await safeEdit(ctx, c.dest, c.mid, `${await originalText(c.mid)}\n${line}`, chart);
     },
+    // wyciszenie do końca alarmu (z aplikacji): każda kopia dostaje dopisek, bez przycisków akcji (cofa ten, kto wyciszył, swoim kanałem)
+    muted: async () => {
+      const line = pl ? `🔕 ${esc(who)} wycisza alarm do końca (od ${formatHm(now, zone)})` : `🔕 ${esc(who)} muted the alarm until it ends (since ${formatHm(now, zone)})`;
+      const chart = alarmButtons(ctx, log, loc).filter((b) => b.url);
+      for (const c of copies()) await safeEdit(ctx, c.dest, c.mid, `${await originalText(c.mid)}\n${line}`, chart);
+    },
     restored: async () => {
       const buttons = alarmButtons(ctx, log, loc);
       for (const c of copies()) await safeEdit(ctx, c.dest, c.mid, await originalText(c.mid), buttons);
@@ -2028,7 +2094,7 @@ function telegramEdits(ctx: Ctx, log: ButtonLog, who: string, now: Date, actorCh
  * `resolved` = koniec epizodu tego alarmu (AUD-065): ostateczny, bez sprawdzania stanu.
  */
 const copyEdits = new Map<string, Promise<void>>();
-async function editCopies(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 'undo' | 'resolved', edits: ReturnType<typeof telegramEdits>): Promise<void> {
+async function editCopies(ctx: Ctx, log: ButtonLog, action: AlarmAct | 'resolved', edits: ReturnType<typeof telegramEdits>): Promise<void> {
   const key = String(log.id);
   const run = (copyEdits.get(key) ?? Promise.resolve()).then(async () => {
     const cur = (await ctx.db.query(
@@ -2039,6 +2105,7 @@ async function editCopies(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | '
     if (!cur) return;
     const snoozed = !!cur.snooze_until && new Date(cur.snooze_until).getTime() > ctx.clock.now().getTime();
     if (action === 'resolved') await edits.ended();
+    else if (action === 'mute' && isMuted(cur.snooze_until)) await edits.muted();
     else if (action === 'ack' && cur.acked_at) await edits.claimAll();
     else if (action === 'snooze' && snoozed) await edits.snooze(new Date(cur.snooze_until!));
     else if (action === 'undo' && !cur.acked_at && !snoozed) await edits.restored();
@@ -2058,8 +2125,9 @@ async function editCopies(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | '
  * zdarzenie w alert_events z kanałem (`via`) w krótkiej transakcji; edycje kopii w Telegramie robi po commicie `editCopies` (AUD-070).
  * Test nie ma alert_state: potwierdzenie i drzemka żyją tylko na wierszu alert_log.
  */
-async function applyAction(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 'undo', who: string, now: Date, via: ActionVia): Promise<PressOut> {
+async function applyAction(ctx: Ctx, log: ButtonLog, action: AlarmAct, who: string, now: Date, via: ActionVia): Promise<PressOut> {
   const snoozeMin = log.mode_snooze_min ?? DEFAULT_SNOOZE_MIN;
+  if (action === 'mute' && !muteAllowed(log.rule)) return { result: 'rejected', reason: 'not_mutable' };
   if (log.rule === 'test') {
     return withTx(ctx.db, async (tx) => {
       const row = (await tx.query(
@@ -2092,6 +2160,12 @@ async function applyAction(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 
         if (!first.rowCount) return { result: 'rejected', reason: 'already' } satisfies PressOut;
         await recordAlertEvent(tx, log.id, 'ack', who, now, via);
         return { result: 'ok', reason: 'acked', notify: !row.only_recipient } satisfies PressOut;
+      }
+      if (action === 'mute') {
+        if (isMuted(row.snooze_until)) return { result: 'rejected', reason: 'already' } satisfies PressOut;
+        await tx.query('UPDATE alert_log SET snooze_until=$2 WHERE id=$1', [log.id, MUTE_UNTIL]);
+        await recordAlertEvent(tx, log.id, 'mute', who, now, via);
+        return { result: 'ok', reason: 'muted', notify: !row.only_recipient } satisfies PressOut;
       }
       if (snoozeOn) return { result: 'rejected', reason: 'already' } satisfies PressOut;
       const until = new Date(now.getTime() + snoozeMin * 60_000);
@@ -2136,6 +2210,13 @@ async function applyAction(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 
       return { result: 'ok', reason: 'undone', notify: !!undid.rowCount && !row.only_recipient } satisfies PressOut;
     }
     if (!st || !current) return { result: 'rejected', reason: 'over' } satisfies PressOut;
+    if (action === 'mute') {
+      // do końca epizodu: wiersz stanu znika, gdy reguła przestaje być spełniona, i z nim wyciszenie; trwająca drzemka też przechodzi w wyciszenie
+      if (isMuted(st.snooze_until)) return { result: 'rejected', reason: 'already' } satisfies PressOut;
+      await tx.query('UPDATE alert_state SET snooze_until=$3 WHERE instance_id=$1 AND rule=$2', [log.instance_id, log.rule, MUTE_UNTIL]);
+      await recordAlertEvent(tx, log.id, 'mute', who, now, via);
+      return { result: 'ok', reason: 'muted', notify: !row.only_recipient } satisfies PressOut;
+    }
     if (action === 'ack') {
       // potwierdzenie, które jeszcze obowiązuje, zostaje; wygasłe (AUD-007) można złożyć od nowa
       const rule = log.rule as AlertRule; // nie 'test' (osobna ścieżka wyżej); 'resolved' nie ma alert_state, więc odpadł na `!st`
@@ -2177,6 +2258,18 @@ async function afterAction(ctx: Ctx, log: ButtonLog, out: PressOut, who: string,
   const undoNote = pl
     ? `↩️ <b>${esc(who)}</b> cofa potwierdzenie: ${esc(person)} · ${esc(label)}`
     : `↩️ <b>${esc(who)}</b> undid the acknowledgement: ${esc(person)} · ${esc(label)}`;
+  if (out.reason === 'muted') {
+    const muteNote = pl
+      ? `🔕 <b>${esc(who)}</b> wycisza alarm do końca: ${esc(person)} · ${esc(label)}`
+      : `🔕 <b>${esc(who)}</b> muted the alarm until it ends: ${esc(person)} · ${esc(label)}`;
+    const cur = (await ctx.db.query(
+      `SELECT CASE WHEN l.rule = 'test' THEN l.snooze_until ELSE s.snooze_until END AS snooze_until
+         FROM alert_log l LEFT JOIN alert_state s ON s.instance_id = l.instance_id AND s.rule = l.rule WHERE l.id = $1`,
+      [log.id],
+    )).rows[0] as { snooze_until: Date | null } | undefined;
+    if (isMuted(cur?.snooze_until)) await tellFamily(ctx, log, actor, muteNote, now);
+    return;
+  }
   const still = (await ctx.db.query('SELECT acked_at FROM alert_log WHERE id=$1', [log.id])).rows[0] as { acked_at: Date | null } | undefined;
   const acked = !!still?.acked_at;
   if ((out.reason === 'acked' && acked) || (out.reason === 'undone' && !acked)) await tellFamily(ctx, log, actor, out.reason === 'undone' ? undoNote : claimNote, now);
@@ -2189,10 +2282,13 @@ const unverifiedToast = (pl: boolean, kind: 'email' | 'sms') => (kind === 'sms'
 
 const toastOf = (out: PressOut, pl: boolean, snoozeMin: number, ackMin: number) => out.result === 'rejected'
   ? (out.reason === 'cannot' ? (pl ? 'Nie da się już cofnąć.' : 'This can no longer be undone.')
-    : out.reason === 'over' ? (pl ? 'Ten alarm już minął.' : 'This alarm is already over.') : (pl ? 'To już zapisane' : 'Already saved'))
+    : out.reason === 'over' ? (pl ? 'Ten alarm już minął.' : 'This alarm is already over.')
+      : out.reason === 'not_mutable' ? (pl ? 'Tego alarmu nie da się wyciszyć do końca. „Zajmuję się” wstrzymuje go na 30 min.' : 'This alarm cannot be muted until it ends. “On it” pauses it for 30 min.')
+        : (pl ? 'To już zapisane' : 'Already saved'))
   : out.reason === 'acked' ? (pl ? `Zapisano: zajmujesz się tym. Ponowienia wstrzymane na ${ackMin} min.` : `Saved: you are on it. Repeats paused for ${ackMin} min.`)
     : out.reason === 'undone' ? (pl ? 'Cofnięto.' : 'Undone.')
-      : (pl ? `Drzemka ${snoozeMin} min.` : `Snoozed for ${snoozeMin} min.`);
+      : out.reason === 'muted' ? (pl ? 'Wyciszono do końca tego alarmu. Gdy minie i wróci, znowu zadzwoni.' : 'Muted until this alarm ends. If it ends and comes back, it rings again.')
+        : (pl ? `Drzemka ${snoozeMin} min.` : `Snoozed for ${snoozeMin} min.`);
 
 async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: string; data: string; messageId?: number }, now: Date) {
   // callback_data: akcja + id alarmu, bez danych wrażliwych, max 64 bajty (limit Bot API)
@@ -2242,7 +2338,7 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
  * Kanał e-mail / SMS z niepotwierdzonym adresem (także sprzed migracji 056 w okresie przejściowym) nie może niczego zapisać – `rejected` / `unverified`
  * (AUD-006: obca osoba pod adresem z literówką nie zatrzyma ponowień ani eskalacji).
  */
-export async function actOnAlert(ctx: Ctx, o: { alertId: string; channelId: string; action: 'ack' | 'snooze' | 'undo' }): Promise<{ result: PressResult; reason: string; toast: string; by: string }> {
+export async function actOnAlert(ctx: Ctx, o: { alertId: string; channelId: string; action: AlarmAct }): Promise<{ result: PressResult; reason: string; toast: string; by: string }> {
   const now = ctx.clock.now();
   const log = (await ctx.db.query(`${BUTTON_LOG_SQL} WHERE l.id=$1`, [o.alertId])).rows[0] as ButtonLog | undefined;
   if (!log) throw new ProblemError(404, 'alert_not_found', 'No such alarm');
@@ -2276,7 +2372,7 @@ export async function actOnAlert(ctx: Ctx, o: { alertId: string; channelId: stri
 /** ten proces może wysyłać (bot, Twilio, Web Push, Firebase): orchestrator i testy; API nie (runtime.ts) */
 const canSendHere = (ctx: Ctx) => !!(ctx.telegram || ctx.sms || ctx.push || ctx.appPush);
 
-async function queueFollowup(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 'undo', who: string, channelId: string, notify: boolean, now: Date) {
+async function queueFollowup(ctx: Ctx, log: ButtonLog, action: AlarmAct, who: string, channelId: string, notify: boolean, now: Date) {
   await ctx.db.query(
     `INSERT INTO alert_followups(alert_id, action, actor_name, actor_channel_id, notify, at) VALUES ($1,$2,$3,$4,$5,$6)`,
     [log.id, action, who, channelId, notify, now],
@@ -2284,7 +2380,7 @@ async function queueFollowup(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' 
 }
 
 /** `resolved` = koniec epizodu alarmu `alert_id` (AUD-065): wstawia ocena, `at` = koniec epizodu, bez osoby i bez notki */
-interface FollowupRow { id: string; alert_id: string; action: 'ack' | 'snooze' | 'undo' | 'resolved'; actor_name: string; actor_channel_id: string | null; notify: boolean; at: Date }
+interface FollowupRow { id: string; alert_id: string; action: AlarmAct | 'resolved'; actor_name: string; actor_channel_id: string | null; notify: boolean; at: Date }
 /** czas kroku następstw w ticku (co najmniej jedno następstwo): koniec długiego epizodu to dziesiątki edycji – reszta w następnym ticku, a ocena alarmów nie czeka */
 const FOLLOWUP_BUDGET_MS = 15_000;
 
@@ -2322,7 +2418,9 @@ async function runFollowup(ctx: Ctx, f: FollowupRow, now: Date): Promise<void> {
   const log = (await ctx.db.query(`${BUTTON_LOG_SQL} WHERE l.id=$1`, [f.alert_id])).rows[0] as ButtonLog | undefined;
   if (!log) return;
   await editCopies(ctx, log, f.action, telegramEdits(ctx, log, f.actor_name, new Date(f.at), null));
-  if (f.action === 'ack' || f.action === 'undo') await afterAction(ctx, log, { result: 'ok', reason: f.action === 'ack' ? 'acked' : 'undone', notify: f.notify }, f.actor_name, { channelId: f.actor_channel_id }, now);
+  if (f.action === 'ack' || f.action === 'undo' || f.action === 'mute') {
+    await afterAction(ctx, log, { result: 'ok', reason: f.action === 'ack' ? 'acked' : f.action === 'mute' ? 'muted' : 'undone', notify: f.notify }, f.actor_name, { channelId: f.actor_channel_id }, now);
+  }
 }
 
 /** POST /v1/alerts/act – token z push / e-maila (bez logowania: odbiorca nie musi mieć konta) */
@@ -2367,7 +2465,7 @@ async function ownerPushChannel(ctx: Ctx, accountId: string, now: Date): Promise
  * POST /v1/app/alerts/{id}/act – „Zajmuję się” / „Drzemka” / „Cofnij” z ekranu alarmu w aplikacji (sesja telefonu właściciela). Ten sam rdzeń co przycisk push
  * (`via` = push, potwierdza doręczenie push, notka „X zajmuje się” do reszty rodziny); kto kliknął = odbiorca-właściciel. Alarm innego konta = 404.
  */
-export async function actFromApp(ctx: Ctx, accountId: string, alertId: string, action: 'ack' | 'snooze' | 'undo') {
+export async function actFromApp(ctx: Ctx, accountId: string, alertId: string, action: AlarmAct) {
   const now = ctx.clock.now();
   const own = /^\d{1,18}$/.test(alertId)
     ? (await ctx.db.query('SELECT 1 FROM alert_log l JOIN instances i ON i.id = l.instance_id WHERE l.id=$1 AND i.account_id=$2', [alertId, accountId])).rowCount
@@ -2386,6 +2484,26 @@ export async function sendPhoneTestAlarm(ctx: Ctx, accountId: string, deviceId: 
   const ready = (await ctx.db.query(`SELECT 1 FROM app_devices d WHERE d.id=$1 AND d.account_id=$2 AND ${alarmPhoneSql('d', '$3')}`, [deviceId, accountId, now])).rowCount;
   if (!ready) throw new ProblemError(409, 'phone_alarms_off', 'Turn on alarms on this phone first (and let the app register for push)');
   return sendTest(ctx, accountId, undefined, { pushOnly: true });
+}
+
+/**
+ * Ostatni alarm testowy konta widziany z tego telefonu (GET /v1/app/device → `lastTest`, ekran „Ten telefon”; właściciel 10.10.2026: wynik testu ma tam zostać).
+ * `queued` – czeka na wysyłkę (pętla co 15 s), `sent` – Firebase go przyjął, `delivered` – telefon potwierdził odbiór, `confirmed` – odpowiedź z kanału push
+ * („Zajmuję się”), `failed` / `skipped` – nieudana wysyłka do tego telefonu, `missed` – wysyłka skończona bez tego telefonu (np. alarmy były w nim wyłączone).
+ */
+export async function lastPhoneTest(ctx: Ctx, accountId: string, deviceId: string) {
+  const r = (await ctx.db.query(
+    `SELECT l.id, l.at, l.status AS log_status, d.status, d.updated_at
+       FROM alert_log l JOIN instances i ON i.id = l.instance_id
+       LEFT JOIN LATERAL (SELECT status, updated_at FROM alert_deliveries WHERE alert_id = l.id AND kind = 'push' AND provider_ref = $2 ORDER BY id DESC LIMIT 1) d ON true
+      WHERE i.account_id = $1 AND l.rule = 'test' ORDER BY l.at DESC, l.id DESC LIMIT 1`,
+    [accountId, appDeliveryRef(deviceId)],
+  )).rows[0] as { id: string; at: Date; log_status: string; status: string | null; updated_at: Date | null } | undefined;
+  if (!r) return null;
+  return {
+    id: String(r.id), at: new Date(r.at).toISOString(), status: r.status ?? (r.log_status === 'queued' ? 'queued' : 'missed'),
+    updatedAt: new Date(r.updated_at ?? r.at).toISOString(),
+  };
 }
 
 /** okno, w którym „1” / „2” z numeru dotyczy ostatniego alarmu wysłanego na ten numer */

@@ -606,6 +606,8 @@ export interface GlucoApi {
   testAppDevice(id: string): Promise<AppDeviceStatusDto>;
   /** DELETE /v1/me/devices/:id – disconnects the phone: it stops getting data and pushes until someone signs in on it again; 404 device_not_found */
   revokeAppDevice(id: string): Promise<void>;
+  /** PUT /v1/me/alerts/app-edit – may phones with the app change rules, thresholds and quiet hours (alarm actions and the test always work) */
+  setAlertsAppEdit(enabled: boolean): Promise<{ appEdit: boolean }>;
 }
 
 /** Only exists in mock mode; drives demo scenarios (see features/mock). */

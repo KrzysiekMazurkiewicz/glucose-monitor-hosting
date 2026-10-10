@@ -158,6 +158,40 @@ describe('Powiadomienia: phones with the app', () => {
     expect(within(screen.getByTestId('alert-rule-urgent_low')).getByRole('button', { name: /Push/ })).toBeDisabled();
   });
 
+  it('the owner allows or blocks changing alarms in the phone app (owner request 10.10.2026); allowed by default', async () => {
+    const { api, card } = await open((db) => { db.appDevices = [phone()]; });
+    const user = userEvent.setup();
+    const set = vi.spyOn(api, 'setAlertsAppEdit');
+    const box = within(card).getByTestId('alerts-app-edit');
+    expect(box).toHaveTextContent('Zmiana alarmów w aplikacji');
+    expect(within(box).getByTestId('alerts-app-edit-state')).toHaveTextContent('Dozwolona: na telefonie można zmieniać reguły, progi i godziny ciszy.');
+    const sw = within(box).getByRole('switch', { name: 'Pozwól zmieniać alarmy w aplikacji na telefonie' });
+    expect(sw).toHaveAttribute('aria-checked', 'true');
+    await user.click(sw);
+    expect(set).toHaveBeenCalledWith(false);
+    await waitFor(() => expect(within(box).getByTestId('alerts-app-edit-state')).toHaveTextContent('Zablokowana: telefon pokazuje ustawienia, ale ich nie zmienia.'));
+    expect(within(box).getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+    expect((await screen.findAllByText('Zmiana alarmów w aplikacji zablokowana.')).length).toBeGreaterThan(0);
+  });
+
+  it('a rule muted from the phone until the episode ends says so; the history names the mute', async () => {
+    const at = new Date().toISOString();
+    await open((db) => {
+      db.appDevices = [phone()];
+      const sub = db.subscription!.id;
+      db.alerts = {
+        rules: {}, quiet: {}, recipients: [], active: { [sub]: ['low', 'high'] }, muted: { [sub]: ['low'] },
+        history: [{ id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'low', at, value: 64, status: 'sent', delivered: null, ackedAt: null, ackedBy: null, undoneAt: null, undoneBy: null, events: [{ action: 'mute', by: 'Anna', at, via: 'push' }], telegram: false, email: false }],
+      };
+    });
+    const user = userEvent.setup();
+    expect(within(screen.getByTestId('alert-rule-low')).getByTestId('alert-active')).toHaveTextContent('Wyciszony do końca');
+    expect(within(screen.getByTestId('alert-rule-high')).getByTestId('alert-active')).toHaveTextContent('Trwa teraz');
+    const history = screen.getByTestId('alerts-history');
+    await user.click(within(history).getAllByRole('button', { expanded: false })[0]!);
+    expect(within(history).getByTestId('alert-clicks')).toHaveTextContent(/Anna: wyciszenie do końca alarmu - \d\d:\d\d \(przez Push\)/);
+  });
+
   it('a server without the route (404, e.g. during a rollback) shows no card; the rest of the page works', async () => {
     await setupI18n('pl');
     const api = makeApi((db) => seedCustomer(db));

@@ -75,7 +75,7 @@ export const appDevicePatch = z.object({
   alarmsEnabled: z.boolean().optional(),
 }).strict();
 /** POST /v1/app/alerts/{id}/act – akcja z ekranu alarmu w aplikacji */
-export const appAlertAct = z.object({ action: z.enum(['ack', 'snooze', 'undo']) }).strict();
+export const appAlertAct = z.object({ action: z.enum(['ack', 'snooze', 'undo', 'mute']) }).strict();
 export const adminLoginBody = z.object({ email, password: z.string().min(1).max(200), totp: z.string().regex(/^\d{6}$/) }).strict();
 export const magicLinkBody = z.object({ email }).strict();
 export const magicVerifyBody = z.object({ token: z.string().min(1).max(200) }).strict(); // krótki/uszkodzony token => 401 invalid_token (nie 422)

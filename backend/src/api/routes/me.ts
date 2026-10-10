@@ -15,7 +15,7 @@ import {
 } from '../../services/meds.js';
 import { checkDataSource, dataSourceBody, listDataSources, setDataSource, uploaderConfig } from '../../services/data-sources.js';
 import { addDelivery, deliveryBody, listGear, reminderBody, setSupplyItem, setSupplyReminder, supplyItemBody } from '../../services/supplies.js';
-import { addChannel, addRecipient, alertsBody, createTelegramLink, deleteChannel, deleteRecipient, getAlerts, recipientPatch, sendTest, updateAlerts, updateChannel, updateRecipient } from '../../services/alerts.js';
+import { addChannel, addRecipient, alertsBody, appEditBody, assertAppEdit, createTelegramLink, deleteChannel, deleteRecipient, getAlerts, recipientPatch, sendTest, setAppEdit, updateAlerts, updateChannel, updateRecipient } from '../../services/alerts.js';
 import { channelBody, channelPatch, recipientBody, verifyCodeBody } from '../../services/alert-channels.js';
 import { resendChannelVerification, verifyChannelCode } from '../../services/alert-verify.js';
 import { createSchoolLink, listSchool, revokeSchoolLink, saveSchool, schoolBody } from '../../services/school.js';
@@ -324,7 +324,17 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
 
   // Powiadomienia: reguły alarmów osoby, odbiorcy na Telegramie, test, historia (wysyła orchestrator)
   app.get('/v1/me/alerts', async (req) => getAlerts(ctx, principalOf(req).accountId));
-  app.put('/v1/me/alerts', async (req) => updateAlerts(ctx, principalOf(req).accountId, subOf(req.query), alertsBody.parse(req.body ?? {})));
+  app.put('/v1/me/alerts', async (req) => {
+    const p = principalOf(req);
+    if (p.via === 'app') await assertAppEdit(ctx, p.accountId);
+    return updateAlerts(ctx, p.accountId, subOf(req.query), alertsBody.parse(req.body ?? {}));
+  });
+  // czy telefony z aplikacją mogą zmieniać alarmy: przełącza tylko panel WWW (telefon nie odblokuje sam siebie)
+  app.put('/v1/me/alerts/app-edit', async (req) => {
+    const p = principalOf(req);
+    if (p.via === 'app') throw new ProblemError(403, 'panel_session_required', 'Change this in the web panel');
+    return setAppEdit(ctx, p.accountId, appEditBody.parse(req.body ?? {}));
+  });
   app.post('/v1/me/alerts/test', async (req, reply) => reply.status(202).send(await sendTest(ctx, principalOf(req).accountId, subOf(req.query))));
   app.post('/v1/me/alerts/telegram/link', async (req) => createTelegramLink(ctx, principalOf(req).accountId, telegramLinkBody.parse(req.body ?? {}).recipientId));
   // Kanały alarmów (P15): odbiorca = osoba z kanałami (Telegram linkiem, SMS i e-mail adresem; push to urządzenia właściciela z PUT /v1/me/push-subscriptions)

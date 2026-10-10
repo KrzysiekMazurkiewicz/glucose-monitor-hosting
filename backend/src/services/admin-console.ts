@@ -478,6 +478,7 @@ const LOG_TEXT: Record<string, string> = {
   'instance.data_source_changed': 'Changed the data source',
   'alerts.updated': 'Changed notification rules',
   'alerts.telegram_linked': 'Connected Telegram for notifications',
+  'alerts.app_edit': 'Allowed or blocked changing alarms in the phone app',
   'school.link_created': 'Created a school (teacher) link',
   'school.link_revoked': 'Turned off the school (teacher) link',
   'share.link_created': 'Created a read-only share link',

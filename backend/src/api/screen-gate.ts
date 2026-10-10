@@ -157,6 +157,7 @@ export const SCREEN_ROUTES: Readonly<Record<string, ScreenRoute>> = {
   'GET /v1/me/alerts': { open: 'odczyt Powiadomień: potrzebny do wyłączenia alarmów i do części bezpłatnej (odbiorcy, brak danych, bardzo niski cukier)' },
   'PUT /v1/me/alerts': { screens: ['alerts'], person: 'query', allow: alertsSwitchOff },
   'POST /v1/me/alerts/test': { open: 'alarm testowy: sprawdzenie, czy alarm dochodzi do odbiorców i kanałów (te są bez planu)' },
+  'PUT /v1/me/alerts/app-edit': { open: 'czy telefony z aplikacją mogą zmieniać alarmy: blokada, a nie funkcja planu (zmiany i tak przechodzą przez PUT /v1/me/alerts z bramką)' },
   'POST /v1/me/alerts/telegram/link': { open: RECIPIENTS },
   'POST /v1/me/alerts/recipients': { open: RECIPIENTS },
   'POST /v1/me/alerts/recipients/:id/channels': { open: RECIPIENTS },

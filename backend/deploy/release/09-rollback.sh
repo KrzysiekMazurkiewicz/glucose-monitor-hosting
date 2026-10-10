@@ -39,6 +39,7 @@ ZGODNOSC_MIGRACJI='
 069_app_devices.sql zgodna nowa tabela; stary kod jej nie czyta i nie zna tras /v1/app/*, więc w czasie cofnięcia aplikacja na telefonie nie pobierze danych ani nie odświeży sesji (404 i 401 unauthorized), ale nie traci logowania; po powrocie telefony działają dalej bez ponownego logowania
 070_app_live_token.sql zgodna kolumny NULL; stary kod ich nie czyta i nie zna GET /v1/app/live, więc w czasie cofnięcia stałe powiadomienie i widżet telefonu pokazują brak połączenia, a aplikacja działa; po powrocie podgląd wraca sam bez ponownego włączania
 071_app_device_status.sql zgodna kolumny NULL; stary kod ich nie czyta i nie zna GET /v1/me/devices, więc w czasie cofnięcia panel nie pokazuje telefonów, a test na telefon nie działa; po powrocie wszystko wraca bez zmian w danych
+072_alert_mute_app_edit.sql zgodna szerszy CHECK następstw i kolumna z domyślnym true; stary kod nie zna akcji mute (wyciszony epizod traktuje jak drzemkę do końca epizodu, w historii panelu wpis mute wygląda jak drzemka) i nie czyta app_alerts_edit; po powrocie wszystko działa bez zmian w danych
 '
 
 # Kroki ręczne przed cofnięciem: ten sam warunek w SELECT (zapisz id) i w UPDATE; po powrocie na nowy kod włączasz dokładnie zapisane id.

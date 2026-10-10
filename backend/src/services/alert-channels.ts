@@ -448,7 +448,7 @@ export const channelPatch = z.object({
 }).strict().refine((b) => Object.keys(b).length > 0, { message: 'Nothing to change' });
 export const actBody = z.object({
   token: z.string().min(20).max(200),
-  action: z.enum(['ack', 'snooze', 'undo']),
+  action: z.enum(['ack', 'snooze', 'undo', 'mute']),
 }).strict();
 /** kod z SMS-a potwierdzającego: 6 cyfr (zły format = 422 validation_error i nie liczy się do prób) */
 export const verifyCodeBody = z.object({ code: z.string().trim().regex(/^\d{6}$/, 'Six digits') }).strict();
