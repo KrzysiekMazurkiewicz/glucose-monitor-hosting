@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Linking, Pressable, Share, View } from 'react-native';
 import { Phone } from 'lucide-react-native';
 import { ApiError } from '@/api/client';
@@ -60,8 +61,8 @@ export function PhoneRow({ name, sub, phone, first }: { name: string; sub?: stri
   );
 }
 
-/** link z kodem QR do pokazania na ekranie i przyciskiem „Udostępnij” (SMS, komunikator) */
-export function LinkCard({ title, hint, url, qrLabel, lines }: { title: string; hint: string; url: string; qrLabel: string; lines: string[] }) {
+/** link z kodem QR do pokazania na ekranie; „Udostępnij” (SMS, komunikator, kopiowanie) i „Otwórz”; `children` – dalsze akcje (druk, nowy link, wyłączenie) */
+export function LinkCard({ title, hint, url, qrLabel, lines, children }: { title: string; hint: string; url: string; qrLabel: string; lines: string[]; children?: ReactNode }) {
   const t = useTheme();
   const { t: tr } = useFormat();
   return (
@@ -80,7 +81,11 @@ export function LinkCard({ title, hint, url, qrLabel, lines }: { title: string; 
             {l}
           </Txt>
         ))}
-        <Button label={tr('cards.share')} variant="secondary" size="md" onPress={() => void Share.share({ message: url })} />
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <Button label={tr('cards.share')} variant="secondary" size="md" style={{ flex: 1 }} onPress={() => void Share.share({ message: url })} />
+          <Button label={tr('cards.open')} variant="secondary" size="md" style={{ flex: 1 }} onPress={() => void Linking.openURL(url)} />
+        </View>
+        {children}
       </Card>
     </>
   );

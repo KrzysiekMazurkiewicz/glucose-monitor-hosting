@@ -272,46 +272,95 @@ export interface MeDto {
   locale: string | null;
 }
 
-/** GET /v1/me/ice → items[] (Karta ICE; edycja w panelu WWW) */
+export type IceDiabetesType = 'type1' | 'type2' | 'other' | 'unspecified';
+
+/** „pokazuj na karcie publicznej” dla każdej grupy pól (`doctor` = imię i telefon lekarza razem) */
+export interface IcePublicFields {
+  name: boolean;
+  birthDate: boolean;
+  diabetesType: boolean;
+  helps: boolean;
+  equipment: boolean;
+  allergies: boolean;
+  medications: boolean;
+  doctor: boolean;
+  contacts: boolean;
+  notes: boolean;
+}
+
+export interface IceContact {
+  name: string;
+  relation: string;
+  phone: string;
+}
+
+/** PUT /v1/me/ice: cała karta (serwer przycina teksty i normalizuje telefony) */
+export interface IceCardInput {
+  fullName: string;
+  /** `YYYY-MM-DD` */
+  birthDate: string | null;
+  diabetesType: IceDiabetesType;
+  helps: string;
+  equipment: string;
+  allergies: string;
+  medications: string;
+  doctorName: string;
+  doctorPhone: string;
+  contacts: IceContact[];
+  notes: string;
+  /** język karty w widoku publicznym */
+  lang: 'pl' | 'en';
+  publicFields: IcePublicFields;
+}
+
+/** to, co widzi obca osoba po linku (projekcja serwera: tylko grupy włączone, puste = null) */
+export interface IcePublicCardDto {
+  lang: 'pl' | 'en';
+  name: string | null;
+  birthDate: string | null;
+  diabetesType: 'type1' | 'type2' | 'other' | null;
+  helps: string | null;
+  equipment: string | null;
+  allergies: string | null;
+  medications: string | null;
+  doctor: { name: string; phone: string } | null;
+  contacts: IceContact[];
+  notes: string | null;
+  updatedAt: Iso;
+}
+
+/** GET /v1/me/ice → items[] (Karta ICE) */
 export interface IceCardDto {
   subscriptionId: string;
   subdomain: string;
-  card: {
-    fullName: string;
-    birthDate: string | null;
-    diabetesType: 'type1' | 'type2' | 'other' | 'unspecified';
-    helps: string;
-    equipment: string;
-    allergies: string;
-    medications: string;
-    doctorName: string;
-    doctorPhone: string;
-    contacts: { name: string; relation: string; phone: string }[];
-    notes: string;
-    lang: 'pl' | 'en';
-  };
+  card: IceCardInput;
   saved: boolean;
   /** link for a stranger (paramedic); `active` false while the account waits for deletion */
   link: { url: string; createdAt: Iso | null; lastViewedAt: Iso | null; viewCount: number; active: boolean } | null;
+  /** what a stranger sees on the link; null before the first save */
+  preview: IcePublicCardDto | null;
 }
 
-/** GET /v1/me/school → items[] (Pakiet szkolny; edycja w panelu WWW) */
+/** PUT /v1/me/school: karta dla szkoły (progi w mg/dL) */
+export interface SchoolCardInput {
+  childName: string;
+  className: string;
+  condition: string;
+  lowText: string;
+  highText: string;
+  glucagon: string;
+  contacts: { name: string; phone: string }[];
+  lowThreshold: number;
+  highThreshold: number;
+  showValue: boolean;
+}
+
+/** GET /v1/me/school → items[] (Pakiet szkolny) */
 export interface SchoolCardDto {
   subscriptionId: string;
   subdomain: string;
   units: 'mg/dl' | 'mmol';
-  card: {
-    childName: string;
-    className: string;
-    condition: string;
-    lowText: string;
-    highText: string;
-    glucagon: string;
-    contacts: { name: string; phone: string }[];
-    lowThreshold: number;
-    highThreshold: number;
-    showValue: boolean;
-  };
+  card: SchoolCardInput;
   saved: boolean;
   /** the teacher's link; after `expiresAt` it gives 404 and a new one is needed */
   link: { url: string; createdAt: Iso | null; viewedAt: Iso | null; expiresAt: Iso } | null;
