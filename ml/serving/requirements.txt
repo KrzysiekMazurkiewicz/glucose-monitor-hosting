@@ -1,0 +1,9 @@
+# Serwis podglądu prognozy (ghml/serve.py): tylko to, czego potrzebuje ścieżka cech i model LightGBM; wersje jak w ml/requirements.txt
+numpy==2.4.6
+pandas==2.3.3
+lightgbm==4.7.0
+scipy==1.17.1
+pymongo==4.18.3
+python-dateutil==2.9.0.post0
+PyYAML==6.0.3
+tzdata==2026.5
