@@ -1,13 +1,15 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { disableLive } from '@/live/live';
-import { apiConfigured, login as apiLogin, logout as apiLogout, onSessionLost, restore } from '@/api/client';
+import { liveNative } from '../../modules/glucose-live';
+import { apiConfigured, login as apiLogin, logout as apiLogout, onSessionLost, pair as apiPair, restore } from '@/api/client';
 
 /*
  * Who uses this phone and where the data comes from.
- *  - `live`: the owner signed in with the server (A2): device session of the backend (B3a), real persons, glucose, alarms and rota.
+ *  - `live`: the server (A2) – the owner signed in with the password, or a caregiver's phone connected with a code from the family (B8: second parent,
+ *    grandmother; its screens read /v1/care/*); real persons, glucose, alarms and rota.
  *  - `demo`: the sample family (A1) – the "preview" button, and the only mode of a build without EXPO_PUBLIC_API_URL.
- * The caregiver mode is still sample-only (pairing comes with B8). The sample alarm state (On it / Snooze) is kept here too.
+ * The sample alarm state (On it / Snooze) is kept here too.
  */
 
 export type Mode = 'none' | 'owner' | 'caregiver';
@@ -25,7 +27,10 @@ interface Session {
   signInLive: (email: string, password: string) => Promise<void>;
   /** sample family as the owner */
   signInOwner: () => void;
+  /** sample family as a caregiver */
   pairCaregiver: () => void;
+  /** a caregiver's phone with the server (code from the family); throws ApiError (pairing_code_invalid, caregiver_phone_limit, network, …) */
+  pairLive: (code: string) => Promise<void>;
   signOut: () => Promise<void>;
   alarm: AlarmState;
   /** when this phone pressed "On it" or "Snooze" (epoch ms) */
@@ -50,17 +55,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (!apiConfigured) return;
     let alive = true;
     void restore()
-      .then((ok) => {
-        if (alive && ok) {
-          setMode('owner');
+      .then((role) => {
+        if (alive && role) {
+          setMode(role);
           setSource('live');
         }
       })
       .finally(() => alive && setReady(true));
     const off = onSessionLost(() => {
-      // data of the signed-out account must not show up for the next sign-in; the lock-screen view stops (its token died with the phone)
+      // data of the signed-out account must not show up for the next sign-in; the lock-screen view stops (its token died with the phone) and the alarms
+      // on the screen go (their buttons would still act for the family up to 48 h)
       qc.removeQueries({ queryKey: ['live'] });
       void disableLive(undefined, { server: false, forget: true }).catch(() => undefined);
+      liveNative?.clearAlarms();
       setMode('none');
       setSource('demo');
       setSessionLost(true);
@@ -98,11 +105,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setSource('demo');
         setMode('caregiver');
       },
+      pairLive: async (code) => {
+        await apiPair(code);
+        qc.removeQueries({ queryKey: ['live'] });
+        setSessionLost(false);
+        setSource('live');
+        setMode('caregiver');
+      },
       signOut: async () => {
         if (source === 'live') {
-          // the lock-screen view first: removing its token needs the session that the logout ends
+          // the lock-screen view first: removing its token needs the session that the logout ends; then the alarms on the screen go
           await disableLive(undefined, { server: true, forget: true }).catch(() => undefined);
           await apiLogout().catch(() => undefined);
+          liveNative?.clearAlarms();
         }
         qc.removeQueries({ queryKey: ['live'] });
         setMode('none');

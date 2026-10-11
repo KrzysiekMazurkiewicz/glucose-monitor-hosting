@@ -71,6 +71,11 @@ class GlucoseLiveModule : Module() {
       )
     }
 
+    /** wylogowanie albo odłączenie telefonu (B8): alarmy znikają z ekranu i przestają dzwonić */
+    Function("clearAlarms") {
+      AlarmNotifier.clearAll(context)
+    }
+
     /** systemowy ekran zgody na pełny ekran alarmu (Android 14+); false = system go nie ma */
     Function("openFullScreenSettings") {
       val ctx = context

@@ -31,6 +31,7 @@ function fakeNative(status: Partial<LiveNativeStatus> = {}, pushToken: string | 
     alarmStatus: () => ({ notificationsAllowed: true, criticalChannelOn: true, alarmChannelOn: true, fullScreenAllowed: true, criticalBypassesDnd: false, dndOn: false }),
     openFullScreenSettings: jest.fn(() => true),
     openAlarmChannelSettings: jest.fn(() => true),
+    clearAlarms: jest.fn(() => void calls.push('clearAlarms')),
   };
 }
 

@@ -49,6 +49,8 @@ export interface LiveNative {
   alarmStatus(): AlarmNativeStatus;
   openFullScreenSettings(): boolean;
   openAlarmChannelSettings(): boolean;
+  /** wylogowanie albo odłączenie telefonu: alarmy znikają z ekranu i przestają dzwonić */
+  clearAlarms(): void;
 }
 
 export const liveNative: LiveNative | null = Platform.OS === 'android' ? requireOptionalNativeModule<LiveNative>('GlucoseLive') : null;

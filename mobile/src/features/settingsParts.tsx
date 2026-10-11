@@ -34,7 +34,8 @@ export function SwitchRow({ title, hint, value, onChange, first, disabled }: { t
   );
 }
 
-export function LanguagePicker({ label }: { label: string }) {
+/** language of the app; `onChange` – also after the switch (a caregiver's phone saves it as the language of its alarms, B8) */
+export function LanguagePicker({ label, onChange }: { label: string; onChange?: (l: Language) => void }) {
   const { t, i18n } = useTranslation();
   return (
     <View style={{ gap: 10, paddingVertical: 10 }}>
@@ -44,7 +45,10 @@ export function LanguagePicker({ label }: { label: string }) {
       <Segmented<Language>
         label={label}
         value={i18n.language === 'en' ? 'en' : 'pl'}
-        onChange={(l) => void i18n.changeLanguage(l)}
+        onChange={(l) => {
+          void i18n.changeLanguage(l);
+          onChange?.(l);
+        }}
         options={[
           { value: 'pl', label: t('settings.polish') },
           { value: 'en', label: t('settings.english') },

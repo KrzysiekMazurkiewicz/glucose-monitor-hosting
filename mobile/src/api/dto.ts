@@ -16,6 +16,42 @@ export interface AppSessionDto {
   role: 'owner' | 'caregiver';
 }
 
+/** POST /v1/app/pair/check – whose family the code is from (B8) */
+export interface PairingPreviewDto {
+  /** the account owner's name on the family list (no e-mail) */
+  family: string;
+  /** this phone's name on the family list */
+  recipientName: string;
+  people: { subdomain: string }[];
+  expiresAt: Iso;
+}
+
+/** GET /v1/care/me – a caregiver's phone: who it is on the family list and whose alarms it gets */
+export interface CaregiverMeDto {
+  recipient: { id: string; name: string; locale: string | null; units: 'mg/dl' | 'mmol' | null; enabled: boolean };
+  family: string;
+  people: { subscriptionId: string; subdomain: string }[];
+}
+
+/** POST /v1/me/alerts/recipients/{id}/app-pairing – a code for the own phone of a person on the list (B8) */
+export interface PairingCodeDto {
+  recipientId: string;
+  /** XXXX-XXXX-XX */
+  code: string;
+  expiresAt: Iso;
+}
+
+/** GET /v1/me/devices → items[] (the fields the app reads): phones of the account, the caregivers' with their person */
+export interface AccountPhoneDto {
+  id: string;
+  label: string | null;
+  role: 'owner' | 'caregiver';
+  recipientId?: string | null;
+  recipientName?: string | null;
+  alarms: boolean;
+  lastSeenAt: Iso;
+}
+
 /** GET /v1/app/device */
 export interface AppDeviceDto {
   id: string;

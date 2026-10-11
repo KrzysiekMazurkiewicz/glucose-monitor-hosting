@@ -1,7 +1,10 @@
 import { useMemo, useState } from 'react';
 import { Share, View } from 'react-native';
 import Svg, { Path, Rect } from 'react-native-svg';
+import { useQuery } from '@tanstack/react-query';
 import { Share2, Smartphone } from 'lucide-react-native';
+import { api, ApiError } from '@/api/client';
+import type { PairingCodeDto } from '@/api/dto';
 import { usePeople, useRecipients } from '@/data/hooks';
 import type { Recipient } from '@/domain/people';
 import { useFormat } from '@/i18n/format';
@@ -12,21 +15,23 @@ import { useTheme } from '@/ui/theme';
 
 const SAMPLE_CODE = 'K7XR-48PD-Q2';
 
-/** E11 Odbiorcy i telefony: kto dostaje alarmy, na jakim telefonie; kod i QR do sparowania telefonu opiekuna */
+/**
+ * E11 Odbiorcy i telefony: kto dostaje alarmy i na jakim telefonie; kod do połączenia telefonu opiekuna (B8). Z serwerem kod tworzy
+ * POST /v1/me/alerts/recipients/{id}/app-pairing (ważny godzinę, działa raz; opiekun wpisuje go w „Mam kod od rodziny”), a telefony osób to GET /v1/me/devices.
+ * Kod QR dojdzie razem ze skanerem w aplikacji – na razie kod do przepisania albo wysłania.
+ */
 export default function Recipients() {
   const t = useTheme();
   const { t: tr } = useFormat();
   const people = usePeople().data ?? [];
-  const recipients = useRecipients().data ?? [];
-  // live: telefony opiekunów i kod parowania przyjdą z B8; do tego czasu tylko lista odbiorców i ich kanały
+  const recipients = useRecipients();
   const live = useSession().source === 'live';
   const [sheetFor, setSheetFor] = useState<Recipient | null>(null);
   return (
     <Screen>
       <TopBar title={tr('more.title')} fallback="/more" />
       <ScreenTitle sub={tr('recipients.lead')}>{tr('recipients.title')}</ScreenTitle>
-      {live ? <Notice tone="info">{tr('live.pairingSoon')}</Notice> : null}
-      {recipients.map((r) => (
+      {(recipients.data ?? []).map((r) => (
         <Card key={r.id} style={{ gap: 10 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
             <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: t.primarySoft, alignItems: 'center', justifyContent: 'center' }}>
@@ -49,10 +54,16 @@ export default function Recipients() {
             {r.appDevice ? <Chip label={tr('recipients.app', { device: r.appDevice })} bg={t.primarySoft} fg={t.scheme === 'dark' ? t.textSoft : '#0a5a4f'} /> : null}
             {r.sms ? <Chip label={tr('recipients.sms')} bg={t.surface2} fg={t.textSoft} /> : null}
             {r.email ? <Chip label={tr('recipients.email')} bg={t.surface2} fg={t.textSoft} /> : null}
-            {!r.appDevice && !live ? <Chip label={tr('recipients.noApp')} bg={t.warningSoft} fg={t.warning} /> : null}
+            {!r.appDevice && !r.isOwner ? <Chip label={tr('recipients.noApp')} bg={t.warningSoft} fg={t.warning} /> : null}
           </View>
-          {!r.appDevice && !live ? (
-            <Button label={tr('recipients.addPhone')} variant="secondary" size="md" icon={<Smartphone size={18} color={t.primary} />} onPress={() => setSheetFor(r)} />
+          {!r.isOwner && (live || !r.appDevice) ? (
+            <Button
+              label={r.appDevice ? tr('recipients.addAnother') : tr('recipients.addPhone')}
+              variant="secondary"
+              size="md"
+              icon={<Smartphone size={18} color={t.primary} />}
+              onPress={() => setSheetFor(r)}
+            />
           ) : null}
         </Card>
       ))}
@@ -60,32 +71,103 @@ export default function Recipients() {
         {tr('recipients.webNote')}
       </Txt>
 
-      <BottomSheet visible={!!sheetFor} onClose={() => setSheetFor(null)} title={tr('recipients.sheetTitle', { name: sheetFor?.name ?? '' })}>
-        <View style={{ flexDirection: 'row', gap: 16, alignItems: 'center' }}>
-          <QrSample size={148} label={tr('recipients.qrLabel')} />
-          <View style={{ flex: 1 }}>
-            <Txt size={13} weight="bold" color={t.muted}>
-              {tr('recipients.code')}
-            </Txt>
-            <Txt size={22} weight="extrabold" style={{ letterSpacing: 1 }} selectable>
-              {SAMPLE_CODE}
-            </Txt>
-            <Txt size={14} color={t.muted}>
-              {tr('recipients.valid')}
-            </Txt>
-          </View>
-        </View>
-        <Txt size={15}>{`1. ${tr('recipients.step1')}\n2. ${tr('recipients.step2')}\n3. ${tr('recipients.step3')}`}</Txt>
-        <Txt size={14} color={t.muted}>
-          {tr('recipients.scope', { persons: people.map((p) => p.name).join(', ') })}
-        </Txt>
-        <Button
-          label={tr('recipients.share')}
-          icon={<Share2 size={18} color={t.onPrimary} />}
-          onPress={() => void Share.share({ message: tr('recipients.shareText', { code: SAMPLE_CODE }) })}
-        />
+      <BottomSheet
+        visible={!!sheetFor}
+        onClose={() => {
+          setSheetFor(null);
+          // the phone may have connected while the code was open
+          recipients.refetch();
+        }}
+        title={tr('recipients.sheetTitle', { name: sheetFor?.name ?? '' })}
+      >
+        {sheetFor ? (
+          live ? (
+            <LiveCode recipient={sheetFor} people={people.map((p) => p.name)} />
+          ) : (
+            <SampleCode people={people.map((p) => p.name)} />
+          )
+        ) : null}
       </BottomSheet>
     </Screen>
+  );
+}
+
+/** kod z serwera dla tej osoby: tworzony przy otwarciu arkusza i „Nowy kod” (nowy zastępuje poprzedni na serwerze), do przepisania na telefonie opiekuna albo wysłania */
+function LiveCode({ recipient, people }: { recipient: Recipient; people: string[] }) {
+  const t = useTheme();
+  const { t: tr, time } = useFormat();
+  const [round, setRound] = useState(0);
+  const q = useQuery({
+    queryKey: ['live', 'pair-code', recipient.id, round],
+    queryFn: () => api<PairingCodeDto>('POST', `/v1/me/alerts/recipients/${encodeURIComponent(recipient.id)}/app-pairing`),
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+  });
+  const code = q.data;
+  const c = q.error instanceof ApiError ? q.error.code : q.error ? 'error' : null;
+  const error = c === 'caregiver_phone_limit' ? tr('recipients.limit') : c ? tr('recipients.codeError', { code: c }) : null;
+  return (
+    <>
+      <View style={{ gap: 4 }}>
+        <Txt size={13} weight="bold" color={t.muted}>
+          {tr('recipients.code')}
+        </Txt>
+        <Txt size={28} weight="extrabold" style={{ letterSpacing: 2 }} selectable>
+          {code?.code ?? (q.isFetching ? '…' : '—')}
+        </Txt>
+        {code ? (
+          <Txt size={14} color={t.muted}>
+            {tr('recipients.validUntil', { time: time(Date.parse(code.expiresAt)) })}
+          </Txt>
+        ) : null}
+      </View>
+      {error ? <Notice tone="danger">{error}</Notice> : null}
+      <Txt size={15}>{`1. ${tr('recipients.step1')}\n2. ${tr('recipients.step2')}\n3. ${tr('recipients.step3Live')}`}</Txt>
+      <Txt size={14} color={t.muted}>
+        {tr('recipients.scope', { persons: people.join(', ') })}
+      </Txt>
+      <Button
+        label={tr('recipients.shareCode')}
+        icon={<Share2 size={18} color={t.onPrimary} />}
+        disabled={!code}
+        onPress={() => (code ? void Share.share({ message: tr('recipients.shareText', { code: code.code }) }) : undefined)}
+      />
+      <Button label={tr('recipients.newCode')} variant="ghost" size="md" disabled={q.isFetching} onPress={() => setRound((r) => r + 1)} />
+    </>
+  );
+}
+
+/** wersja pokazowa: przykładowy kod i wzór QR */
+function SampleCode({ people }: { people: string[] }) {
+  const t = useTheme();
+  const { t: tr } = useFormat();
+  return (
+    <>
+      <View style={{ flexDirection: 'row', gap: 16, alignItems: 'center' }}>
+        <QrSample size={148} label={tr('recipients.qrLabel')} />
+        <View style={{ flex: 1 }}>
+          <Txt size={13} weight="bold" color={t.muted}>
+            {tr('recipients.code')}
+          </Txt>
+          <Txt size={22} weight="extrabold" style={{ letterSpacing: 1 }} selectable>
+            {SAMPLE_CODE}
+          </Txt>
+          <Txt size={14} color={t.muted}>
+            {tr('recipients.valid')}
+          </Txt>
+        </View>
+      </View>
+      <Txt size={15}>{`1. ${tr('recipients.step1')}\n2. ${tr('recipients.step2')}\n3. ${tr('recipients.step3')}`}</Txt>
+      <Txt size={14} color={t.muted}>
+        {tr('recipients.scope', { persons: people.join(', ') })}
+      </Txt>
+      <Button
+        label={tr('recipients.share')}
+        icon={<Share2 size={18} color={t.onPrimary} />}
+        onPress={() => void Share.share({ message: tr('recipients.shareText', { code: SAMPLE_CODE }) })}
+      />
+    </>
   );
 }
 

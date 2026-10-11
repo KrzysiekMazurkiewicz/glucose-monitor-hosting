@@ -176,6 +176,15 @@ object AlarmNotifier {
     return PendingIntent.getActivity(ctx, 1, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
   }
 
+  /**
+   * Telefon wylogowany albo odłączony od rodziny (B8): alarmy na ekranie znikają. Ich przyciski niosą token akcji ważny do 48 h, więc działałyby dalej,
+   * choć telefon nie należy już do rodziny; usunięte powiadomienie kończy też dzwonienie.
+   */
+  fun clearAll(ctx: Context) {
+    val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+    for (sb in nm.activeNotifications) if (sb.id == AlarmModel.NOTIFICATION_ID) nm.cancel(sb.tag, sb.id)
+  }
+
   @Suppress("MissingPermission")
   private fun post(ctx: Context, key: String, n: Notification) {
     val nm = NotificationManagerCompat.from(ctx)
