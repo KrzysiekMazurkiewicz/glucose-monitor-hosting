@@ -130,18 +130,19 @@ def fold_window(t: np.ndarray, fold: str) -> np.ndarray:
     return (t >= lo) & (t < t1.month_start(t1.next_month(fold)))
 
 
-def tables(S: dict, model: str, score: np.ndarray, score_on, fold: str, val: tuple | None) -> tuple[thr.DailyTable, thr.DailyTable | None]:
-    """Tabele kandydat × dzień fałdu: z wyników poza próbą (okno przed fałdem i fałd) i (wariant 4) z wyników na walidacji."""
+def tables(S: dict, model: str, score: np.ndarray, score_on, fold: str, val: tuple | None, v: ev.Variant = ev.MAIN) -> tuple[thr.DailyTable, thr.DailyTable | None]:
+    """Tabele kandydat × dzień fałdu: z wyników poza próbą (okno przed fałdem i fałd) i (wariant 4) z wyników na walidacji;
+    `v`: wariant klasyfikacji alarmów (analizy czułości PLAN 3.2 pkt 7 stroją progi od nowa)."""
     ctx = S["ctx"]
     cands = candidates_for(model, score, S["cal"][fold])
     win = fold_window(ctx.t, fold)
     sw = np.where(win, score, np.nan)
     so = None if score_on is None else np.where(win, score_on, np.nan)
-    tab = thr.daily_table(ctx, sw, np.isfinite(sw), kind=KIND[model], cands=cands, cost=ev.COST, score_on=so)
+    tab = thr.daily_table(ctx, sw, np.isfinite(sw), v, kind=KIND[model], cands=cands, cost=ev.COST, score_on=so)
     tv = None
     if val is not None:
         vs, vo = val
-        tv = thr.daily_table(ctx, vs, np.isfinite(vs), kind=KIND[model], cands=cands, cost=ev.COST, score_on=vo)
+        tv = thr.daily_table(ctx, vs, np.isfinite(vs), v, kind=KIND[model], cands=cands, cost=ev.COST, score_on=vo)
     return tab, tv
 
 

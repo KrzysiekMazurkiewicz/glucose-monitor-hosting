@@ -49,3 +49,7 @@ strojenie:
   dodatkowe_ziarna: [1, 2]
   epoki_tcn: 20                  # najwyżej tyle epok sieci w strojeniu i w wersji zatrzymanej (TRENING.md 6.2 po etapie D)
   ziarno_tpe: 20261011
+# Reguła progu (TRENING.md 5.4): wybór właściciela po etapie F, 11.10.2026 — wariant 3 (próg dnia codziennie z ostatnich
+# 14 dni wyników poza próbą, próg nocy z 90 dni); koszt z powiadomień, szukanie od strony ostrożnej (PLAN 13.19)
+regula_progu:
+  wariant: "3"

@@ -156,7 +156,8 @@ def curves_for(S: dict, keys, n_boot: int = 1000) -> tuple[dict, np.ndarray, np.
     return out, xs_d, xs_n
 
 
-def chart(curves: dict, points: dict, path: Path, budgets: tuple[float, float]) -> None:
+def chart(curves: dict, points: dict, path: Path, budgets: tuple[float, float], panels=PANELS, names: dict | None = None,
+          ref_label: str = "B3-ULS (P_darmowa)", point_label: str = "punkt pracy: wariant 1, kalibracja na 0,75 budżetu") -> None:  # fmt: skip
     """Małe wykresy jak w karcie v0: w każdym jeden punkt odniesienia (niebieski, z pasmem 95%) na tle B3-ULS (szary) i punkt
     pracy z reguły progu (pomarańczowy); wiersze dzień i noc, fałdy czyste, histereza z etapu C."""
     import matplotlib
@@ -167,12 +168,13 @@ def chart(curves: dict, points: dict, path: Path, budgets: tuple[float, float]) 
 
     parts = (("dzien", "Dzień 07–22", "fałszywe powiadomienia na dobę", 3.0, budgets[0]),
              ("noc", "Noc 22–07", "fałszywe powiadomienia na noc", 1.0, budgets[1] / 7))  # fmt: skip
-    fig, axes = plt.subplots(2, len(PANELS), figsize=(2.3 * len(PANELS), 5.8), facecolor=SURFACE, sharey=True, squeeze=False)
+    names = names or SHORT
+    fig, axes = plt.subplots(2, len(panels), figsize=(max(2.3 * len(panels), 7.5), 5.8), facecolor=SURFACE, sharey=True, squeeze=False)
     for row, (part, label, xlabel, xmax, budget) in enumerate(parts):
         ref = curves["b3_uls"][part]
-        for col, k in enumerate(PANELS):
+        for col, k in enumerate(panels):
             ax = axes[row, col]
-            _style(ax, SHORT[k] if row == 0 else None)
+            _style(ax, names[k] if row == 0 else None)
             ax.grid(axis="x", color=GRID, linewidth=0.8)
             ax.fill_between(ref["x"], 100 * ref["lo"], 100 * ref["hi"], step="post", color=MUTED, alpha=0.18, linewidth=0)
             ax.step(ref["x"], 100 * ref["y"], where="post", color=MUTED, linewidth=1.5)
@@ -189,8 +191,8 @@ def chart(curves: dict, points: dict, path: Path, budgets: tuple[float, float]) 
             if col == 0:
                 ax.set_ylabel(f"{label}\n% epizodów ostrzeżonych ≥ 15 min", fontsize=8, color=INK2)
     handles = [Line2D([], [], color=C1, linewidth=2, label="punkt odniesienia z tytułu (pasmo 95%)"),
-               Line2D([], [], color=MUTED, linewidth=1.5, label="B3-ULS (P_darmowa)"),
-               Line2D([], [], color=C2, marker="o", linestyle="none", label="punkt pracy: wariant 1, kalibracja na 0,75 budżetu"),
+               Line2D([], [], color=MUTED, linewidth=1.5, label=ref_label),
+               Line2D([], [], color=C2, marker="o", linestyle="none", label=point_label),
                Line2D([], [], color=INK2, linewidth=0.8, linestyle=(0, (2, 2)), label="budżet: dzień 1 na dobę, noc 2 na tydzień (powiadomienia)")]  # fmt: skip
     fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.035), ncol=4, fontsize=7.5, frameon=False, labelcolor=INK2)
     fig.text(0.01, 0.008, "Każda polityka razem z B0-rodzina, z histerezą (TRENING.md 5.4). Koszt: wyraźnie fałszywe powiadomienia (włączenie "

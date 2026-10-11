@@ -96,7 +96,7 @@ def _point(ctx: ev.EvalCtx, fr: Frame, epf, folds, month, on_by_fold: dict, v: e
 
 
 def decompose(ctx: ev.EvalCtx, fr: Frame, score: np.ndarray, folds, month, epf, v: ev.Variant = ev.MAIN, *, levels=LEVELS,
-              thresholds=None, kind: str = "bez", cost: str = "wlaczenia") -> Decomp:  # fmt: skip
+              thresholds=None, kind: str = "bez", cost: str = "wlaczenia", score_on: np.ndarray | None = None) -> Decomp:  # fmt: skip
     """Punkty krzywej dla wyniku `score`: poziomy kwantyla w miesiącu fałdu (`levels`) albo stałe progi (`thresholds`);
     koszt na osi x w jednostkach `cost` (`ev.false_counts`; od etapu C `ev.COST`).
     Próg z kwantyla nigdy nie jest równy najmniejszemu wynikowi w miesiącu: przy wynikach z masą w zerze (B4-wierny, B6)
@@ -115,7 +115,7 @@ def decompose(ctx: ev.EvalCtx, fr: Frame, score: np.ndarray, folds, month, epf, 
                     th = above.min() if above.size else np.inf
             else:
                 th = p
-            on_by_fold[f] = ev.alarm_mask(score, th, th, ctx.night, kind=kind)
+            on_by_fold[f] = ev.alarm_mask(score, th, th, ctx.night, kind=kind, score_on=score_on)
         rows.append(_point(ctx, fr, epf, folds, month, on_by_fold, v, cost=cost))
     return Decomp(*(np.array([r[i] for r in rows]) for i in range(4)))
 
