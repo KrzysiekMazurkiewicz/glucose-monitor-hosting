@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="glucose_live_widget_label">Zucker (GlucareHub)</string>
+  <string name="glucose_live_widget_description">Der Zucker deiner Familie auf dem Startbildschirm, aktualisiert bei jedem Messwert.</string>
+  <string name="glucose_live_widget_off">Öffne GlucareHub und melde dich an, um hier den Zucker zu sehen.</string>
+</resources>

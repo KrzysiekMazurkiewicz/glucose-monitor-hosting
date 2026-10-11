@@ -21,11 +21,18 @@ describe('thresholds like the web panel', () => {
   });
 
   it('formats in the person’s unit', () => {
-    expect(fmtThreshold({ unit: 'mgdl' }, 70, 'mg/dl', 'pl-PL')).toBe('70 mg/dl');
-    expect(fmtThreshold({ unit: 'mgdl' }, 70, 'mmol', 'pl-PL')).toBe('3,9 mmol/l');
-    expect(fmtThreshold({ unit: 'min' }, 20, 'mg/dl', 'pl-PL')).toBe('20 min');
+    expect(fmtThreshold({ unit: 'mgdl' }, 70, 'mg/dl', 'pl-PL')).toBe('70\u00a0mg/dl');
+    expect(fmtThreshold({ unit: 'mgdl' }, 70, 'mmol', 'pl-PL')).toBe('3,9\u00a0mmol/l');
+    expect(fmtThreshold({ unit: 'min' }, 20, 'mg/dl', 'pl-PL')).toBe('20\u00a0min');
     expect(fmtThreshold({ unit: 'pct' }, 20, 'mg/dl', 'pl-PL')).toBe('20%');
-    expect(fmtThreshold({ unit: 'rate' }, 30, 'mg/dl', 'pl-PL')).toBe('3 mg/dl/min');
+    expect(fmtThreshold({ unit: 'rate' }, 30, 'mg/dl', 'pl-PL')).toBe('3\u00a0mg/dl/min');
+  });
+
+  it('German: minutes as in the app texts, a space before the percent sign, a decimal comma', () => {
+    expect(fmtThreshold({ unit: 'min' }, 20, 'mg/dl', 'de-DE')).toBe('20\u00a0Min.');
+    expect(fmtThreshold({ unit: 'pct' }, 20, 'mg/dl', 'de-DE')).toBe('20\u00a0%');
+    expect(fmtThreshold({ unit: 'mgdl' }, 70, 'mmol', 'de-DE')).toBe('3,9\u00a0mmol/l');
+    expect(fmtThreshold({ unit: 'mgdl' }, 70, 'mmol', 'en-GB')).toBe('3.9\u00a0mmol/l');
   });
 });
 

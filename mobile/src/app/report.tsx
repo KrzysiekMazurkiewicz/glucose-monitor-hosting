@@ -24,7 +24,7 @@ const PERIODS = [14, 30, 90] as const;
  */
 export default function ReportScreen() {
   const t = useTheme();
-  const { t: tr, date, locale } = useFormat();
+  const { t: tr, date, locale, percent } = useFormat();
   const now = useNow(5 * 60_000);
   const live = useSession().source === 'live';
   const people = usePeople().data ?? [];
@@ -65,7 +65,7 @@ export default function ReportScreen() {
           <Card style={{ gap: 12 }}>
             <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 10 }}>
               <Txt size={44} weight="extrabold" color={t.success} style={{ lineHeight: 50 }}>
-                {`${Math.round(s.bands[2] ?? 0)}%`}
+                {percent(s.bands[2] ?? 0)}
               </Txt>
               <Txt size={15} color={t.muted} style={{ marginBottom: 8, flex: 1 }}>
                 {tr('report.tir')}
@@ -84,16 +84,16 @@ export default function ReportScreen() {
                   <Txt size={14} style={{ flex: 1 }}>
                     {tr(`report.bands.${i}`)}
                   </Txt>
-                  <Txt size={14} weight="bold">{`${Math.round(s.bands[i] ?? 0)}%`}</Txt>
+                  <Txt size={14} weight="bold">{percent(s.bands[i] ?? 0)}</Txt>
                 </View>
               ))}
             </View>
           </Card>
           <Card style={{ gap: 10 }}>
             <Stat label={tr('report.mean')} value={s.mean != null ? glu(s.mean) : '–'} />
-            <Stat label={tr('report.gmi')} value={s.gmi != null ? `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(s.gmi)}%` : '–'} />
-            <Stat label={tr('report.cv')} value={s.cv != null ? `${Math.round(s.cv)}%` : '–'} />
-            <Stat label={tr('report.sensor')} value={`${Math.round(s.activePct)}%`} />
+            <Stat label={tr('report.gmi')} value={s.gmi != null ? percent(s.gmi, 1) : '–'} />
+            <Stat label={tr('report.cv')} value={s.cv != null ? percent(s.cv) : '–'} />
+            <Stat label={tr('report.sensor')} value={percent(s.activePct)} />
             <Stat label={tr('report.hypos')} value={tr('report.hyposLine', { n: s.hypos.count, night: s.hypos.night, severe: s.hypos.severe })} />
             <Txt size={13} color={t.muted}>
               {tr('report.hyposHint')}
@@ -146,7 +146,7 @@ export default function ReportScreen() {
                     {date(Date.parse(`${d.date}T12:00:00`))}
                   </Txt>
                   <Txt size={15} weight="bold" color={d.tir != null && d.tir >= 70 ? t.success : t.text}>
-                    {d.tir != null ? `${d.tir}%` : '–'}
+                    {d.tir != null ? percent(d.tir) : '–'}
                   </Txt>
                 </View>
                 <Txt size={13} color={t.muted}>

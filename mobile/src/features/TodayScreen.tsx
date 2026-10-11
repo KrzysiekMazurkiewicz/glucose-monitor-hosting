@@ -3,6 +3,7 @@ import { router } from 'expo-router';
 import { Check, Clock, SlidersHorizontal, TriangleAlert } from 'lucide-react-native';
 import { useActiveAlarm, useCareMe, useNow, usePeople, useShifts, useThisDevice } from '@/data/hooks';
 import { currentShifts, nextShiftOf } from '@/domain/shifts';
+import { midSentence } from '@/i18n';
 import { useFormat } from '@/i18n/format';
 import { SAMPLE_FAMILY, sampleWeek } from '@/mock/sample';
 import { useSession } from '@/state/session';
@@ -16,7 +17,7 @@ import { radius, useTheme } from '@/ui/theme';
 /** E05 Dziś (właściciel) i Dziś opiekuna: baner alarmu, karty osób, dyżur (opiekun z serwerem: imię i rodzina z /v1/care/me, dyżur z /v1/care/shifts) */
 export function TodayScreen({ caregiver }: { caregiver?: boolean }) {
   const t = useTheme();
-  const { t: tr, time, ago } = useFormat();
+  const { t: tr, language, time, ago } = useFormat();
   const now = useNow();
   const peopleQ = usePeople();
   const people = peopleQ.data ?? [];
@@ -97,7 +98,7 @@ export function TodayScreen({ caregiver }: { caregiver?: boolean }) {
           {live || alarmState === 'open' ? <TriangleAlert size={24} color="#ffffff" /> : alarmState === 'acked' ? <Check size={24} color={t.success} /> : <Clock size={24} color={t.warning} />}
           <View style={{ flex: 1 }}>
             <Txt size={16} weight="extrabold" color={live || alarmState === 'open' ? '#ffffff' : t.text}>
-              {tr('today.alarmTitle', { person: alarmPerson.name, rule: tr(`rule.${alarm.rule}`).toLowerCase() })}
+              {tr('today.alarmTitle', { person: alarmPerson.name, rule: midSentence(tr(`rule.${alarm.rule}`), language) })}
             </Txt>
             <Txt size={14} color={live || alarmState === 'open' ? '#ffffff' : t.muted}>
               {live

@@ -1,12 +1,21 @@
 import { useTranslation } from 'react-i18next';
 import { minutesSince } from '@/domain/glucose';
+import { localeTagOf, percentText } from './languages';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
-/** formatting helpers in the current language: "3 min ago", "21:47", "12.11.2026" */
+/** data w zwyczaju języka: „1.11.2026” (pl), „01.11.2026” (de), „01/11/2026” (en, jak w Wielkiej Brytanii) */
+export function dateText(at: number, language: string): string {
+  const d = new Date(at);
+  if (language === 'pl') return `${d.getDate()}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`;
+  if (language === 'de') return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`;
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+}
+
+/** formatting helpers in the current language: "3 min ago", "21:47", and dates as in dateText */
 export function useFormat() {
   const { t, i18n } = useTranslation();
-  const locale = i18n.language === 'en' ? 'en-GB' : 'pl-PL';
+  const locale = localeTagOf(i18n.language);
   const ago = (at: number, now: number) => {
     const m = minutesSince(at, now);
     if (m < 1) return t('common.justNow');
@@ -19,9 +28,7 @@ export function useFormat() {
     const d = new Date(at);
     return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
-  const date = (at: number) => {
-    const d = new Date(at);
-    return locale === 'pl-PL' ? `${d.getDate()}.${pad(d.getMonth() + 1)}.${d.getFullYear()}` : `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
-  };
-  return { t, locale, ago, time, date };
+  const date = (at: number) => dateText(at, i18n.language);
+  const percent = (v: number, fractionDigits = 0) => percentText(v, i18n.language, fractionDigits);
+  return { t, language: i18n.language, locale, ago, time, date, percent };
 }

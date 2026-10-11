@@ -1,9 +1,10 @@
-import '@/i18n';
+import { followSystemLanguage } from '@/i18n';
 import { useEffect, useState, type ReactNode } from 'react';
 import { AppState, StyleSheet, View } from 'react-native';
 import { Lock } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { router, Stack } from 'expo-router';
+import { useLocales } from 'expo-localization';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -57,9 +58,18 @@ function Navigation() {
   const t = useTheme();
   const { sessionLost, source } = useSession();
   const { t: tr, i18n } = useTranslation();
+  const locales = useLocales();
   useEffect(() => {
     if (sessionLost) router.replace('/');
   }, [sessionLost]);
+  // język telefonu albo aplikacji zmieniony w ustawieniach systemu: aplikacja mówi nim od razu, bez ponownego uruchomienia
+  useEffect(() => {
+    followSystemLanguage();
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') followSystemLanguage();
+    });
+    return () => sub.remove();
+  }, [locales]);
   // cukier na blokadzie: teksty w języku aplikacji i token Firebase przy starcie i zmianie języka, świeże dane po powrocie do aplikacji
   useEffect(() => {
     if (source !== 'live') return;

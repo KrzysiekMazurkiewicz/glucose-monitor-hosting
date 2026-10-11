@@ -51,6 +51,12 @@ export interface LiveNative {
   openAlarmChannelSettings(): boolean;
   /** wylogowanie albo odłączenie telefonu: alarmy znikają z ekranu i przestają dzwonić */
   clearAlarms(): void;
+  /** język aplikacji w systemie (Android 13+): "" = jak telefon, null = starszy Android (wybór trzyma aplikacja) */
+  appLanguage(): string | null;
+  /** ustawia język aplikacji w systemie ("" = jak telefon); false na Androidzie < 13 */
+  setAppLanguage(tag: string): boolean;
+  /** język telefonu, niezależnie od języka aplikacji (np. „pl-PL”) */
+  systemLanguage(): string;
 }
 
 export const liveNative: LiveNative | null = Platform.OS === 'android' ? requireOptionalNativeModule<LiveNative>('GlucoseLive') : null;

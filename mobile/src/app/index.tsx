@@ -1,17 +1,19 @@
 import { Linking, Pressable, View } from 'react-native';
 import { Redirect, router } from 'expo-router';
-import { Droplet, QrCode, TriangleAlert } from 'lucide-react-native';
+import { Droplet, Globe, QrCode, TriangleAlert } from 'lucide-react-native';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
+import { LANGUAGES } from '@/i18n';
 import { useSession } from '@/state/session';
 import { Screen } from '@/ui/layout';
 import { Button, Card, Chip, Notice, Txt } from '@/ui/primitives';
 import { radius, useTheme } from '@/ui/theme';
 
-/** E01 Powitanie: konto właściciela albo kod od rodziny (opiekun). Bez zakładania konta i bez cennika. */
+/** E01 Powitanie: konto właściciela albo kod od rodziny (opiekun). Bez zakładania konta i bez cennika. Język można zmienić już tutaj, przed zalogowaniem. */
 export default function Welcome() {
   const t = useTheme();
-  const { t: tr } = useTranslation();
+  const { t: tr, i18n } = useTranslation();
+  const language = LANGUAGES.find((l) => l.code === i18n.language)?.label ?? i18n.language;
   const { mode, ready, sessionLost } = useSession();
   if (!ready) return null;
   if (mode === 'owner') return <Redirect href="/today" />;
@@ -25,6 +27,17 @@ export default function Welcome() {
         <Txt size={22} weight="extrabold">
           GlucareHub
         </Txt>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${tr('language.title')}: ${language}`}
+          onPress={() => router.push('/language')}
+          style={({ pressed }) => ({ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 48, paddingHorizontal: 10, borderRadius: radius.sm, opacity: pressed ? 0.6 : 1 })}
+        >
+          <Globe size={18} color={t.primary} />
+          <Txt size={15} weight="semibold" color={t.primary}>
+            {language}
+          </Txt>
+        </Pressable>
       </View>
 
       {sessionLost ? (

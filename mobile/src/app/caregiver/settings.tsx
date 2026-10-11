@@ -8,7 +8,7 @@ import type { CaregiverMeDto } from '@/api/dto';
 import { useCareMe, usePeople } from '@/data/hooks';
 import { AlarmsCard } from '@/features/AlarmsCard';
 import { LiveViewCard } from '@/features/LiveViewCard';
-import { LanguagePicker, SwitchRow, VersionLine } from '@/features/settingsParts';
+import { LanguageSetting, SwitchRow, VersionLine } from '@/features/settingsParts';
 import { useFormat } from '@/i18n/format';
 import { liveSupported } from '@/live/live';
 import { useSession } from '@/state/session';
@@ -90,7 +90,7 @@ export default function CaregiverSettings() {
       ) : null}
 
       <Card style={{ paddingVertical: 4 }}>
-        <LanguagePicker label={tr('care.alarmLanguage')} onChange={(l) => void save({ locale: l })} />
+        <LanguageSetting title={tr('care.language')} />
         <View style={{ gap: 10, paddingVertical: 10, borderTopWidth: 1, borderTopColor: t.divider }}>
           <Txt size={16} weight="bold">
             {tr('care.unitsLabel')}

@@ -1,11 +1,13 @@
+import { useCallback, useState } from 'react';
 import { Switch, View } from 'react-native';
+import { router, useFocusEffect } from 'expo-router';
 import Constants from 'expo-constants';
 import { useTranslation } from 'react-i18next';
 import { API_URL } from '@/api/client';
-import type { Language } from '@/i18n';
+import { chosenLanguage, LANGUAGES } from '@/i18n';
 import { useAppearance, type Appearance } from '@/state/appearance';
 import { useSession } from '@/state/session';
-import { Segmented, Txt } from '@/ui/primitives';
+import { ListRow, Segmented, Txt } from '@/ui/primitives';
 import { useTheme } from '@/ui/theme';
 
 export function SwitchRow({ title, hint, value, onChange, first, disabled }: { title: string; hint?: string; value: boolean; onChange: (v: boolean) => void; first?: boolean; disabled?: boolean }) {
@@ -34,28 +36,13 @@ export function SwitchRow({ title, hint, value, onChange, first, disabled }: { t
   );
 }
 
-/** language of the app; `onChange` – also after the switch (a caregiver's phone saves it as the language of its alarms, B8) */
-export function LanguagePicker({ label, onChange }: { label: string; onChange?: (l: Language) => void }) {
+/** „Język ›” w Ustawieniach: bieżący język (albo „jak telefon”), dotknięcie otwiera ekran Język */
+export function LanguageSetting({ title }: { title: string }) {
   const { t, i18n } = useTranslation();
-  return (
-    <View style={{ gap: 10, paddingVertical: 10 }}>
-      <Txt size={16} weight="bold">
-        {label}
-      </Txt>
-      <Segmented<Language>
-        label={label}
-        value={i18n.language === 'en' ? 'en' : 'pl'}
-        onChange={(l) => {
-          void i18n.changeLanguage(l);
-          onChange?.(l);
-        }}
-        options={[
-          { value: 'pl', label: t('settings.polish') },
-          { value: 'en', label: t('settings.english') },
-        ]}
-      />
-    </View>
-  );
+  const [choice, setChoice] = useState(() => chosenLanguage());
+  useFocusEffect(useCallback(() => setChoice(chosenLanguage()), []));
+  const name = LANGUAGES.find((l) => l.code === i18n.language)?.label ?? i18n.language;
+  return <ListRow first title={title} subtitle={choice ? name : t('language.phoneShort', { name })} onPress={() => router.push('/language')} />;
 }
 
 export function AppearancePicker() {
