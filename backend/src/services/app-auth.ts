@@ -6,6 +6,7 @@ import { ensureCaregiverPushChannel, ensurePushChannel } from './alert-channels.
 import { audit } from './audit.js';
 import { checkCustomerPassword, type Principal } from './auth.js';
 import { ProblemError } from './errors.js';
+import { enqueueEmail } from './outbox.js';
 
 /*
  * Sesje telefonów z aplikacją mobilną (plan-mobile.md, B3a). Telefon to wiersz `app_devices` z własną sesją, niezależną od sesji przeglądarki:
@@ -28,6 +29,8 @@ export const APP_REFRESH_GRACE_HOURS = 24;
 /** najwyżej tyle telefonów właściciela naraz; nadmiar to 409, nigdy ciche odłączenie (odłączony telefon nie dostałby alarmu) */
 export const APP_OWNER_DEVICE_LIMIT = 10;
 const LAST_SEEN_EVERY_MS = 5 * 60_000;
+/** e-mail do właściciela tyle dni przed końcem sesji telefonu, który dzwoni przy alarmach (warnExpiringPhones) */
+export const APP_EXPIRY_WARN_DAYS = 7;
 
 export interface AppDeviceInput {
   installId: string;
@@ -273,4 +276,52 @@ export async function updateAppDevice(ctx: Ctx, deviceId: string, p: AppDevicePa
     if (p.alarmsEnabled && row.role === 'caregiver' && row.recipient_id) await ensureCaregiverPushChannel(ctx.db, row.recipient_id, ctx.clock.now());
   }
   return getAppDevice(ctx, deviceId);
+}
+
+/** SQL: długość sesji telefonu wg roli wiersza app_devices (jak refreshTtlMs) – w godzinach, bo „dni” w Postgresie przesuwa zmiana czasu */
+const TTL_SQL = `make_interval(hours => 24 * CASE WHEN role = 'caregiver' THEN ${APP_CAREGIVER_REFRESH_TTL_DAYS} ELSE ${APP_REFRESH_TTL_DAYS} END)`;
+
+/**
+ * Telefon, który właśnie odebrał alarm (POST /v1/app/receipt) albo pobrał podgląd na blokadę (GET /v1/app/live), żyje: jego sesja przesuwa się jak przy
+ * odświeżeniu (90 dni, telefon opiekuna – rok). Telefon używany tylko jako budzik, na którym nikt nie otwiera aplikacji, nie przestaje więc dzwonić po cichu.
+ * Najwyżej raz na dobę. Telefon odłączony albo z sesją po terminie – bez zmian (aplikacja już się dowiedziała, że jest wylogowana).
+ */
+export async function extendPhoneSession(q: Queryable, deviceId: string, now: Date): Promise<boolean> {
+  const r = await q.query(
+    `UPDATE app_devices SET refresh_expires_at = $2::timestamptz + ${TTL_SQL}, last_seen_at = $2
+      WHERE id = $1 AND revoked_at IS NULL AND refresh_expires_at > $2 AND refresh_expires_at < $2::timestamptz + ${TTL_SQL} - interval '24 hours'`,
+    [deviceId, now],
+  );
+  return r.rowCount === 1;
+}
+
+/**
+ * Telefon z włączonymi alarmami, który od dawna się nie odzywa (nie odebrał alarmu, nie pobrał podglądu, nikt nie otworzył aplikacji): właściciel konta dostaje
+ * e-mail APP_EXPIRY_WARN_DAYS dni przed końcem sesji, bo potem telefon przestaje dzwonić. Raz na termin: klucz w outboxie z końcem sesji, więc po jej
+ * przesunięciu kolejne ostrzeżenie przyjdzie dopiero przed następnym terminem. Zadanie utrzymania (scheduler); zwraca liczbę nowych e-maili.
+ */
+export async function warnExpiringPhones(ctx: Ctx): Promise<number> {
+  const now = ctx.clock.now();
+  const key = (deviceId: string, until: Date) => `app-expiring:${deviceId}:${until.getTime()}`;
+  const rows = (await ctx.db.query(
+    `SELECT d.id, d.label, d.role, d.refresh_expires_at, r.name AS recipient_name, a.email, a.locale
+       FROM app_devices d JOIN accounts a ON a.id = d.account_id LEFT JOIN alert_recipients r ON r.id = d.recipient_id
+      WHERE d.revoked_at IS NULL AND d.alarms_enabled AND d.push_token IS NOT NULL AND d.refresh_expires_at > $1 AND d.refresh_expires_at <= $2
+        AND a.deleted_at IS NULL AND a.email_verified_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM email_outbox o WHERE o.dedupe_key = 'app-expiring:' || d.id || ':' || floor(extract(epoch FROM d.refresh_expires_at) * 1000)::bigint)
+      ORDER BY d.refresh_expires_at, d.id LIMIT 100`,
+    [now, new Date(now.getTime() + APP_EXPIRY_WARN_DAYS * 86_400_000)],
+  )).rows as { id: string; label: string | null; role: 'owner' | 'caregiver'; refresh_expires_at: Date; recipient_name: string | null; email: string; locale: string }[];
+  const link = `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`;
+  let n = 0;
+  for (const d of rows) {
+    const until = new Date(d.refresh_expires_at);
+    const queued = await enqueueEmail(ctx.db, now, {
+      to: d.email, template: 'app_phone_expiring',
+      payload: { locale: d.locale, phone: d.label ?? '', recipient: d.role === 'caregiver' ? d.recipient_name ?? '' : '', until: until.toISOString(), link },
+      dedupeKey: key(d.id, until),
+    });
+    if (queued) n++;
+  }
+  return n;
 }

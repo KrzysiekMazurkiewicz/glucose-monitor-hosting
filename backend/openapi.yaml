@@ -554,11 +554,14 @@ paths:
       summary: Telefon potwierdza odbiór alarmu (usługa Firebase w aplikacji, bez sesji)
       description: |
         Wołane przez usługę telefonu zaraz po przyjściu alarmu z Firebase, także przy zamkniętej aplikacji. `token` – token akcji z treści alarmu (ten sam co przy przyciskach),
-        `device` – id telefonu z treści alarmu. Doręczenie na ten telefon przechodzi z `sent` na `delivered` (historia w panelu; podstawa pod SMS awaryjny). Nieznany telefon
-        albo doręczenie już potwierdzone – 204 bez zmian. Zły / wygasły token → 401 `invalid_token`. Limit 60 / min per IP.
+        `device` – id telefonu z treści alarmu, `shown` – czy telefon pokazał alarm (`false`: powiadomienia aplikacji albo kanał alarmów wyłączone w telefonie; aplikacja
+        sprzed 0.5.1 pola nie wysyła = pokazał). Doręczenie na ten telefon przechodzi z `sent` na `delivered`, a przy `shown: false` na `failed` z błędem `notifications_off`
+        (historia w panelu; od tego zależy zapas: Telegram i SMS tej osoby czekają na `delivered`, a po `notifications_off` idą od razu). Telefon, który odbiera alarmy,
+        żyje: jego sesja przesuwa się jak przy odświeżeniu (najwyżej raz na dobę). Nieznany telefon albo doręczenie już potwierdzone – 204 bez zmian. Zły / wygasły token →
+        401 `invalid_token`. Limit 60 / min per IP.
       requestBody:
         required: true
-        content: { application/json: { schema: { type: object, additionalProperties: false, required: [token, device], properties: { token: { type: string, minLength: 20, maxLength: 200 }, device: { type: string, format: uuid } } } } }
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [token, device], properties: { token: { type: string, minLength: 20, maxLength: 200 }, device: { type: string, format: uuid }, shown: { type: boolean } } } } }
       responses:
         '204': { description: Przyjęte }
         '401': { $ref: '#/components/responses/Problem' }
@@ -1849,10 +1852,11 @@ paths:
   /v1/me/alerts/sms-fallback:
     put:
       tags: [me]
-      summary: SMS zapasowy – po ilu minutach bez potwierdzenia z telefonu z aplikacją
+      summary: Zapas za telefonem z aplikacją (Telegram i SMS) – po ilu minutach bez potwierdzenia z telefonu
       description: |
-        Ustawienie konta (decyzje właściciela 10.10 i 11.10.2026, B11): odbiorca, którego telefon z aplikacją przyjął alarm, dostaje SMS dopiero po tylu minutach i tylko wtedy,
-        gdy telefon nie potwierdził odbioru, nikt nie zareagował, a alarm trwa. `minutes`: 0 (SMS od razu, jak przed zmianą), 2, 3, 5, 10 albo 15; inna wartość – 422. Domyślnie 3.
+        Ustawienie konta (decyzje właściciela 10.10 i 11.10.2026, B11): odbiorca, którego telefon z aplikacją przyjął alarm, dostaje Telegram i SMS dopiero po tylu minutach
+        i tylko wtedy, gdy telefon nie potwierdził odbioru (albo zgłosił, że go nie pokazał), nikt nie zareagował, a alarm trwa; „koniec alarmu” i notki rodziny taka osoba
+        dostaje tylko na telefon. `minutes`: 0 (wszystko naraz, jak przed zmianą), 2, 3, 5, 10 albo 15; inna wartość – 422. Domyślnie 3. Nazwa trasy z czasów samego SMS-a.
         Odbiorca bez telefonu z alarmami i telefon, do którego push się nie udał – SMS od razu. Z sesji telefonu tylko przy dozwolonej zmianie alarmów (`appEdit`; inaczej 403
         `app_edit_disabled`). Bez bramki planu (SMS-y i tak liczą limit planu). Audyt `alerts.sms_fallback`.
       security: [{ bearer: [] }, { cookieAuth: [] }, { appBearer: [] }]
@@ -5420,7 +5424,7 @@ components:
       type: object
       required: [channels, recipients, appEdit, smsFallbackMin, items, history]
       properties:
-        smsFallbackMin: { type: integer, minimum: 0, maximum: 30, description: 'SMS zapasowy (B11): ile minut SMS czeka na potwierdzenie odbioru alarmu przez telefon z aplikacją; 0 = SMS od razu (PUT /v1/me/alerts/sms-fallback)' }
+        smsFallbackMin: { type: integer, minimum: 0, maximum: 30, description: 'zapas za telefonem z aplikacją (B11): ile minut Telegram i SMS czekają na potwierdzenie odbioru alarmu przez telefon; 0 = wszystko naraz (PUT /v1/me/alerts/sms-fallback)' }
         appEdit: { type: boolean, description: 'telefony z aplikacją mogą zmieniać reguły i godziny ciszy (PUT /v1/me/alerts/app-edit, tylko panel); false = PUT /v1/me/alerts z telefonu → 403 app_edit_disabled' }
         channels:
           type: object

@@ -729,14 +729,15 @@ function AppPhones({ A, lang, appEdit, onChanged }: { A: AlertsText; lang: strin
 
 const SMS_FALLBACK_CHOICES = [0, 2, 3, 5, 10, 15];
 
-/** backup SMS (B11): how long the SMS waits for a phone with the app to confirm the alarm; the same setting is in the phone app */
+/** backup for people with the phone app (B11): how long Telegram and SMS wait for the phone to confirm the alarm; the same setting is in the phone app */
 function SmsFallback({ minutes, A, onChanged }: { minutes: number; A: AlertsText; onChanged: () => void }) {
   const api = useApi();
   const { toast } = useLive();
   const { busy, problem, run } = useRun();
   const label = (n: number) => (n === 0 ? A.smsFallbackNow : fill(A.smsFallbackAfter, { n }));
   return (
-    <div className="mt-2 flex flex-col gap-1.5 rounded-xl bg-surface2 p-3" data-testid="alerts-sms-fallback">
+    <div className="flex flex-col gap-1.5 border-t border-border pt-3" data-testid="alerts-sms-fallback">
+      <span className="flex items-center gap-2 text-[0.9rem] font-bold"><Smartphone aria-hidden="true" className="h-4 w-4 text-primary" />{A.smsFallbackH}</span>
       <label className="flex flex-wrap items-center gap-2 text-[0.85rem] font-semibold">
         {A.smsFallbackLabel}
         <Select
@@ -959,10 +960,11 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
           <>
             <span className={cn('text-[0.8rem]', sms.exhausted ? 'font-semibold text-warn' : 'text-muted')} data-testid="alerts-sms-usage">{sms.exhausted && sms.resetsAt ? fill(A.smsExhausted, { date: date.format(new Date(sms.resetsAt)) }) : fill(A.smsUsage, { used: sms.used, limit: sms.limit })}</span>
             <span className="text-[0.75rem] text-muted">{A.smsNoValue}</span>
-            {d.smsFallbackMin !== undefined ? <SmsFallback minutes={d.smsFallbackMin} A={A} onChanged={onChanged} /> : null}
           </>
         )}
       </div>
+      {/* Telegram i SMS osób z telefonem czekają na telefon: ustawienie widać także bez SMS-ów na serwerze */}
+      {d.smsFallbackMin !== undefined ? <SmsFallback minutes={d.smsFallbackMin} A={A} onChanged={onChanged} /> : null}
       <div className="flex flex-col gap-1 border-t border-border pt-3">
         <span className="flex items-center gap-2 text-[0.9rem] font-bold"><Mail aria-hidden="true" className="h-4 w-4 text-primary" />{d.channels.email ? fill(A.emailTo, { email: d.channels.email }) : A.ch.email}</span>
         <span className="text-[0.8rem] text-muted">{A.emailHint}</span>
@@ -1043,7 +1045,7 @@ function deliveredLine(e: AlertEventDto, A: AlertsText, time: string): string {
 }
 
 function deliveryLine(d: AlertDeliveryDto, A: AlertsText, hm: (iso: string) => string): string {
-  // SMS zapasowy (B11): czeka do godziny albo wyszedł / został pominięty jako zapasowy
+  // zapas za telefonem (B11: Telegram, SMS): czeka do godziny albo wyszedł / odpadł jako zapas
   const fallback = d.dueAt ? (d.status === 'waiting' ? fill(A.deliveryFallbackAt, { time: hm(d.dueAt) }) : A.deliveryFallback) : null;
   const notes = [fallback, d.error ? (A.deliveryError[d.error] ?? d.error) : null].filter(Boolean).join(', ');
   const status = `${A.deliveryStatus[d.status] ?? d.status}${notes ? ` (${notes})` : ''}`;

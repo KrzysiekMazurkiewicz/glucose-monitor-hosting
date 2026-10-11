@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Ctx } from '../ctx.js';
 import { personUnits } from '../domain/glucose-units.js';
+import { extendPhoneSession } from './app-auth.js';
 import { ProblemError } from './errors.js';
 import type { Direction, Reading } from './glucose.js';
 import { liveSubscriptionSql } from './live-subscriptions.js';
@@ -83,6 +84,8 @@ export async function authenticateLive(ctx: Ctx, token: string): Promise<{ accou
   if (now.getTime() - new Date(d.last_seen_at).getTime() > LAST_SEEN_EVERY_MS) {
     await ctx.db.query('UPDATE app_devices SET last_seen_at=$2 WHERE id=$1', [d.id, now]);
   }
+  // telefon, który pobiera podgląd, żyje: jego sesja się przesuwa (raz na dobę), więc nie przestanie po cichu dzwonić przy alarmach
+  await extendPhoneSession(ctx.db, d.id, now);
   return { accountId: d.account_id, deviceId: d.id };
 }
 

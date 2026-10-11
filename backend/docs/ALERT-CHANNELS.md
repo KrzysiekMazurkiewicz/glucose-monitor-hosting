@@ -92,7 +92,7 @@ Phones with the mobile app (`app_devices`, plan-mobile.md B6 and B8) are push de
 - **The owner's phones** (signed in with the password) belong to the owner's push channel, next to the browsers.
 - **A caregiver's phone** (role `caregiver`, `recipient_id`) is paired with a one-time code. The owner creates the code for a recipient who is not the owner (second parent, grandmother): `POST /v1/me/alerts/recipients/{id}/app-pairing` → `POST /v1/app/pair`.
   - It belongs to that recipient's own push channel. The channel is created when the phone turns alarms on.
-  - So on-call, escalation, the backup SMS and "X is on it" work for that person as for any channel.
+  - So on-call, escalation, the backup (Telegram and SMS after the phone) and "X is on it" work for that person as for any channel.
   - Deleting that channel turns alarms off on the caregiver's phones and leaves the owner's browsers alone.
   - The caregiver's session has only `/v1/app/*` and `/v1/care/*`.
 
@@ -106,6 +106,18 @@ The phone confirms the receipt (`POST /v1/app/receipt`: `sent` → `delivered`; 
 token (`POST /v1/alerts/act`) or from the app's alarm screen (`POST /v1/app/alerts/{id}/act`, the owner through the push channel), and asks for a test
 that goes only to the owner's push devices (`POST /v1/app/device/test-alarm`). Firebase answering `gone` clears the phone's token (the app registers a
 new one at its next start). `noDevices` counts phones too; `GET /v1/me/alerts` reports them in `channels.push.phones`.
+
+**The phone first, Telegram and SMS as the backup (B11; owner's request, 11 Oct 2026).** For a person whose phone took the alarm (Firebase accepted the
+push), Telegram and SMS wait: an `alert_deliveries` row with status `waiting` and `due_at` = now + the account's minutes (`accounts.sms_fallback_min`,
+default 3, `PUT /v1/me/alerts/sms-fallback`). The orchestrator (`flushBackups`: the `live` loop every 15 s and the care tick) sends both when the time is
+up, unless the phone confirmed the receipt, someone acted (on it, snooze, mute) or the episode ended (`skipped` with `phone_confirmed`, `handled`,
+`over`). They go together, because Telegram reports no delivery and needs the same internet as the app: when the phone is offline, only SMS reaches it.
+A backup Telegram message is stored as a copy of the alarm (`delivery.messages` / `delivery.chats`), so actions and the end of the episode edit it.
+Such a person gets the end of the alarm, the "X is on it" note and the family notes (on-call, SMS limit) only on the phone. A failed push to the phone
+sends Telegram and SMS at once; 0 minutes sends everything at once. The receipt carries `shown` (app 0.5.1+): a phone whose notifications or alarm
+channel are off answers `shown: false`, the delivery becomes `failed` / `notifications_off` and the backup goes out at once. A phone that receives
+alarms or the lock-screen view stays signed in (`extendPhoneSession`, at most once a day); a silent phone with alarms on makes the owner get the
+`app_phone_expiring` e-mail 7 days before its session ends (`warnExpiringPhones`, maintenance tick), because after that it no longer rings.
 
 **Endpoint policy (QA review of the push layer).** The server POSTs to every stored endpoint, so `PUT /v1/me/push-subscriptions` accepts only
 addresses of the browsers' push services (`src/domain/push-endpoint.ts`: `fcm.googleapis.com`, `*.push.services.mozilla.com`,
@@ -232,6 +244,7 @@ fragmentu adresu (`#token=…`), więc nie trafia do access-logów ani do Refere
 kont próbnych idą na koszt firmy); po wyczerpaniu alarm idzie kanałami bezpłatnymi, a panel pokazuje komunikat. Konfiguracja: `TWILIO_*`,
 `PUSH_VAPID_*`, `PUBLIC_API_URL` (tabela wyżej; niepełny albo błędny zestaw nie zatrzymuje startu: kanał jest niedostępny, błąd w logu zawiera same nazwy zmiennych, a panel pokazuje „Kanał X: niepełna konfiguracja serwera”); webhook Twilio dla numeru: `POST <PUBLIC_API_URL>/v1/webhooks/twilio/sms`. Push z PWA nie
 przebija na iPhonie „Nie przeszkadzać” – panel to pokazuje i kieruje do SMS / eskalacji (P6).
+Telefon z aplikacją idzie pierwszy: osoba, której telefon przyjął alarm, dostaje Telegram i SMS dopiero, gdy telefon nie potwierdzi odbioru w czasie z ustawień (domyślnie 3 min) i nikt nie zareaguje – wtedy oba naraz, bo Telegram nie potwierdza doręczenia i potrzebuje tego samego internetu co aplikacja. „Koniec alarmu” i notki taka osoba dostaje tylko na telefon; 0 min = wszystko naraz. Telefon z wyłączonymi powiadomieniami zgłasza, że alarmu nie pokazał (`shown: false`), i zapas idzie od razu. Telefon, który odbiera alarmy, nie traci sesji; milczący – e-mail do właściciela 7 dni przed jej końcem.
 Wysyła wyłącznie orchestrator (bot, Twilio, klucz VAPID); API zapisuje akcje z SMS, push i e-maila oraz test z panelu, a edycje kopii w Telegramie, notki
 „X zajmuje się” i sam test wysyła orchestrator z kolejki w najbliższym ticku (`alert_followups`, `flushFollowups`). Po „koniec alarmu” kopie alarmów epizodu
 w Telegramie tracą „Zajmuję się” i „Drzemkę” (zostaje „Otwórz wykres”) i dostają dopisek „✅ Alarm minął o HH:MM” – raz na epizod, z tej samej kolejki (AUD-065).

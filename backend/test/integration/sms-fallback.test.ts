@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AppPushResult, AppPushSender } from '../../src/ports.js';
-import { evaluateAlerts, flushAlerts, flushSmsFallbacks } from '../../src/services/alerts.js';
+import { evaluateAlerts, flushAlerts, flushBackups } from '../../src/services/alerts.js';
 import { pollGlucose } from '../../src/services/glucose.js';
 import { CHANNELS_ENV, createHarness, type Harness } from '../helpers/harness.js';
 
@@ -91,13 +91,13 @@ describe('SMS zapasowy: telefon z aplikacją przyjął alarm', () => {
 
     h.clock.advance(2 * MIN);
     await setReadings(h, a.instanceId, [64, 63, 62]);
-    expect(await flushSmsFallbacks(h.ctx)).toEqual({ sent: 0, skipped: 0, errors: [] });
+    expect(await flushBackups(h.ctx)).toEqual({ sent: 0, skipped: 0, errors: [] });
     h.clock.advance(MIN);
-    expect(await flushSmsFallbacks(h.ctx)).toEqual({ sent: 1, skipped: 0, errors: [] });
+    expect(await flushBackups(h.ctx)).toEqual({ sent: 1, skipped: 0, errors: [] });
     expect(alarmSms(h)).toHaveLength(1);
     expect(await smsRows(h, row.id)).toEqual([expect.objectContaining({ status: 'sent', error: null })]);
     expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM alert_events WHERE alert_id=$1 AND action='delivered' AND channel='sms'`, [row.id])).rows[0].n).toBe(1);
-    expect(await flushSmsFallbacks(h.ctx)).toEqual({ sent: 0, skipped: 0, errors: [] });
+    expect(await flushBackups(h.ctx)).toEqual({ sent: 0, skipped: 0, errors: [] });
   });
 
   it('telefon potwierdził odbiór: SMS nie wychodzi; ktoś kliknął „Zajmuję się”: też nie; epizod minął: też nie', async () => {
@@ -111,7 +111,7 @@ describe('SMS zapasowy: telefon z aplikacją przyjął alarm', () => {
     const msg = push.sent.find((m) => m.data.id === String(first.id) && m.data.kind === 'alarm')!;
     expect((await h.api('POST', '/v1/app/receipt', { body: { token: msg.data.token, device: phone.deviceId } })).status).toBe(204);
     h.clock.advance(3 * MIN);
-    expect(await flushSmsFallbacks(h.ctx)).toEqual({ sent: 0, skipped: 1, errors: [] });
+    expect(await flushBackups(h.ctx)).toEqual({ sent: 0, skipped: 1, errors: [] });
     expect(await smsRows(h, first.id)).toEqual([expect.objectContaining({ status: 'skipped', error: 'phone_confirmed' })]);
 
     // kolejny epizod: bez potwierdzenia, ale „Zajmuję się” z aplikacji przed upływem czasu
@@ -123,7 +123,7 @@ describe('SMS zapasowy: telefon z aplikacją przyjął alarm', () => {
     expect(second.id).not.toBe(first.id);
     expect((await h.api('POST', `/v1/app/alerts/${second.id}/act`, { token: phone.accessToken, body: { action: 'ack' } })).json.reason).toBe('acked');
     h.clock.advance(3 * MIN);
-    expect(await flushSmsFallbacks(h.ctx)).toEqual({ sent: 0, skipped: 1, errors: [] });
+    expect(await flushBackups(h.ctx)).toEqual({ sent: 0, skipped: 1, errors: [] });
     expect(await smsRows(h, second.id)).toEqual([expect.objectContaining({ status: 'skipped', error: 'handled' })]);
 
     // trzeci epizod kończy się, zanim minie czas: SMS już nie ma sensu
@@ -136,7 +136,7 @@ describe('SMS zapasowy: telefon z aplikacją przyjął alarm', () => {
     await setReadings(h, a.instanceId, [90, 110, 130]);
     await evaluateAlerts(h.ctx);
     h.clock.advance(2 * MIN);
-    expect(await flushSmsFallbacks(h.ctx)).toEqual({ sent: 0, skipped: 1, errors: [] });
+    expect(await flushBackups(h.ctx)).toEqual({ sent: 0, skipped: 1, errors: [] });
     expect(await smsRows(h, third.id)).toEqual([expect.objectContaining({ status: 'skipped', error: 'over' })]);
     expect(alarmSms(h)).toEqual([]);
   });

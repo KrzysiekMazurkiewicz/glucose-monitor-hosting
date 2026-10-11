@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AppPushResult, AppPushSender } from '../../src/ports.js';
-import { evaluateAlerts, flushAlerts, flushSmsFallbacks } from '../../src/services/alerts.js';
+import { evaluateAlerts, flushAlerts, flushBackups } from '../../src/services/alerts.js';
 import { normalizePairCode } from '../../src/services/app-pairing.js';
 import { pollGlucose } from '../../src/services/glucose.js';
 import { runRetention } from '../../src/services/retention.js';
@@ -321,7 +321,7 @@ describe('alarmy na telefonie opiekuna', () => {
     expect((await h.ctx.db.query(`SELECT status FROM alert_deliveries WHERE alert_id=$1 AND kind='sms'`, [row.id])).rows).toEqual([{ status: 'waiting' }]);
     h.clock.advance(3 * MIN);
     await setReadings(h, a.instanceId, [64, 63, 62]);
-    expect(await flushSmsFallbacks(h.ctx)).toEqual({ sent: 1, skipped: 0, errors: [] });
+    expect(await flushBackups(h.ctx)).toEqual({ sent: 1, skipped: 0, errors: [] });
   });
 
   it('usunięcie kanału push opiekuna wyłącza alarmy na jego telefonach, nie rusza przeglądarek właściciela; odłączenie w panelu i usunięcie odbiorcy kończą sesję', async () => {
