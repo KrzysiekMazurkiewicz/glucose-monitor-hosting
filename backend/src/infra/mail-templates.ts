@@ -1,8 +1,10 @@
 import { DEFAULT_BRAND } from '../config.js';
+import { alertLang, alertLocaleTag, type AlertLang } from '../i18n/alert-lang.js';
 import type { OutgoingEmail } from '../ports.js';
 
 /**
- * Treść maili transakcyjnych (PL/EN wg `payload.locale`). Czysta funkcja: szablon + payload -> temat, tekst, HTML.
+ * Treść maili transakcyjnych (PL/EN wg `payload.locale`; maile alarmów i odbiorców także DE – i18n/alert-lang.ts, reszta po niemiecku na razie
+ * po angielsku). Czysta funkcja: szablon + payload -> temat, tekst, HTML.
  * Wszystkie wartości z payloadu są escapowane w HTML; linki muszą być http(s). Brak danych osobowych poza tym, co jest w payloadzie.
  */
 /** `headers` – dodatkowe nagłówki wiadomości (List-Unsubscribe maila alarmu, AUD-006) */
@@ -14,10 +16,10 @@ const safeUrl = (v: unknown): string => {
   const s = str(v);
   return /^https?:\/\/[^\s<>"']+$/i.test(s) ? s : '';
 };
-function fmtDate(v: unknown, loc: 'pl' | 'en'): string {
+function fmtDate(v: unknown, loc: AlertLang): string {
   const d = new Date(str(v));
   if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleDateString(loc === 'pl' ? 'pl-PL' : 'en-GB', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+  return d.toLocaleDateString(alertLocaleTag(loc), { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
 }
 /** chwila dla operatora: `2026-01-15 10:01 UTC` (pusto przy złej dacie) */
 function fmtUtc(v: unknown): string {
@@ -29,8 +31,9 @@ interface Body {
   subject: string; lines: string[]; link?: { url: string; label: string }; /** drugi link (np. „Zajmuję się” w alarmie) */ link2?: { url: string; label: string };
   /** wypis (mail alarmu): mały link na końcu */ unsubscribe?: { url: string; label: string }; headers?: Record<string, string>;
 }
-type Builder = (p: Record<string, unknown>, loc: 'pl' | 'en', brand: string) => Body;
-const t = (loc: 'pl' | 'en', pl: string, en: string) => (loc === 'pl' ? pl : en);
+type Builder = (p: Record<string, unknown>, loc: AlertLang, brand: string) => Body;
+/** niemiecki tylko tam, gdzie jest (maile alarmów i odbiorców); bez niego – angielski, jak dotąd */
+const t = (loc: AlertLang, pl: string, en: string, de?: string) => (loc === 'pl' ? pl : loc === 'de' && de !== undefined ? de : en);
 
 /** linie maila `ops_attention_digest` per źródło „Wymaga uwagi” (klucze z services/admin-attention.ts); `{n}` to liczba otwartych spraw */
 const DIGEST_LINES: Record<string, [pl: string, en: string]> = {
@@ -62,10 +65,12 @@ const TEMPLATES: Record<string, Builder> = {
   }),
   // AUD-006: prośba o potwierdzenie adresu odbiorcy alarmów – tylko link; bez imienia osoby, glikemii i adresu konta, które dodało ten adres
   alert_channel_verification: (p, l, brand) => ({
-    subject: t(l, `Potwierdź adres, aby dostawać powiadomienia ${brand}`, `Confirm your address to get ${brand} notifications`),
-    lines: [t(l, `Ktoś dodał ten adres jako odbiorcę powiadomień w ${brand}. Kliknij i potwierdź na stronie, która się otworzy, że to Twój adres i chcesz je dostawać. Link jest ważny ${str(p.expiresInDays) || '7'} dni i działa jednorazowo.`, `Someone added this address as a recipient of ${brand} notifications. Click and confirm on the page that opens that this is your address and you want them. The link is valid for ${str(p.expiresInDays) || '7'} days and works once.`),
-      t(l, 'Jeśli nie wiesz, o co chodzi, zignoruj tę wiadomość – bez potwierdzenia nie wyślemy na ten adres żadnego powiadomienia.', 'If you do not know what this is about, ignore this message – without the confirmation we will not send any notification to this address.')],
-    link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Potwierdź adres', 'Confirm address') } : undefined,
+    subject: t(l, `Potwierdź adres, aby dostawać powiadomienia ${brand}`, `Confirm your address to get ${brand} notifications`, `Bestätige deine Adresse, um ${brand}-Benachrichtigungen zu bekommen`),
+    lines: [t(l, `Ktoś dodał ten adres jako odbiorcę powiadomień w ${brand}. Kliknij i potwierdź na stronie, która się otworzy, że to Twój adres i chcesz je dostawać. Link jest ważny ${str(p.expiresInDays) || '7'} dni i działa jednorazowo.`, `Someone added this address as a recipient of ${brand} notifications. Click and confirm on the page that opens that this is your address and you want them. The link is valid for ${str(p.expiresInDays) || '7'} days and works once.`,
+      `Jemand hat diese Adresse als Empfänger von ${brand}-Benachrichtigungen eingetragen. Klicke und bestätige auf der Seite, die sich öffnet, dass das deine Adresse ist und du sie bekommen möchtest. Der Link gilt ${str(p.expiresInDays) || '7'} Tage und funktioniert einmal.`),
+      t(l, 'Jeśli nie wiesz, o co chodzi, zignoruj tę wiadomość – bez potwierdzenia nie wyślemy na ten adres żadnego powiadomienia.', 'If you do not know what this is about, ignore this message – without the confirmation we will not send any notification to this address.',
+        'Wenn du nicht weißt, worum es geht, ignoriere diese Nachricht – ohne Bestätigung schicken wir an diese Adresse keine Benachrichtigung.')],
+    link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Potwierdź adres', 'Confirm address', 'Adresse bestätigen') } : undefined,
   }),
   // AUD-078: trzecia blokada PIN-u linku z Udostępniania wyłącza link do decyzji właściciela konta; bez etykiety linku, osoby i odczytów (sam fakt i odnośnik do panelu)
   share_pin_blocked: (p, l, brand) => ({
@@ -222,14 +227,15 @@ const TEMPLATES: Record<string, Builder> = {
     };
   },
   glucose_alert: (p, l, brand) => ({
-    subject: str(p.title) || t(l, `Powiadomienie ${brand}`, `${brand} notification`),
-    lines: [str(p.title) || t(l, `Nowe powiadomienie – szczegóły w panelu ${brand}.`, `New notification – details in the ${brand} panel.`), str(p.detail),
-      ...(safeUrl(p.ackUrl) ? [t(l, 'Zajmujesz się tym? Kliknij „Zajmuję się” i potwierdź na stronie, która się otworzy – reszta rodziny się dowie, a alarm przestanie się powtarzać.', 'Taking care of it? Click “On it” and confirm on the page that opens – the rest of the family will know and the alarm stops repeating.')] : []),
-      t(l, 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.', 'This is an extra notification – keep your CGM app alarms on.')].filter(Boolean),
-    link: safeUrl(p.ackUrl) ? { url: safeUrl(p.ackUrl), label: t(l, '✋ Zajmuję się', '✋ On it') } : safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
-    link2: safeUrl(p.ackUrl) && safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
+    subject: str(p.title) || t(l, `Powiadomienie ${brand}`, `${brand} notification`, `${brand}-Benachrichtigung`),
+    lines: [str(p.title) || t(l, `Nowe powiadomienie – szczegóły w panelu ${brand}.`, `New notification – details in the ${brand} panel.`, `Neue Benachrichtigung – Details im ${brand}-Panel.`), str(p.detail),
+      ...(safeUrl(p.ackUrl) ? [t(l, 'Zajmujesz się tym? Kliknij „Zajmuję się” i potwierdź na stronie, która się otworzy – reszta rodziny się dowie, a alarm przestanie się powtarzać.', 'Taking care of it? Click “On it” and confirm on the page that opens – the rest of the family will know and the alarm stops repeating.',
+        'Kümmerst du dich darum? Klicke auf „Ich kümmere mich“ und bestätige auf der Seite, die sich öffnet – die restliche Familie erfährt es, und der Alarm wiederholt sich nicht mehr.')] : []),
+      t(l, 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.', 'This is an extra notification – keep your CGM app alarms on.', 'Das ist eine zusätzliche Benachrichtigung – lass die Alarme deiner CGM-App eingeschaltet.')].filter(Boolean),
+    link: safeUrl(p.ackUrl) ? { url: safeUrl(p.ackUrl), label: t(l, '✋ Zajmuję się', '✋ On it', '✋ Ich kümmere mich') } : safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings', 'Benachrichtigungseinstellungen') } : undefined,
+    link2: safeUrl(p.ackUrl) && safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings', 'Benachrichtigungseinstellungen') } : undefined,
     // AUD-006: wypis odbiorcy (strona z jednym przyciskiem) i List-Unsubscribe – one-click (RFC 8058) dla odbiorcy, ustawienia powiadomień dla właściciela konta
-    unsubscribe: safeUrl(p.unsubscribeUrl) ? { url: safeUrl(p.unsubscribeUrl), label: t(l, 'Nie chcesz tych powiadomień? Wypisz się', 'Do not want these notifications? Unsubscribe') } : undefined,
+    unsubscribe: safeUrl(p.unsubscribeUrl) ? { url: safeUrl(p.unsubscribeUrl), label: t(l, 'Nie chcesz tych powiadomień? Wypisz się', 'Do not want these notifications? Unsubscribe', 'Du möchtest diese Benachrichtigungen nicht? Abmelden') } : undefined,
     headers: safeUrl(p.listUnsubscribeUrl)
       ? { 'List-Unsubscribe': `<${safeUrl(p.listUnsubscribeUrl)}>`, ...(p.listUnsubscribeOneClick === true ? { 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } : {}) }
       : undefined,
@@ -239,14 +245,16 @@ const TEMPLATES: Record<string, Builder> = {
     const limit = str(p.limit);
     const until = fmtDate(p.resetsAt, l);
     return {
-      subject: t(l, `${brand}: limit SMS na ten miesiąc wyczerpany`, `${brand}: this month's SMS limit is used up`),
+      subject: t(l, `${brand}: limit SMS na ten miesiąc wyczerpany`, `${brand}: this month's SMS limit is used up`, `${brand}: SMS-Limit für diesen Monat aufgebraucht`),
       lines: [
-        ...(limit ? [t(l, `Limit planu: ${limit} SMS na miesiąc.`, `Plan limit: ${limit} SMS a month.`)] : []),
+        ...(limit ? [t(l, `Limit planu: ${limit} SMS na miesiąc.`, `Plan limit: ${limit} SMS a month.`, `Limit des Tarifs: ${limit} SMS pro Monat.`)] : []),
         t(l, `${until ? `Do ${until}` : 'Do końca miesiąca'} alarmy nie idą SMS-em, tylko Telegramem, push i e-mailem; bardzo niski cukier nadal idzie SMS-em.`,
-          `${until ? `Until ${until}` : 'Until the end of the month'} alarms do not go by SMS, only by Telegram, push and e-mail; very low glucose still goes by SMS.`),
-        t(l, 'Kto ma tylko SMS, nie dostanie pozostałych alarmów – dodaj mu w panelu Telegram albo powiadomienia push.', 'Anyone with SMS only will miss the other alarms – add Telegram or push notifications for them in the panel.'),
+          `${until ? `Until ${until}` : 'Until the end of the month'} alarms do not go by SMS, only by Telegram, push and e-mail; very low glucose still goes by SMS.`,
+          `${until ? `Bis ${until}` : 'Bis zum Monatsende'} gehen Alarme nicht per SMS, sondern nur per Telegram, Push und E-Mail; sehr niedriger Zucker geht weiter per SMS.`),
+        t(l, 'Kto ma tylko SMS, nie dostanie pozostałych alarmów – dodaj mu w panelu Telegram albo powiadomienia push.', 'Anyone with SMS only will miss the other alarms – add Telegram or push notifications for them in the panel.',
+          'Wer nur SMS hat, verpasst die übrigen Alarme – richte im Panel Telegram oder Push-Benachrichtigungen für diese Personen ein.'),
       ],
-      link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
+      link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings', 'Benachrichtigungseinstellungen') } : undefined,
     };
   },
   supplies_low: (p, l, brand) => {
@@ -357,7 +365,7 @@ const TEMPLATES: Record<string, Builder> = {
 export const KNOWN_TEMPLATES = Object.keys(TEMPLATES);
 
 export function renderMail(m: Pick<OutgoingEmail, 'template' | 'payload'>, brand: string = DEFAULT_BRAND): RenderedMail {
-  const loc: 'pl' | 'en' = String(m.payload?.locale ?? '').toLowerCase().startsWith('pl') ? 'pl' : 'en';
+  const loc = alertLang(String(m.payload?.locale ?? ''));
   const b = (TEMPLATES[m.template] ?? ((): Body => ({ subject: brand, lines: [] })))(m.payload ?? {}, loc, brand);
   const text = [...b.lines, ...(b.link ? [b.link.url] : []), ...(b.link2 ? [`${b.link2.label}: ${b.link2.url}`] : []), ...(b.unsubscribe ? [`${b.unsubscribe.label}: ${b.unsubscribe.url}`] : []), '', `— ${brand}`].join('\n\n').replace(/\n\n\n\n/g, '\n\n');
   const html = `<!doctype html><html><body style="font-family:system-ui,sans-serif;line-height:1.5;color:#1a1a1a">${b.lines.map((x) => `<p>${esc(x)}</p>`).join('')}${

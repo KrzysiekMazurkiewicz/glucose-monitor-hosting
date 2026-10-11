@@ -11,6 +11,8 @@
  *
  * A language is complete when its status is source or reviewed AND every safety message of the English catalog has a translation.
  * Safety messages are those tagged `safety` in the English metadata, plus everything under alert., telegram. and night. (no tag needed).
+ * The alarm texts themselves are not in the catalogs yet: they live in the code in Polish, English and German (alert-lang.ts, owner's decision of
+ * 11 Oct 2026 for German alarms before a native speaker checked them); moving them here is step IB3.
  * Formatting (time, numbers) works for every language in the table, complete or not: only the text depends on the catalog.
  */
 import manifest from './catalog/languages.json' with { type: 'json' };

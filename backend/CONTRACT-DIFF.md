@@ -908,3 +908,17 @@ Bez migracji i bez nowych ścieżek. Nowe pole: `shown` (boolean, opcjonalne) w 
 - **Sesja telefonu:**
   - Odbiór alarmu (`/v1/app/receipt`) i pobranie podglądu (`GET /v1/app/live`) przesuwają sesję jak odświeżenie: 90 dni, a telefon opiekuna 365 dni. Najwyżej raz na dobę. Sesji po terminie ani odłączonego telefonu nie wskrzeszają.
   - Telefon z alarmami, który milczy, wywołuje e-mail `app_phone_expiring` do właściciela 7 dni przed końcem sesji (zadanie utrzymania, raz na termin). Po końcu sesji telefon przestaje dzwonić.
+
+### 6.79 Alarmy po niemiecku (polecenie właściciela 11.10.2026: „zmień po stronie serwera, jak trzeba”)
+Bez migracji, bez nowych ścieżek i pól. Testy: `test/unit/alerts-de.test.ts`, `test/integration/alerts-german.test.ts`, `app/src/lib/serviceWorker.test.ts`.
+- **Odbiorca albo konto z językiem `de`** (także `de-AT` itp.) dostaje treść po niemiecku:
+  - alarm w Telegramie, SMS, push (Web Push i aplikacja) i e-mailu;
+  - powitanie bota, kod SMS i mail potwierdzenia adresu;
+  - raport z nocy, notki rodziny i powiadomienie o limicie SMS.
+  - Inne języki bez tłumaczeń (cs, uk) – po angielsku, jak dotąd. Pozostałe maile konta – po angielsku, jak dotąd.
+- **Pole `locale`** w treści push (Web Push i FCM aplikacji) może mieć teraz wartość `de`.
+- **Język czytającego zamiast języka konta:**
+  - `message` z `POST /v1/alerts/act`, odpowiedź na przycisk w Telegramie i odpowiedź SMS są w języku osoby, która kliknęła;
+  - dopisek w każdej kopii alarmu w Telegramie („X zajmuje się od…”, drzemka, koniec) i notki „X zajmuje się” są w języku odbiorcy tej kopii albo notki.
+  - Wcześniej wszystko to było w języku konta.
+- **Tłumaczenie niemieckie bez sprawdzenia przez native speakera:** świadome odstępstwo od ustalenia z 5.10.2026 tylko dla treści alarmów. Wycofanie: usunąć `de` z `ALERT_LANGS` w `src/i18n/alert-lang.ts`. Menu języków panelu bez zmian (`de` dalej `draft`).

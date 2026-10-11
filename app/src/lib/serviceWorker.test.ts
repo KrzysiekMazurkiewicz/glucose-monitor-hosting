@@ -93,6 +93,9 @@ describe('public/sw.js', () => {
     const en = loadWorker({ fetchResult: () => Promise.reject(new Error('offline')) });
     await en.fire('notificationclick', clickEvent({ ...ALERT, locale: 'en' }, 'ack'));
     expect(en.shown.at(-1)!.options.body).toBe('Could not save – open the app.');
+    const de = loadWorker({ fetchResult: () => Promise.reject(new Error('offline')) });
+    await de.fire('notificationclick', clickEvent({ ...ALERT, locale: 'de' }, 'ack'));
+    expect(de.shown.at(-1)!.options.body).toBe('Speichern fehlgeschlagen – öffne die App.');
   });
 
   it('an HTTP error answer (expired link, rate limit, API restarting behind nginx) is reported as a failure, never as "Saved" (QA Q3)', async () => {
@@ -116,6 +119,9 @@ describe('public/sw.js', () => {
     const bare = loadWorker({ fetchResult: async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('empty'); } }) });
     await bare.fire('notificationclick', clickEvent(ALERT, 'ack'));
     expect(bare.shown.at(-1)!.options.body).toBe('Zapisano.');
+    const bareDe = loadWorker({ fetchResult: async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('empty'); } }) });
+    await bareDe.fire('notificationclick', clickEvent({ ...ALERT, locale: 'de' }, 'ack'));
+    expect(bareDe.shown.at(-1)!.options.body).toBe('Gespeichert.');
   });
 
   it('a tap on the notification opens the app at its URL, or focuses and navigates a window that is already open', async () => {

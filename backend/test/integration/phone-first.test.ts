@@ -249,13 +249,13 @@ describe('najpierw telefon z aplikacją, Telegram i SMS jako zapas', () => {
     const accountId = (await h.ctx.db.query('SELECT id FROM accounts WHERE email=$1', [a.email])).rows[0].id as string;
     const from = h.telegram.sent.length;
 
-    expect(await notifyRecipients(h.ctx, accountId, null, { html: '<b>Dyżur</b>\nTomek od 19:00', title: 'Dyżur' })).toBe(2);
+    expect(await notifyRecipients(h.ctx, accountId, null, { build: () => ({ html: '<b>Dyżur</b>\nTomek od 19:00', title: 'Dyżur' }) })).toBe(2);
     expect(toChat(h, ANNA_CHAT, from)).toEqual([]);
     expect(toChat(h, ELA_CHAT, from)).toHaveLength(1);
     expect(push.sent.filter((m) => m.data.kind === 'note' && m.token === 'fcm-anna')).toHaveLength(1);
 
     expect((await h.api('PUT', '/v1/me/alerts/sms-fallback', { token: a.token, body: { minutes: 0 } })).status).toBe(200);
-    expect(await notifyRecipients(h.ctx, accountId, null, { html: '<b>Dyżur</b>\nAnna od 7:00', title: 'Dyżur' })).toBe(3);
+    expect(await notifyRecipients(h.ctx, accountId, null, { build: () => ({ html: '<b>Dyżur</b>\nAnna od 7:00', title: 'Dyżur' }) })).toBe(3);
     expect(toChat(h, ANNA_CHAT, from)).toHaveLength(1);
   });
 });
