@@ -2,6 +2,7 @@ import { randomInt, timingSafeEqual } from 'node:crypto';
 import type { Ctx } from '../ctx.js';
 import { withTx, type Queryable } from '../db.js';
 import { randomToken, sha256Hex } from '../crypto/password.js';
+import { alertLang, T } from '../i18n/alert-lang.js';
 import { loadRecipients, parseUnsubscribeToken, smsAvailable, smsSenderFor, type RecipientView } from './alert-channels.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
@@ -242,9 +243,10 @@ export async function unsubscribeChannel(ctx: Ctx, token: string): Promise<{ ok:
 
 /** SMS z kodem: marka, kod i co z nim zrobić – bez imienia osoby i bez danych zdrowotnych */
 export function smsCodeText(code: string, locale: string, brand: string): string {
-  return locale?.startsWith('pl')
-    ? `${brand}: kod potwierdzający ${code}. Podaj go osobie, która dodała ten numer do powiadomień. Jeśli nikt Cię o to nie prosił, zignoruj tę wiadomość.`
-    : `${brand}: confirmation code ${code}. Give it to the person who added this number to notifications. If nobody asked you, ignore this message.`;
+  return T(alertLang(locale),
+    `${brand}: kod potwierdzający ${code}. Podaj go osobie, która dodała ten numer do powiadomień. Jeśli nikt Cię o to nie prosił, zignoruj tę wiadomość.`,
+    `${brand}: confirmation code ${code}. Give it to the person who added this number to notifications. If nobody asked you, ignore this message.`,
+    `${brand}: Bestätigungscode ${code}. Gib ihn der Person, die diese Nummer für Benachrichtigungen eingetragen hat. Wenn dich niemand darum gebeten hat, ignoriere diese Nachricht.`);
 }
 
 /**

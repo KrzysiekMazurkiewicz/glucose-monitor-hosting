@@ -46,14 +46,16 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   // "On it" / "Snooze" buttons: answer the backend with the token from the payload, then tell the person what was saved
   if ((action === 'ack' || action === 'snooze') && data.act && data.token) {
-    const pl = (data.locale || 'pl').startsWith('pl');
+    // fallback texts in the language of the alarm (the server's own answer is already in the language of the person who pressed)
+    const lang = String(data.locale || 'pl').slice(0, 2);
+    const say = (pl, en, de) => (lang === 'pl' ? pl : lang === 'de' ? de : en);
     const done = (body) => self.registration.showNotification('GlucareHub', { body, tag: `${data.tag || 'glucarehub'}-done`, icon: '/icon-192.png', data: { url: ownUrl(data.url) } });
     event.waitUntil(
       fetch(data.act, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: data.token, action }) })
         // an HTTP error (expired link 401, rate limit 429, API restarting: nginx 502 HTML) is a failure, never "Saved": the alarm keeps repeating and nobody is told
         .then((r) => (r.ok ? r.json().catch(() => ({})) : Promise.reject(new Error(`HTTP ${r.status}`))))
-        .then((j) => done(j.message || (pl ? 'Zapisano.' : 'Saved.')))
-        .catch(() => done(pl ? 'Nie udało się zapisać – otwórz aplikację.' : 'Could not save – open the app.')),
+        .then((j) => done(j.message || say('Zapisano.', 'Saved.', 'Gespeichert.')))
+        .catch(() => done(say('Nie udało się zapisać – otwórz aplikację.', 'Could not save – open the app.', 'Speichern fehlgeschlagen – öffne die App.'))),
     );
     return;
   }

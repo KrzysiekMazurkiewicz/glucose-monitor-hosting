@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
 import { formatGlucoseShort } from '../domain/glucose-units.js';
+import { alertLang, alertLocaleTag, decimalComma, T, type AlertLang } from '../i18n/alert-lang.js';
 import { localClock } from './analysis.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
@@ -274,21 +275,30 @@ export function summarizeNight(pts: [number, number][], alarms: { acked_by: stri
 
 const fmtG = formatGlucoseShort;
 
-/** linie raportu jednej osoby (bez imienia) */
+/** linie raportu jednej osoby (bez imienia), w języku odbiorcy (polski, angielski, niemiecki – i18n/alert-lang.ts) */
 export function nightLines(s: NightSummary, o: { units: 'mg/dl' | 'mmol'; locale: string; timeZone: string }): string[] {
-  const pl = o.locale.startsWith('pl');
-  if (!s.readings) return [pl ? 'Brak odczytów z nocy.' : 'No readings from the night.'];
-  const time = new Intl.DateTimeFormat(pl ? 'pl-PL' : 'en-GB', { hour: '2-digit', minute: '2-digit', timeZone: o.timeZone });
-  const g = (x: number) => fmtG(x, o.units, pl);
+  const loc = alertLang(o.locale);
+  if (!s.readings) return [T(loc, 'Brak odczytów z nocy.', 'No readings from the night.', 'Keine Messwerte aus der Nacht.')];
+  const time = new Intl.DateTimeFormat(alertLocaleTag(loc), { hour: '2-digit', minute: '2-digit', timeZone: o.timeZone });
+  const g = (x: number) => fmtG(x, o.units, decimalComma(loc));
   const calm = s.alarms === 0 && s.lowMin === 0 && (s.max ?? 0) <= 250;
   const lines = [
-    calm ? (pl ? 'Noc spokojna.' : 'A calm night.') : (pl ? 'Noc z alarmami albo poza zakresem.' : 'A night with alarms or out of range.'),
-    pl ? `Minimum ${g(s.min![1])} o ${time.format(s.min![0])}, maksimum ${g(s.max!)}, średnio ${g(s.mean!)}.` : `Minimum ${g(s.min![1])} at ${time.format(s.min![0])}, maximum ${g(s.max!)}, average ${g(s.mean!)}.`,
-    pl ? `W zakresie 70–180: ${s.tir}%${s.lowMin ? ` · poniżej 70: ok. ${s.lowMin} min` : ''}.` : `In range 70–180: ${s.tir}%${s.lowMin ? ` · below 70: about ${s.lowMin} min` : ''}.`,
+    calm ? T(loc, 'Noc spokojna.', 'A calm night.', 'Eine ruhige Nacht.') : T(loc, 'Noc z alarmami albo poza zakresem.', 'A night with alarms or out of range.', 'Eine Nacht mit Alarmen oder außerhalb des Zielbereichs.'),
+    T(loc,
+      `Minimum ${g(s.min![1])} o ${time.format(s.min![0])}, maksimum ${g(s.max!)}, średnio ${g(s.mean!)}.`,
+      `Minimum ${g(s.min![1])} at ${time.format(s.min![0])}, maximum ${g(s.max!)}, average ${g(s.mean!)}.`,
+      `Minimum ${g(s.min![1])} um ${time.format(s.min![0])}, Maximum ${g(s.max!)}, Mittelwert ${g(s.mean!)}.`),
+    T(loc,
+      `W zakresie 70–180: ${s.tir}%${s.lowMin ? ` · poniżej 70: ok. ${s.lowMin} min` : ''}.`,
+      `In range 70–180: ${s.tir}%${s.lowMin ? ` · below 70: about ${s.lowMin} min` : ''}.`,
+      `Im Zielbereich 70–180: ${s.tir} %${s.lowMin ? ` · unter 70: etwa ${s.lowMin} Minuten` : ''}.`),
   ];
   if (s.alarms) {
     const who = s.ackedBy.join(', ');
-    lines.push(pl ? `Alarmy: ${s.alarms}${who ? `, potwierdził(a): ${who}` : ', bez potwierdzenia'}.` : `Alarms: ${s.alarms}${who ? `, acknowledged by ${who}` : ', not acknowledged'}.`);
+    lines.push(T(loc,
+      `Alarmy: ${s.alarms}${who ? `, potwierdził(a): ${who}` : ', bez potwierdzenia'}.`,
+      `Alarms: ${s.alarms}${who ? `, acknowledged by ${who}` : ', not acknowledged'}.`,
+      `Alarme: ${s.alarms}${who ? `, bestätigt von: ${who}` : ', ohne Bestätigung'}.`));
   }
   return lines;
 }
@@ -340,7 +350,8 @@ export async function sendNightReports(ctx: Ctx, opts: { maxAccounts?: number; b
         WHERE i.account_id=$1 AND i.status = 'running' AND sub.status <> 'deleted' ORDER BY i.created_at`,
       [s.account_id, now],
     )).rows as { id: string; subdomain: string; settings: Record<string, any> | null; shifts_on: boolean }[];
-    const items: { person: string; lines: string[] }[] = [];
+    // podsumowania raz; linie w języku konta (zapis do panelu) i w języku każdego odbiorcy (wysyłka)
+    const nights: { person: string; units: 'mg/dl' | 'mmol'; summary: NightSummary }[] = [];
     for (const i of insts) {
       const pts = ((await ctx.db.query(
         `SELECT (extract(epoch FROM at) * 1000)::bigint AS t, mgdl FROM glucose_readings WHERE instance_id=$1 AND at >= $2 AND at < $3 ORDER BY at`,
@@ -350,9 +361,10 @@ export async function sendNightReports(ctx: Ctx, opts: { maxAccounts?: number; b
         `SELECT acked_by FROM alert_log WHERE instance_id=$1 AND at >= $2 AND at < $3 AND rule NOT IN ('test','resolved') AND status IN ('sent','partial')`,
         [i.id, from, to],
       )).rows as { acked_by: string | null }[];
-      items.push({ person: personOf(i.subdomain), lines: nightLines(summarizeNight(pts, alarms), { units: unitsOf(i.settings), locale: s.locale ?? 'pl', timeZone: tz }) });
+      nights.push({ person: personOf(i.subdomain), units: unitsOf(i.settings), summary: summarizeNight(pts, alarms) });
     }
-    if (!items.length) continue;
+    if (!nights.length) continue;
+    const items = nights.map((x) => ({ person: x.person, lines: nightLines(x.summary, { units: x.units, locale: s.locale ?? 'pl', timeZone: tz }) }));
     await ctx.db.query('UPDATE shift_settings SET last_report=$2::jsonb WHERE account_id=$1', [s.account_id, JSON.stringify({ at: now.toISOString(), items })]);
     reports++;
     // adresaci: dyżur tej nocy i dzisiejszy dzienny; bez dyżurów (albo nieobsadzone) – wszyscy. Kanałami bezpłatnymi (Telegram, push).
@@ -364,10 +376,12 @@ export async function sendNightReports(ctx: Ctx, opts: { maxAccounts?: number; b
       const on = [whoOn(roster, night, 'night').recipientId, whoOn(roster, lc.day, 'day').recipientId].filter((x): x is string => !!x);
       if (on.length) ids = [...new Set(on)];
     }
-    const pl = (s.locale ?? 'pl').startsWith('pl');
-    const title = `🌙 ${pl ? 'Raport z nocy' : 'Night report'}`;
-    const text = [`<b>${title}</b>`, ...items.flatMap((x) => ['', `<b>${escHtml(x.person)}</b>`, ...x.lines.map(escHtml)])].join('\n');
-    await notifyRecipients(ctx, s.account_id, ids, { html: text, title, url: `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/shifts` });
+    const build = (loc: AlertLang) => {
+      const title = `🌙 ${T(loc, 'Raport z nocy', 'Night report', 'Nachtbericht')}`;
+      const lines = nights.flatMap((x) => ['', `<b>${escHtml(x.person)}</b>`, ...nightLines(x.summary, { units: x.units, locale: loc, timeZone: tz }).map(escHtml)]);
+      return { html: [`<b>${title}</b>`, ...lines].join('\n'), title };
+    };
+    await notifyRecipients(ctx, s.account_id, ids, { build, url: `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/shifts` });
   }
   return { reports };
 }

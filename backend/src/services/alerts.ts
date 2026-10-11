@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
 import { withTx, type Queryable } from '../db.js';
 import { formatGlucoseShort, toDisplay } from '../domain/glucose-units.js';
+import { alertLang, alertLocaleTag, decimalComma, T, type AlertLang } from '../i18n/alert-lang.js';
 import { localClock } from './analysis.js';
 import { extendPhoneSession } from './app-auth.js';
 import { audit } from './audit.js';
@@ -216,22 +217,22 @@ export function breaksQuiet(rule: AlertRule, q: Pick<Quiet, 'muteLow'>): boolean
 // ------------------------------------------------------------------------------------------------ treść wiadomości
 
 const ARROWS: Record<string, string> = { DoubleUp: '⇈', SingleUp: '↑', FortyFiveUp: '↗', Flat: '→', FortyFiveDown: '↘', SingleDown: '↓', DoubleDown: '⇊' };
-const fmtG = (mgdl: number, units: 'mg/dl' | 'mmol', loc: 'pl' | 'en') => formatGlucoseShort(mgdl, units, loc === 'pl');
-const T = (loc: 'pl' | 'en', pl: string, en: string) => (loc === 'pl' ? pl : en);
+// teksty w języku odbiorcy: polski, angielski albo niemiecki (i18n/alert-lang.ts – tam też, czemu niemiecki i jak go wycofać)
+const fmtG = (mgdl: number, units: 'mg/dl' | 'mmol', loc: AlertLang) => formatGlucoseShort(mgdl, units, decimalComma(loc));
 
 /**
  * Co zrobić przy „brak odczytów”. `fetchFailed` (AUD-030): ostatnie pobranie z Nightscouta skończyło się błędem (error_at > fetched_at) –
  * odczyty mogą płynąć, to awaria po stronie serwisu, więc bez rady o telefonie i sensorze.
  */
-function noDataAdvice(loc: 'pl' | 'en', fetchFailed?: boolean): string {
+function noDataAdvice(loc: AlertLang, fetchFailed?: boolean): string {
   return fetchFailed
-    ? T(loc, 'Nie możemy pobrać danych z Nightscouta (problem po stronie serwisu). Sprawdź cukier w aplikacji CGM.', "We can't fetch data from Nightscout (a problem on the service side). Check glucose in the CGM app.")
-    : T(loc, 'Sprawdź telefon i sensor (zasięg, bateria, aplikacja).', 'Check the phone and the sensor (signal, battery, app).');
+    ? T(loc, 'Nie możemy pobrać danych z Nightscouta (problem po stronie serwisu). Sprawdź cukier w aplikacji CGM.', "We can't fetch data from Nightscout (a problem on the service side). Check glucose in the CGM app.", 'Wir können keine Daten von Nightscout abrufen (ein Problem auf Seiten des Dienstes). Prüfe den Zucker in der CGM-App.')
+    : T(loc, 'Sprawdź telefon i sensor (zasięg, bateria, aplikacja).', 'Check the phone and the sensor (signal, battery, app).', 'Prüfe Handy und Sensor (Empfang, Akku, App).');
 }
 
 /** tytuł i szczegóły (Telegram i e-mail); dane z chwili wysyłki */
 export function alertMessage(rule: AlertRule | 'test', o: { person: string; value: number | null; units: 'mg/dl' | 'mmol'; locale: string; last?: Reading | null; delta5?: number | null; fetchFailed?: boolean }): { title: string; detail: string } {
-  const loc: 'pl' | 'en' = o.locale?.startsWith('pl') ? 'pl' : 'en';
+  const loc = alertLang(o.locale);
   const v = o.value ?? 0;
   const g = (x: number) => fmtG(x, o.units, loc);
   const arrow = o.last?.[2] ? ` ${ARROWS[o.last[2]] ?? ''}` : '';
@@ -242,38 +243,44 @@ export function alertMessage(rule: AlertRule | 'test', o: { person: string; valu
     case 'test': {
       const d5 = o.units === 'mmol' ? `-${toDisplay(4, 'mmol').toFixed(1)} mmol/L / 5 min` : '-4 mg/dL / 5 min';
       return {
-        title: T(loc, `🧪 TEST · 🟠 ${P}: ${g(64)} ↘ – niski cukier`, `🧪 TEST · 🟠 ${P}: ${g(64)} ↘ – low glucose`),
-        detail: T(loc, `${d5}\nTo tylko test – tak wygląda alarm. Przyciski poniżej działają.`, `${d5}\nJust a test – this is how an alarm looks. The buttons below work.`),
+        title: T(loc, `🧪 TEST · 🟠 ${P}: ${g(64)} ↘ – niski cukier`, `🧪 TEST · 🟠 ${P}: ${g(64)} ↘ – low glucose`, `🧪 TEST · 🟠 ${P}: ${g(64)} ↘ – niedriger Zucker`),
+        detail: T(loc, `${d5}\nTo tylko test – tak wygląda alarm. Przyciski poniżej działają.`, `${d5}\nJust a test – this is how an alarm looks. The buttons below work.`, `${d5}\nNur ein Test – so sieht ein Alarm aus. Die Tasten unten funktionieren.`),
       };
     }
-    case 'no_data': return { title: T(loc, `⚠️ ${P}: brak odczytów od ${v} min`, `⚠️ ${P}: no readings for ${v} min`), detail: noDataAdvice(loc, o.fetchFailed) };
-    case 'urgent_low': return { title: T(loc, `🔴 ${P}: ${g(v)}${arrow} – bardzo niski cukier`, `🔴 ${P}: ${g(v)}${arrow} – very low glucose`), detail: delta };
-    case 'low': return { title: T(loc, `🟠 ${P}: ${g(v)}${arrow} – niski cukier`, `🟠 ${P}: ${g(v)}${arrow} – low glucose`), detail: delta };
-    case 'high': return { title: T(loc, `🟡 ${P}: ${g(v)}${arrow} – wysoki od 30 min`, `🟡 ${P}: ${g(v)}${arrow} – high for 30 min`), detail: delta };
-    case 'fast_drop': return { title: T(loc, `↘ ${P}: szybki spadek ${delta}`, `↘ ${P}: fast drop ${delta}`), detail: o.last ? T(loc, `Teraz ${g(o.last[1])}`, `Now ${g(o.last[1])}`) : '' };
-    case 'loop_stale': return { title: T(loc, `⚙️ ${P}: pętla nie wysłała statusu od ${v} min`, `⚙️ ${P}: the loop has not reported for ${v} min`), detail: T(loc, 'Sprawdź telefon z AAPS / Loopem i pompę.', 'Check the phone with AAPS / Loop and the pump.') };
-    case 'sensor_ending': return { title: T(loc, `📅 ${P}: sensor kończy się za ok. ${v} h`, `📅 ${P}: the sensor ends in about ${v} h`), detail: T(loc, 'Przygotuj nowy sensor.', 'Have a new sensor ready.') };
-    case 'phone_battery': return { title: T(loc, `🔋 ${P}: telefon wysyłający dane ma ${v}%`, `🔋 ${P}: the uploader phone is at ${v}%`), detail: T(loc, 'Podłącz ładowarkę, żeby odczyty nie przestały płynąć.', 'Plug in the charger so readings keep coming.') };
+    case 'no_data': return { title: T(loc, `⚠️ ${P}: brak odczytów od ${v} min`, `⚠️ ${P}: no readings for ${v} min`, `⚠️ ${P}: seit ${v} Min. keine Messwerte`), detail: noDataAdvice(loc, o.fetchFailed) };
+    case 'urgent_low': return { title: T(loc, `🔴 ${P}: ${g(v)}${arrow} – bardzo niski cukier`, `🔴 ${P}: ${g(v)}${arrow} – very low glucose`, `🔴 ${P}: ${g(v)}${arrow} – sehr niedriger Zucker`), detail: delta };
+    case 'low': return { title: T(loc, `🟠 ${P}: ${g(v)}${arrow} – niski cukier`, `🟠 ${P}: ${g(v)}${arrow} – low glucose`, `🟠 ${P}: ${g(v)}${arrow} – niedriger Zucker`), detail: delta };
+    case 'high': return { title: T(loc, `🟡 ${P}: ${g(v)}${arrow} – wysoki od 30 min`, `🟡 ${P}: ${g(v)}${arrow} – high for 30 min`, `🟡 ${P}: ${g(v)}${arrow} – seit 30 Min. hoch`), detail: delta };
+    case 'fast_drop': return { title: T(loc, `↘ ${P}: szybki spadek ${delta}`, `↘ ${P}: fast drop ${delta}`, `↘ ${P}: schneller Abfall ${delta}`), detail: o.last ? T(loc, `Teraz ${g(o.last[1])}`, `Now ${g(o.last[1])}`, `Jetzt ${g(o.last[1])}`) : '' };
+    case 'loop_stale': return { title: T(loc, `⚙️ ${P}: pętla nie wysłała statusu od ${v} min`, `⚙️ ${P}: the loop has not reported for ${v} min`, `⚙️ ${P}: der Loop meldet sich seit ${v} Min. nicht`), detail: T(loc, 'Sprawdź telefon z AAPS / Loopem i pompę.', 'Check the phone with AAPS / Loop and the pump.', 'Prüfe das Handy mit AAPS / Loop und die Pumpe.') };
+    case 'sensor_ending': return { title: T(loc, `📅 ${P}: sensor kończy się za ok. ${v} h`, `📅 ${P}: the sensor ends in about ${v} h`, `📅 ${P}: der Sensor läuft in etwa ${v} Std. ab`), detail: T(loc, 'Przygotuj nowy sensor.', 'Have a new sensor ready.', 'Leg einen neuen Sensor bereit.') };
+    case 'phone_battery': return { title: T(loc, `🔋 ${P}: telefon wysyłający dane ma ${v}%`, `🔋 ${P}: the uploader phone is at ${v}%`, `🔋 ${P}: das Uploader-Handy hat noch ${v} %`), detail: T(loc, 'Podłącz ładowarkę, żeby odczyty nie przestały płynąć.', 'Plug in the charger so readings keep coming.', 'Schließ das Ladegerät an, damit weiter Messwerte kommen.') };
   }
 }
 
-const LABELS: Record<AlertRule, [string, string]> = {
-  no_data: ['brak odczytów', 'no readings'], urgent_low: ['bardzo niski cukier', 'very low glucose'], low: ['niski cukier', 'low glucose'],
-  high: ['wysoki cukier', 'high glucose'], fast_drop: ['szybki spadek', 'fast drop'], loop_stale: ['pętla nie działa', 'loop not running'],
-  sensor_ending: ['sensor się kończy', 'sensor ending'], phone_battery: ['niska bateria telefonu', 'phone battery low'],
+/** nazwa reguły w środku zdania („Ola · niski cukier”); po niemiecku rzeczowniki zostają wielką literą */
+const LABELS: Record<AlertRule, Record<AlertLang, string>> = {
+  no_data: { pl: 'brak odczytów', en: 'no readings', de: 'keine Messwerte' },
+  urgent_low: { pl: 'bardzo niski cukier', en: 'very low glucose', de: 'sehr niedriger Zucker' },
+  low: { pl: 'niski cukier', en: 'low glucose', de: 'niedriger Zucker' },
+  high: { pl: 'wysoki cukier', en: 'high glucose', de: 'hoher Zucker' },
+  fast_drop: { pl: 'szybki spadek', en: 'fast drop', de: 'schneller Abfall' },
+  loop_stale: { pl: 'pętla nie działa', en: 'loop not running', de: 'Loop läuft nicht' },
+  sensor_ending: { pl: 'sensor się kończy', en: 'sensor ending', de: 'Sensor läuft ab' },
+  phone_battery: { pl: 'niska bateria telefonu', en: 'phone battery low', de: 'Handy-Akku schwach' },
 };
 const EMOJI: Record<AlertRule, string> = { no_data: '⚠️', urgent_low: '🔴', low: '🟠', high: '🟡', fast_drop: '↘️', loop_stale: '⚙️', sensor_ending: '📅', phone_battery: '🔋' };
 /** alarmy, po których wysyłamy „koniec alarmu”, gdy warunek minie (tylko jeśli coś wysłano) */
 export const RESOLVES = new Set<AlertRule>(['no_data', 'urgent_low', 'low', 'high', 'loop_stale']);
 const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-export const ruleLabel = (rule: AlertRule, locale: string) => LABELS[rule][locale?.startsWith('pl') ? 0 : 1];
+export const ruleLabel = (rule: AlertRule, locale: string | null | undefined) => LABELS[rule][alertLang(locale)];
 
 /**
  * „Tryb: Sport do 18:00” (czysty tekst): dopisek do alarmu cukru, gdy w chwili zakolejkowania działał tryb. Koniec z datą (dd.mm),
  * gdy nie wypada dziś w strefie osoby. Nazwa trybu to tekst klienta: w HTML trzeba ją zescapować (robi to wołający).
  */
-export function modeNote(loc: 'pl' | 'en', name: string, until: Date | null, timeZone: string, nowMs: number): string {
-  const head = T(loc, `Tryb: ${name}`, `Mode: ${name}`);
+export function modeNote(loc: AlertLang, name: string, until: Date | null, timeZone: string, nowMs: number): string {
+  const head = T(loc, `Tryb: ${name}`, `Mode: ${name}`, `Modus: ${name}`);
   if (!until) return head;
   const ymd = (d: Date, zone: string) => new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
   let zone = timeZone;
@@ -281,7 +288,7 @@ export function modeNote(loc: 'pl' | 'en', name: string, until: Date | null, tim
   const day = ymd(until, zone);
   const hm = formatHm(until, zone);
   const when = day === ymd(new Date(nowMs), zone) ? hm : `${day.slice(8, 10)}.${day.slice(5, 7)} ${hm}`;
-  return `${head} ${T(loc, 'do', 'until')} ${when}`;
+  return `${head} ${T(loc, 'do', 'until', 'bis')} ${when}`;
 }
 /** alarmy cukru, przy których pokazujemy aktywny tryb (reszta reguł nie ma z nim związku) */
 const MODE_NOTE_RULES = new Set<string>(['urgent_low', 'low', 'high', 'fast_drop']);
@@ -294,53 +301,53 @@ export function telegramAlert(rule: AlertRule | 'test' | 'resolved', o: {
   person: string; value: number | null; units: 'mg/dl' | 'mmol'; locale: string; last?: Reading | null; delta5?: number | null;
   now: number; timeZone: string; ofRule?: AlertRule | null; threshold?: number | null; mode?: { name: string; until: Date | null } | null; fetchFailed?: boolean;
 }): string {
-  const loc: 'pl' | 'en' = o.locale?.startsWith('pl') ? 'pl' : 'en';
+  const loc = alertLang(o.locale);
   const g = (x: number) => fmtG(x, o.units, loc);
   const P = esc(o.person);
   let time: Intl.DateTimeFormat;
-  try { time = new Intl.DateTimeFormat(loc === 'pl' ? 'pl-PL' : 'en-GB', { hour: '2-digit', minute: '2-digit', timeZone: o.timeZone }); } catch { time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }); }
-  const change = (d: number | null | undefined) => (d === null || d === undefined ? '' : ` (${d > 0 ? '+' : d < 0 ? '−' : '±'}${o.units === 'mmol' ? toDisplay(Math.abs(d), 'mmol').toFixed(1).replace('.', loc === 'pl' ? ',' : '.') : Math.abs(d)} ${T(loc, 'w 5 min', 'in 5 min')})`);
+  try { time = new Intl.DateTimeFormat(alertLocaleTag(loc), { hour: '2-digit', minute: '2-digit', timeZone: o.timeZone }); } catch { time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }); }
+  const change = (d: number | null | undefined) => (d === null || d === undefined ? '' : ` (${d > 0 ? '+' : d < 0 ? '−' : '±'}${o.units === 'mmol' ? toDisplay(Math.abs(d), 'mmol').toFixed(1).replace('.', decimalComma(loc) ? ',' : '.') : Math.abs(d)} ${T(loc, 'w 5 min', 'in 5 min', 'in 5 Min.')})`);
   const arrow = (r?: Reading | null) => (r?.[2] ? ` ${ARROWS[r[2]] ?? ''}` : '');
   const when = (r: Reading) => {
     const m = Math.max(0, Math.round((o.now - r[0]) / MIN));
-    return T(loc, `Odczyt ${m < 1 ? 'przed chwilą' : `${m} min temu`}, ${time.format(r[0])}`, `Reading ${m < 1 ? 'just now' : `${m} min ago`}, ${time.format(r[0])}`);
+    return T(loc, `Odczyt ${m < 1 ? 'przed chwilą' : `${m} min temu`}, ${time.format(r[0])}`, `Reading ${m < 1 ? 'just now' : `${m} min ago`}, ${time.format(r[0])}`, `Messwert ${m < 1 ? 'gerade eben' : `vor ${m} Min.`}, ${time.format(r[0])}`);
   };
   const head = (emoji: string, label: string) => `<b>${emoji} ${P} · ${esc(label)}</b>`;
   if (rule === 'test') {
     return [
-      T(loc, '🧪 <i>Test – tak wygląda alarm. Przyciski poniżej działają.</i>', '🧪 <i>Test – this is how an alarm looks. The buttons below work.</i>'),
-      head('🟠', LABELS.low[loc === 'pl' ? 0 : 1]),
+      T(loc, '🧪 <i>Test – tak wygląda alarm. Przyciski poniżej działają.</i>', '🧪 <i>Test – this is how an alarm looks. The buttons below work.</i>', '🧪 <i>Test – so sieht ein Alarm aus. Die Tasten unten funktionieren.</i>'),
+      head('🟠', LABELS.low[loc]),
       `<b>${g(64)} ↘</b>${change(-4)}`,
       when([o.now - 2 * MIN, 64, 'FortyFiveDown']),
     ].join('\n');
   }
   if (rule === 'resolved') {
     const of = o.ofRule ?? 'low';
-    const lines = [`<b>✅ ${P} · ${T(loc, 'koniec alarmu', 'alarm over')}: ${esc(LABELS[of][loc === 'pl' ? 0 : 1])}</b>`];
-    if (of === 'no_data') lines.push(T(loc, 'Odczyty znowu płyną.', 'Readings are coming in again.'));
-    if (of === 'loop_stale') lines.push(T(loc, 'Pętla znowu wysyła status.', 'The loop is reporting again.'));
-    if (o.last) lines.push(`${T(loc, 'Teraz', 'Now')} <b>${g(o.last[1])}${arrow(o.last)}</b>`);
+    const lines = [`<b>✅ ${P} · ${T(loc, 'koniec alarmu', 'alarm over', 'Alarm vorbei')}: ${esc(LABELS[of][loc])}</b>`];
+    if (of === 'no_data') lines.push(T(loc, 'Odczyty znowu płyną.', 'Readings are coming in again.', 'Es kommen wieder Messwerte.'));
+    if (of === 'loop_stale') lines.push(T(loc, 'Pętla znowu wysyła status.', 'The loop is reporting again.', 'Der Loop meldet sich wieder.'));
+    if (o.last) lines.push(`${T(loc, 'Teraz', 'Now', 'Jetzt')} <b>${g(o.last[1])}${arrow(o.last)}</b>`);
     return lines.join('\n');
   }
   const v = o.value ?? 0;
-  const label = LABELS[rule][loc === 'pl' ? 0 : 1];
+  const label = LABELS[rule][loc];
   const modeLine = o.mode && MODE_NOTE_RULES.has(rule) ? [`🏷 ${esc(modeNote(loc, o.mode.name, o.mode.until, o.timeZone, o.now))}`] : [];
   switch (rule) {
     case 'urgent_low':
     case 'low':
       return [head(EMOJI[rule], label), `<b>${g(v)}${arrow(o.last)}</b>${change(o.delta5)}`, ...(o.last ? [when(o.last)] : []), ...modeLine].join('\n');
     case 'high':
-      return [head(EMOJI.high, label), `<b>${g(v)}${arrow(o.last)}</b>${change(o.delta5)}`, T(loc, 'Powyżej progu od co najmniej 30 min.', 'Above the threshold for at least 30 min.'), ...(o.last ? [when(o.last)] : []), ...modeLine].join('\n');
+      return [head(EMOJI.high, label), `<b>${g(v)}${arrow(o.last)}</b>${change(o.delta5)}`, T(loc, 'Powyżej progu od co najmniej 30 min.', 'Above the threshold for at least 30 min.', 'Seit mindestens 30 Min. über der Schwelle.'), ...(o.last ? [when(o.last)] : []), ...modeLine].join('\n');
     case 'fast_drop':
       return [head(EMOJI.fast_drop, label), o.last ? `<b>${g(o.last[1])}${arrow(o.last)}</b>${change(v)}` : '', ...(o.last ? [when(o.last)] : []), ...modeLine].filter(Boolean).join('\n');
     case 'no_data':
-      return [head(EMOJI.no_data, T(loc, `brak odczytów od ${v} min`, `no readings for ${v} min`)), ...(o.last ? [T(loc, `Ostatni: ${g(o.last[1])} o ${time.format(o.last[0])}`, `Last: ${g(o.last[1])} at ${time.format(o.last[0])}`)] : []), noDataAdvice(loc, o.fetchFailed)].join('\n');
+      return [head(EMOJI.no_data, T(loc, `brak odczytów od ${v} min`, `no readings for ${v} min`, `seit ${v} Min. keine Messwerte`)), ...(o.last ? [T(loc, `Ostatni: ${g(o.last[1])} o ${time.format(o.last[0])}`, `Last: ${g(o.last[1])} at ${time.format(o.last[0])}`, `Zuletzt: ${g(o.last[1])} um ${time.format(o.last[0])}`)] : []), noDataAdvice(loc, o.fetchFailed)].join('\n');
     case 'loop_stale':
-      return [head(EMOJI.loop_stale, label), T(loc, `AAPS / Loop nie wysłał statusu od ${v} min.`, `AAPS / Loop has not reported for ${v} min.`), T(loc, 'Sprawdź telefon z pętlą i pompę.', 'Check the loop phone and the pump.')].join('\n');
+      return [head(EMOJI.loop_stale, label), T(loc, `AAPS / Loop nie wysłał statusu od ${v} min.`, `AAPS / Loop has not reported for ${v} min.`, `AAPS / Loop meldet sich seit ${v} Min. nicht.`), T(loc, 'Sprawdź telefon z pętlą i pompę.', 'Check the loop phone and the pump.', 'Prüfe das Loop-Handy und die Pumpe.')].join('\n');
     case 'sensor_ending':
-      return [head(EMOJI.sensor_ending, label), T(loc, `Koniec za ok. ${v} h – przygotuj nowy sensor.`, `Ends in about ${v} h – have a new sensor ready.`)].join('\n');
+      return [head(EMOJI.sensor_ending, label), T(loc, `Koniec za ok. ${v} h – przygotuj nowy sensor.`, `Ends in about ${v} h – have a new sensor ready.`, `Läuft in etwa ${v} Std. ab – leg einen neuen Sensor bereit.`)].join('\n');
     case 'phone_battery':
-      return [head(EMOJI.phone_battery, label), T(loc, `Telefon wysyłający dane ma <b>${v}%</b>. Podłącz ładowarkę, żeby odczyty nie przestały płynąć.`, `The uploader phone is at <b>${v}%</b>. Plug in the charger so readings keep coming.`)].join('\n');
+      return [head(EMOJI.phone_battery, label), T(loc, `Telefon wysyłający dane ma <b>${v}%</b>. Podłącz ładowarkę, żeby odczyty nie przestały płynąć.`, `The uploader phone is at <b>${v}%</b>. Plug in the charger so readings keep coming.`, `Das Uploader-Handy hat noch <b>${v} %</b>. Schließ das Ladegerät an, damit weiter Messwerte kommen.`)].join('\n');
   }
 }
 
@@ -1139,14 +1146,14 @@ function forRecipient<T extends { locale: string; settings: Record<string, any> 
 
 /** Treść alarmu w Telegramie (HTML), łącznie z dopiskiem dyżuru – ta sama, którą wysyłamy i którą cofnięcie przywraca. */
 async function telegramBody(ctx: Ctx, r: { rule: ClaimedRow['rule']; of_rule: AlertRule | null; value: number | null; only_recipient: string | null; escalated: boolean; instance_id: string; mode_name?: string | null; mode_until?: Date | null }, x: { subdomain: string; settings: Record<string, any> | null; account_id: string; locale: string; account_tz: string | null; data: GlucoseSnapshot | null; fetch_failed?: boolean | null }, now: Date): Promise<string> {
-  const loc: 'pl' | 'en' = x.locale?.startsWith('pl') ? 'pl' : 'en';
+  const loc = alertLang(x.locale);
   const base = messageBase(x, r.value);
   let tgText = telegramAlert(r.rule, { ...base, now: now.getTime(), timeZone: tzOf(x.settings, x.account_tz), ofRule: r.of_rule, mode: r.mode_name ? { name: r.mode_name, until: r.mode_until ? new Date(r.mode_until) : null } : null });
   const isAlarm = r.rule !== 'test' && r.rule !== 'resolved';
   if (isAlarm && (r.only_recipient || r.escalated)) {
     const sh = await shiftNote(ctx, x.account_id, r.instance_id, r.rule);
-    if (r.escalated) tgText = `${T(loc, `⏫ <i>Bez reakcji${sh?.routed_name ? ` od ${esc(sh.routed_name)}` : ''} – alarm idzie do wszystkich.</i>`, `⏫ <i>No answer${sh?.routed_name ? ` from ${esc(sh.routed_name)}` : ''} – the alarm goes to everyone.</i>`)}\n${tgText}`;
-    else tgText = `${tgText}\n${T(loc, `🩺 <i>Masz dyżur. Bez „Zajmuję się” po ${sh?.escalate_min ?? 10} min alarm dostanie reszta rodziny.</i>`, `🩺 <i>You are on call. Without “On it” the rest of the family gets it after ${sh?.escalate_min ?? 10} min.</i>`)}`;
+    if (r.escalated) tgText = `${T(loc, `⏫ <i>Bez reakcji${sh?.routed_name ? ` od ${esc(sh.routed_name)}` : ''} – alarm idzie do wszystkich.</i>`, `⏫ <i>No answer${sh?.routed_name ? ` from ${esc(sh.routed_name)}` : ''} – the alarm goes to everyone.</i>`, `⏫ <i>Keine Reaktion${sh?.routed_name ? ` von ${esc(sh.routed_name)}` : ''} – der Alarm geht an alle.</i>`)}\n${tgText}`;
+    else tgText = `${tgText}\n${T(loc, `🩺 <i>Masz dyżur. Bez „Zajmuję się” po ${sh?.escalate_min ?? 10} min alarm dostanie reszta rodziny.</i>`, `🩺 <i>You are on call. Without “On it” the rest of the family gets it after ${sh?.escalate_min ?? 10} min.</i>`, `🩺 <i>Du hast Bereitschaft. Ohne „Ich kümmere mich“ bekommt die restliche Familie den Alarm nach ${sh?.escalate_min ?? 10} Min.</i>`)}`;
   }
   return tgText;
 }
@@ -1165,36 +1172,36 @@ async function shiftNote(ctx: Ctx, accountId: string, instanceId: string, rule: 
  * odpowiedzi nie odbiera (smsSenderTakesReplies): bez instrukcji odpowiedzi, link do panelu zostaje.
  */
 export function smsText(rule: AlertRule | 'test' | 'resolved', o: { person: string; value: number | null; locale: string; brand: string; ofRule?: AlertRule | null; onCall?: boolean; escalated?: boolean; link?: string | null; fetchFailed?: boolean; replies?: boolean }): string {
-  const loc: 'pl' | 'en' = o.locale?.startsWith('pl') ? 'pl' : 'en';
-  const reply = o.replies === false ? '' : T(loc, 'Odpowiedz 1 = zajmuję się, 2 = drzemka.', 'Reply 1 = on it, 2 = snooze.');
+  const loc = alertLang(o.locale);
+  const reply = o.replies === false ? '' : T(loc, 'Odpowiedz 1 = zajmuję się, 2 = drzemka.', 'Reply 1 = on it, 2 = snooze.', 'Antworte 1 = ich kümmere mich, 2 = schlummern.');
   const tail = [reply, o.link].filter(Boolean).join(' ');
-  if (rule === 'test') return T(loc, `${o.brand} TEST: ${o.person} – niski cukier (przykład).`, `${o.brand} TEST: ${o.person} – low glucose (example).`) + (reply ? ` ${reply}` : '');
-  if (rule === 'resolved') return T(loc, `${o.brand}: ${o.person} – koniec alarmu: ${ruleLabel(o.ofRule ?? 'low', loc)}.`, `${o.brand}: ${o.person} – alarm over: ${ruleLabel(o.ofRule ?? 'low', loc)}.`);
+  if (rule === 'test') return T(loc, `${o.brand} TEST: ${o.person} – niski cukier (przykład).`, `${o.brand} TEST: ${o.person} – low glucose (example).`, `${o.brand} TEST: ${o.person} – niedriger Zucker (Beispiel).`) + (reply ? ` ${reply}` : '');
+  if (rule === 'resolved') return T(loc, `${o.brand}: ${o.person} – koniec alarmu: ${ruleLabel(o.ofRule ?? 'low', loc)}.`, `${o.brand}: ${o.person} – alarm over: ${ruleLabel(o.ofRule ?? 'low', loc)}.`, `${o.brand}: ${o.person} – Alarm vorbei: ${ruleLabel(o.ofRule ?? 'low', loc)}.`);
   const what = rule !== 'no_data' ? ruleLabel(rule, loc)
-    : o.fetchFailed ? T(loc, `brak odczytów od ${o.value ?? 0} min – nie możemy pobrać danych z Nightscouta`, `no readings for ${o.value ?? 0} min – we can't fetch data from Nightscout`)
-      : T(loc, `brak odczytów od ${o.value ?? 0} min`, `no readings for ${o.value ?? 0} min`);
-  const note = o.escalated ? T(loc, ' Bez reakcji dyżuru – alarm do wszystkich.', ' No answer from on-call – alarm to everyone.') : o.onCall ? T(loc, ' Masz dyżur.', ' You are on call.') : '';
+    : o.fetchFailed ? T(loc, `brak odczytów od ${o.value ?? 0} min – nie możemy pobrać danych z Nightscouta`, `no readings for ${o.value ?? 0} min – we can't fetch data from Nightscout`, `seit ${o.value ?? 0} Min. keine Messwerte – wir können keine Daten von Nightscout abrufen`)
+      : T(loc, `brak odczytów od ${o.value ?? 0} min`, `no readings for ${o.value ?? 0} min`, `seit ${o.value ?? 0} Min. keine Messwerte`);
+  const note = o.escalated ? T(loc, ' Bez reakcji dyżuru – alarm do wszystkich.', ' No answer from on-call – alarm to everyone.', ' Keine Reaktion der Bereitschaft – Alarm an alle.') : o.onCall ? T(loc, ' Masz dyżur.', ' You are on call.', ' Du hast Bereitschaft.') : '';
   return `${o.brand}: ${o.person} – ${what}.${note}${tail ? ` ${tail}` : ''}`;
 }
 
 /** payload Web Push (JSON): tytuł i treść jak w e-mailu (w jednostce i języku odbiorcy), przyciski akcji, token do /v1/alerts/act */
 export function pushPayload(ctx: Ctx, r: { id: string | number; rule: ClaimedRow['rule']; of_rule: AlertRule | null; value: number | null; mode_snooze_min?: number | null; only_recipient?: string | null; escalated?: boolean }, base: ReturnType<typeof messageBase>, channelId: string, now: Date) {
-  const loc: 'pl' | 'en' = base.locale?.startsWith('pl') ? 'pl' : 'en';
+  const loc = alertLang(base.locale);
   const hasButtons = r.rule === 'test' || (r.rule !== 'resolved' && RULE_DEFS[r.rule].buttons);
   const snz = r.mode_snooze_min ?? DEFAULT_SNOOZE_MIN;
   const msg = r.rule === 'resolved'
-    ? { title: `✅ ${base.person} · ${T(loc, 'koniec alarmu', 'alarm over')}: ${ruleLabel(r.of_rule ?? 'low', loc)}`, detail: base.last ? `${T(loc, 'Teraz', 'Now')} ${fmtG(base.last[1], base.units, loc)}` : '' }
+    ? { title: `✅ ${base.person} · ${T(loc, 'koniec alarmu', 'alarm over', 'Alarm vorbei')}: ${ruleLabel(r.of_rule ?? 'low', loc)}`, detail: base.last ? `${T(loc, 'Teraz', 'Now', 'Jetzt')} ${fmtG(base.last[1], base.units, loc)}` : '' }
     : alertMessage(r.rule, base);
   // test z telefonu idzie tylko do urządzeń tego odbiorcy (`only_recipient`), ale to nie dyżur
   const onCall = !!r.only_recipient && r.rule !== 'test';
-  const body = [msg.detail, r.escalated ? T(loc, '⏫ Bez reakcji dyżuru – alarm idzie do wszystkich.', '⏫ No answer from on-call – the alarm goes to everyone.') : onCall ? T(loc, '🩺 Masz dyżur.', '🩺 You are on call.') : ''].filter(Boolean).join('\n');
+  const body = [msg.detail, r.escalated ? T(loc, '⏫ Bez reakcji dyżuru – alarm idzie do wszystkich.', '⏫ No answer from on-call – the alarm goes to everyone.', '⏫ Keine Reaktion der Bereitschaft – der Alarm geht an alle.') : onCall ? T(loc, '🩺 Masz dyżur.', '🩺 You are on call.', '🩺 Du hast Bereitschaft.') : ''].filter(Boolean).join('\n');
   const panel = ctx.config.appUrl.replace(/\/$/, '');
   return {
     v: 1, kind: 'alert', id: String(r.id), rule: r.rule, tag: `alert-${r.id}`, title: msg.title, body, locale: loc, at: now.toISOString(),
     url: `${panel}/dashboard/today`,
     act: `${ctx.config.publicApiUrl}/v1/alerts/act`,
     token: actionToken(ctx.config.jwtSecret, r.id, channelId, now),
-    actions: hasButtons ? [{ action: 'ack', title: ackLabel(loc, r.rule) }, { action: 'snooze', title: T(loc, `😴 Drzemka ${snz} min`, `😴 Snooze ${snz} min`) }] : [],
+    actions: hasButtons ? [{ action: 'ack', title: ackLabel(loc, r.rule) }, { action: 'snooze', title: T(loc, `😴 Drzemka ${snz} min`, `😴 Snooze ${snz} min`, `😴 Schlummern ${snz} Min.`) }] : [],
     renotify: r.rule !== 'resolved',
   };
 }
@@ -1227,27 +1234,27 @@ export function appAlarmData(ctx: Ctx, r: ClaimedRow, base: ReturnType<typeof me
     token: web.token, act: web.act, receipt: `${ctx.config.publicApiUrl.replace(/\/$/, '')}/v1/app/receipt`, dev: phoneId,
     ack: web.actions[0]?.title ?? '', snooze: web.actions[1]?.title ?? '',
     // „Wycisz ten alarm” tylko tam, gdzie wolno (muteAllowed); pusty = aplikacja nie pokazuje przycisku
-    mute: web.actions.length && muteAllowed(r.rule) ? T(web.locale, '🔕 Wycisz ten alarm', '🔕 Mute this alarm') : '',
+    mute: web.actions.length && muteAllowed(r.rule) ? T(web.locale, '🔕 Wycisz ten alarm', '🔕 Mute this alarm', '🔕 Diesen Alarm stummschalten') : '',
   };
 }
 
 /** notka dla telefonu (cicho): „X zajmuje się” podmienia powiadomienie alarmu (`key` epizodu) i ucisza dzwonienie; raport z nocy i inne – własny klucz */
-function appNoteData(o: { key: string; id: string; title: string; body: string; locale: 'pl' | 'en'; at: Date }): Record<string, string> {
+function appNoteData(o: { key: string; id: string; title: string; body: string; locale: AlertLang; at: Date }): Record<string, string> {
   return { t: 'alarm', v: '1', kind: 'note', level: 'update', id: o.id, key: o.key, title: o.title, body: o.body, locale: o.locale, at: o.at.toISOString() };
 }
 
 /** przycisk „Zajmuję się” z ważnością potwierdzenia tej reguły (Telegram, push) */
-const ackLabel = (loc: 'pl' | 'en', rule: ClaimedRow['rule']) => T(loc, `✋ Zajmuję się (${ackMinOf(rule)} min)`, `✋ On it (${ackMinOf(rule)} min)`);
+const ackLabel = (loc: AlertLang, rule: ClaimedRow['rule']) => T(loc, `✋ Zajmuję się (${ackMinOf(rule)} min)`, `✋ On it (${ackMinOf(rule)} min)`, `✋ Ich kümmere mich (${ackMinOf(rule)} Min.)`);
 
-function alarmButtons(ctx: Ctx, r: { id: string | number; rule: ClaimedRow['rule']; mode_snooze_min?: number | null }, loc: 'pl' | 'en'): TelegramButton[] {
+function alarmButtons(ctx: Ctx, r: { id: string | number; rule: ClaimedRow['rule']; mode_snooze_min?: number | null }, loc: AlertLang): TelegramButton[] {
   const snz = r.mode_snooze_min ?? DEFAULT_SNOOZE_MIN;
   const panel = panelLink(ctx.config.appUrl);
   const hasButtons = r.rule === 'test' || (r.rule !== 'resolved' && RULE_DEFS[r.rule].buttons);
   return [
     ...(hasButtons
-      ? [{ text: ackLabel(loc, r.rule), data: `a:${r.id}` }, { text: T(loc, `😴 Drzemka ${snz} min`, `😴 Snooze ${snz} min`), data: `s:${r.id}` }]
+      ? [{ text: ackLabel(loc, r.rule), data: `a:${r.id}` }, { text: T(loc, `😴 Drzemka ${snz} min`, `😴 Snooze ${snz} min`, `😴 Schlummern ${snz} Min.`), data: `s:${r.id}` }]
       : []),
-    ...(panel && r.rule !== 'resolved' ? [{ text: T(loc, '📈 Otwórz wykres', '📈 Open the chart'), url: `${panel}/dashboard/today` }] : []),
+    ...(panel && r.rule !== 'resolved' ? [{ text: T(loc, '📈 Otwórz wykres', '📈 Open the chart', '📈 Diagramm öffnen'), url: `${panel}/dashboard/today` }] : []),
   ];
 }
 
@@ -1398,7 +1405,7 @@ async function backupOne(ctx: Ctx, tx: Queryable, now: Date, tickId?: string): P
   if (d.kind === 'telegram') {
     if (!ctx.telegram) return finish('skipped', 'no_sender');
     const xr = forRecipient(l, { locale: ch.recipient_locale, units: ch.recipient_units });
-    const loc: 'pl' | 'en' = xr.locale?.startsWith('pl') ? 'pl' : 'en';
+    const loc = alertLang(xr.locale);
     const text = await telegramBody(ctx, l, xr, now);
     const res = await ctx.telegram.send(ch.address, text, alarmButtons(ctx, { id: d.alert_id, rule: l.rule, mode_snooze_min: l.mode_snooze_min }, loc), { html: true });
     if (res.ok) {
@@ -1518,7 +1525,7 @@ const KIND_LABEL: Record<ChannelKind, string> = { telegram: 'Telegram', sms: 'SM
  * „Kamil, Ola · Telegram; Babcia · SMS, e-mail; e-mail”: odbiorcy z tym samym zestawem kanałów razem (odbiorcy z samym Telegramem =
  * dokładnie jak dotąd: „Kamil, Ola · Telegram”), w kolejności wysyłki; na końcu e-mail właściciela.
  */
-function deliveredText(d: Delivery, loc: 'pl' | 'en', recipientsOrder: string[]): string | null {
+function deliveredText(d: Delivery, loc: AlertLang, recipientsOrder: string[]): string | null {
   const kinds = d.kinds ?? {};
   const names = d.names ?? [];
   const groups = new Map<string, { label: string; names: string[] }>();
@@ -1534,7 +1541,7 @@ function deliveredText(d: Delivery, loc: 'pl' | 'en', recipientsOrder: string[])
     groups.set(key, g);
   }
   const parts = [...groups.values()].map((g) => `${g.names.join(', ')} · ${g.label}`);
-  if (d.email === 'ok') parts.push(T(loc, 'e-mail', 'e-mail'));
+  if (d.email === 'ok') parts.push(T(loc, 'e-mail', 'e-mail', 'E-Mail'));
   return parts.join('; ') || null;
 }
 
@@ -1601,7 +1608,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
   let retryAfterMs = 0;
   let sends = 0;
   const order: string[] = [];
-  const deliveredNow = () => deliveredText(d, x?.locale?.startsWith('pl') ? 'pl' : 'en', order);
+  const deliveredNow = () => deliveredText(d, alertLang(x?.locale), order);
   let sentMarked = false;
   /**
    * Wynik kanału zapisany zaraz po wysyłce, krótkimi zapytaniami poza transakcją (AUD-064): `delivery` – ponowienie (po wyjątku, awarii procesu
@@ -1703,7 +1710,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
       }
     };
     const sendTelegram = async (t: Target) => {
-      const loc: 'pl' | 'en' = forRecipient(x, t.recipient).locale?.startsWith('pl') ? 'pl' : 'en';
+      const loc = alertLang(forRecipient(x, t.recipient).locale);
       const tgText = await tgTextFor(t.recipient);
       const res = await ctx.telegram!.send(t.channel.address, tgText, alarmButtons(ctx, r, loc), { html: true });
       if (res.ok) {
@@ -1751,7 +1758,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
       }
       sends++;
       const xr = forRecipient(x, t.recipient);
-      const loc: 'pl' | 'en' = xr.locale?.startsWith('pl') ? 'pl' : 'en';
+      const loc = alertLang(xr.locale);
       switch (t.channel.kind) {
         case 'telegram': {
           await sendTelegram(t);
@@ -1888,13 +1895,13 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
 }
 
 /** powiadomienie o wyczerpanym limicie SMS (smsLimitNotice): bez danych osoby, z dniem odnowienia limitu */
-function smsLimitText(loc: 'pl' | 'en', limit: number, resetsAt: Date): { title: string; body: string } {
-  const date = resetsAt.toLocaleDateString(loc === 'pl' ? 'pl-PL' : 'en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+function smsLimitText(loc: AlertLang, limit: number, resetsAt: Date): { title: string; body: string } {
+  const date = resetsAt.toLocaleDateString(alertLocaleTag(loc), { day: 'numeric', month: 'long', timeZone: 'UTC' });
   return {
-    title: T(loc, '📵 Limit SMS na ten miesiąc wyczerpany', "📵 This month's SMS limit is used up"),
+    title: T(loc, '📵 Limit SMS na ten miesiąc wyczerpany', "📵 This month's SMS limit is used up", '📵 SMS-Limit für diesen Monat aufgebraucht'),
     body: T(loc,
       `Limit planu: ${limit} SMS na miesiąc. Do ${date} alarmy nie idą SMS-em, tylko Telegramem, push i e-mailem; bardzo niski cukier nadal idzie SMS-em. Kto ma tylko SMS, nie dostanie pozostałych alarmów – dodaj mu w panelu Telegram albo powiadomienia push.`,
-      `Plan limit: ${limit} SMS a month. Until ${date} alarms do not go by SMS, only by Telegram, push and e-mail; very low glucose still goes by SMS. Anyone with SMS only will miss the other alarms – add Telegram or push notifications for them in the panel.`),
+      `Plan limit: ${limit} SMS a month. Until ${date} alarms do not go by SMS, only by Telegram, push and e-mail; very low glucose still goes by SMS. Anyone with SMS only will miss the other alarms – add Telegram or push notifications for them in the panel.`, `Limit des Tarifs: ${limit} SMS pro Monat. Bis ${date} gehen Alarme nicht per SMS, sondern nur per Telegram, Push und E-Mail; sehr niedriger Zucker geht weiter per SMS. Wer nur SMS hat, verpasst die übrigen Alarme – richte im Panel Telegram oder Push-Benachrichtigungen für diese Personen ein.`),
   };
 }
 
@@ -1911,11 +1918,14 @@ async function smsLimitNotice(ctx: Ctx, x: TargetRow, now: Date, tickId?: string
     const { limit, resetsAt } = await smsUsage(ctx, x.account_id, now);
     // wiersz z zapytania o dwie kolumny (pg zwraca `any`)
     const owner = (await ctx.db.query('SELECT id, locale FROM alert_recipients WHERE account_id=$1 AND is_owner ORDER BY created_at LIMIT 1', [x.account_id])).rows[0] as { id: string; locale: string | null } | undefined;
-    const loc: 'pl' | 'en' = (owner?.locale ?? x.locale)?.startsWith('pl') ? 'pl' : 'en';
-    const msg = smsLimitText(loc, limit, resetsAt);
+    const loc = alertLang(owner?.locale ?? x.locale);
     const link = `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`;
+    const build = (l: AlertLang) => {
+      const msg = smsLimitText(l, limit, resetsAt);
+      return { html: `<b>${esc(msg.title)}</b>\n${esc(msg.body)}`, title: msg.title };
+    };
     let via: 'telegram_push' | 'email' | null = null;
-    if (owner && (await notifyRecipients(ctx, x.account_id, [owner.id], { html: `<b>${esc(msg.title)}</b>\n${esc(msg.body)}`, title: msg.title, url: link })) > 0) via = 'telegram_push';
+    if (owner && (await notifyRecipients(ctx, x.account_id, [owner.id], { build, url: link })) > 0) via = 'telegram_push';
     else if (x.account_verified && (await enqueueEmail(ctx.db, now, {
       to: x.account_email, template: 'sms_limit_reached', payload: { locale: loc, limit, resetsAt: resetsAt.toISOString(), link },
       dedupeKey: `sms_limit:${x.account_id}:${period.toISOString().slice(0, 7)}`,
@@ -1974,7 +1984,7 @@ export async function alertMailPayload(ctx: Ctx, p: Record<string, unknown>): Pr
   const rec = channelId ? (await ctx.db.query('SELECT r.locale, r.units, c.verified_at FROM alert_channels c JOIN alert_recipients r ON r.id = c.recipient_id WHERE c.id=$1', [channelId])).rows[0] as Pick<RecipientRow, 'locale' | 'units'> & { verified_at: Date | null } | undefined : undefined;
   const xr = forRecipient(x, rec ?? null);
   const msg = alertMessage(x.rule, messageBase(xr, x.value));
-  const noteLoc: 'pl' | 'en' = xr.locale?.startsWith('pl') ? 'pl' : 'en';
+  const noteLoc = alertLang(xr.locale);
   const note = x.mode_name && MODE_NOTE_RULES.has(x.rule) ? modeNote(noteLoc, x.mode_name, x.mode_until ? new Date(x.mode_until) : null, tzOf(x.settings, x.account_tz), ctx.clock.now().getTime()) : null;
   const hasButtons = x.rule === 'test' || RULE_DEFS[x.rule].buttons;
   const ackUrl = channelId && id && hasButtons && rec?.verified_at ? `${app}/#/alerts/act?token=${encodeURIComponent(actionToken(ctx.config.jwtSecret, id, channelId, ctx.clock.now()))}` : null;
@@ -2088,7 +2098,7 @@ async function handleTelegramUpdate(ctx: Ctx, u: TelegramUpdate, now: Date): Pro
     const pending = (await ctx.db.query('SELECT account_id, recipient_id FROM telegram_link_codes WHERE code=$1 AND used_at IS NULL AND expires_at > $2', [start[1], now])).rows[0] as { account_id: string; recipient_id: string | null } | undefined;
     const holder = pending?.recipient_id ? await recipientWithChat(ctx.db, pending.account_id, u.chatId) : null;
     if (holder && holder.id !== pending!.recipient_id) {
-      await ctx.telegram!.send(u.chatId, `Ten czat jest już połączony z osobą „${holder.name}” w ${ctx.config.brand}. Żeby połączyć go z inną osobą, usuń najpierw jego kanał Telegram w panelu (Powiadomienia › Kanały) albo otwórz ten link z innego konta Telegrama. Link nadal działa.\nThis chat is already connected to “${holder.name}” in ${ctx.config.brand}. To connect it to another person, remove its Telegram channel in the panel first or open this link from another Telegram account. The link still works.`);
+      await ctx.telegram!.send(u.chatId, `Ten czat jest już połączony z osobą „${holder.name}” w ${ctx.config.brand}. Żeby połączyć go z inną osobą, usuń najpierw jego kanał Telegram w panelu (Powiadomienia › Kanały) albo otwórz ten link z innego konta Telegrama. Link nadal działa.\nThis chat is already connected to “${holder.name}” in ${ctx.config.brand}. To connect it to another person, remove its Telegram channel in the panel first or open this link from another Telegram account. The link still works.\nDieser Chat ist in ${ctx.config.brand} bereits mit „${holder.name}“ verbunden. Um ihn mit einer anderen Person zu verbinden, entferne zuerst seinen Telegram-Kanal im Panel oder öffne diesen Link mit einem anderen Telegram-Konto. Der Link funktioniert weiterhin.`);
       return 0;
     }
     const code = (await ctx.db.query(
@@ -2096,17 +2106,24 @@ async function handleTelegramUpdate(ctx: Ctx, u: TelegramUpdate, now: Date): Pro
       [start[1], now],
     )).rows[0] as { account_id: string; recipient_id: string | null } | undefined;
     if (!code) {
-      await ctx.telegram!.send(u.chatId, `Ten link wygasł albo był już użyty. Wygeneruj nowy w panelu ${ctx.config.brand} (Powiadomienia › Kanały).\nThis link has expired or was already used – create a new one in the ${ctx.config.brand} panel.`);
+      await ctx.telegram!.send(u.chatId, `Ten link wygasł albo był już użyty. Wygeneruj nowy w panelu ${ctx.config.brand} (Powiadomienia › Kanały).\nThis link has expired or was already used – create a new one in the ${ctx.config.brand} panel.\nDieser Link ist abgelaufen oder wurde schon benutzt – erstelle einen neuen im ${ctx.config.brand}-Panel.`);
       return 0;
     }
     await linkTelegramChat(ctx, code.account_id, code.recipient_id, u.chatId, u.name.slice(0, 60), now);
     await audit(ctx.db, now, { actorType: 'system', action: 'alerts.telegram_linked', entityType: 'account', entityId: code.account_id });
-    const loc = ((await ctx.db.query('SELECT locale FROM accounts WHERE id=$1', [code.account_id])).rows[0]?.locale ?? 'pl') as string;
+    // powitanie w języku osoby, dla której był link (jej ustawienie w panelu), inaczej konta
+    const loc = alertLang(((await ctx.db.query(
+      'SELECT COALESCE(r.locale, a.locale) AS locale FROM accounts a LEFT JOIN alert_recipients r ON r.id = $2 AND r.account_id = a.id WHERE a.id=$1',
+      [code.account_id, code.recipient_id],
+    )).rows[0] as { locale: string | null } | undefined)?.locale ?? 'pl');
     const who = ((await ctx.db.query(`SELECT subdomain FROM instances WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at`, [code.account_id])).rows as { subdomain: string }[]).map((x) => esc(personOf(x.subdomain))).join(', ');
     const first = esc(u.name.split(' ')[0] ?? '');
-    await ctx.telegram!.send(u.chatId, loc.startsWith('pl')
-      ? [`👋 <b>Cześć${first ? ` ${first}` : ''}! Połączono z ${ctx.config.brand}.</b>`, who ? `Będziesz dostawać powiadomienia o: <b>${who}</b>.` : '', '', 'Pod alarmem są przyciski:', `✋ <b>Zajmuję się</b> – reszta rodziny zobaczy, że działasz, a ponowienia ucichną na ${ACK_RANGE} min (zależnie od alarmu),`, '😴 <b>Drzemka 15 min</b> – cisza na kwadrans.', 'Gdy wszystko wróci do normy, przyjdzie ✅ „koniec alarmu”.', '', '<i>To dodatek – alarmy aplikacji CGM zostaw włączone.</i> /stop – wyłącz powiadomienia.'].filter((x, i) => x !== '' || i > 1).join('\n')
-      : [`👋 <b>Hi${first ? ` ${first}` : ''}! Connected to ${ctx.config.brand}.</b>`, who ? `You will get notifications about: <b>${who}</b>.` : '', '', 'Under an alarm there are buttons:', `✋ <b>On it</b> – the rest of the family sees you are on it and the repeats pause for ${ACK_RANGE} min (depending on the alarm),`, '😴 <b>Snooze 15 min</b> – quiet for a quarter of an hour.', 'When everything is back to normal, ✅ “alarm over” arrives.', '', '<i>This is an extra – keep your CGM app alarms on.</i> /stop – turn notifications off.'].filter((x, i) => x !== '' || i > 1).join('\n'), [], { html: true });
+    const welcome = loc === 'pl'
+      ? [`👋 <b>Cześć${first ? ` ${first}` : ''}! Połączono z ${ctx.config.brand}.</b>`, who ? `Będziesz dostawać powiadomienia o: <b>${who}</b>.` : '', '', 'Pod alarmem są przyciski:', `✋ <b>Zajmuję się</b> – reszta rodziny zobaczy, że działasz, a ponowienia ucichną na ${ACK_RANGE} min (zależnie od alarmu),`, '😴 <b>Drzemka 15 min</b> – cisza na kwadrans.', 'Gdy wszystko wróci do normy, przyjdzie ✅ „koniec alarmu”.', '', '<i>To dodatek – alarmy aplikacji CGM zostaw włączone.</i> /stop – wyłącz powiadomienia.']
+      : loc === 'de'
+        ? [`👋 <b>Hallo${first ? ` ${first}` : ''}! Mit ${ctx.config.brand} verbunden.</b>`, who ? `Du bekommst Benachrichtigungen zu: <b>${who}</b>.` : '', '', 'Unter einem Alarm gibt es Tasten:', `✋ <b>Ich kümmere mich</b> – die restliche Familie sieht, dass du dich darum kümmerst, und die Wiederholungen pausieren ${ACK_RANGE} Min. (je nach Alarm),`, '😴 <b>Schlummern 15 Min.</b> – eine Viertelstunde Ruhe.', 'Wenn alles wieder normal ist, kommt ✅ „Alarm vorbei“.', '', '<i>Das ist eine Ergänzung – lass die Alarme deiner CGM-App eingeschaltet.</i> /stop – Benachrichtigungen ausschalten.']
+        : [`👋 <b>Hi${first ? ` ${first}` : ''}! Connected to ${ctx.config.brand}.</b>`, who ? `You will get notifications about: <b>${who}</b>.` : '', '', 'Under an alarm there are buttons:', `✋ <b>On it</b> – the rest of the family sees you are on it and the repeats pause for ${ACK_RANGE} min (depending on the alarm),`, '😴 <b>Snooze 15 min</b> – quiet for a quarter of an hour.', 'When everything is back to normal, ✅ “alarm over” arrives.', '', '<i>This is an extra – keep your CGM app alarms on.</i> /stop – turn notifications off.'];
+    await ctx.telegram!.send(u.chatId, welcome.filter((x, i) => x !== '' || i > 1).join('\n'), [], { html: true });
     return 1;
   } else if (/^\/stop(?:@\w+)?$/.test(text)) {
     // kanał Telegram tego czatu znika; odbiorca bez innych kanałów (i nie właściciel) znika razem z nim – jak dotąd
@@ -2115,9 +2132,9 @@ async function handleTelegramUpdate(ctx: Ctx, u: TelegramUpdate, now: Date): Pro
     await releaseDuty(ctx.db, `SELECT r.id FROM alert_recipients r WHERE ${gone}`, [u.chatId]);
     await ctx.db.query(`DELETE FROM alert_recipients r WHERE ${gone}`, [u.chatId]);
     await ctx.db.query('UPDATE alert_recipients SET chat_id=NULL WHERE chat_id=$1', [u.chatId]);
-    await ctx.telegram!.send(u.chatId, `Nie będziesz już dostawać powiadomień ${ctx.config.brand}. / You will no longer get ${ctx.config.brand} notifications.`);
+    await ctx.telegram!.send(u.chatId, `Nie będziesz już dostawać powiadomień ${ctx.config.brand}. / You will no longer get ${ctx.config.brand} notifications. / Du bekommst keine ${ctx.config.brand}-Benachrichtigungen mehr.`);
   } else if (/^\/start/.test(text)) {
-    await ctx.telegram!.send(u.chatId, `Otwórz link z panelu ${ctx.config.brand} (Powiadomienia › Kanały), żeby się połączyć. / Open the link from the ${ctx.config.brand} panel to connect.`);
+    await ctx.telegram!.send(u.chatId, `Otwórz link z panelu ${ctx.config.brand} (Powiadomienia › Kanały), żeby się połączyć. / Open the link from the ${ctx.config.brand} panel to connect. / Öffne den Link aus dem ${ctx.config.brand}-Panel, um dich zu verbinden.`);
   }
   return 0;
 }
@@ -2184,8 +2201,8 @@ function logPress(ctx: Ctx, e: { user: string; chatId: string | null; alertId: s
 
 interface PressOut { result: PressResult; reason: string; notify?: boolean }
 
-function familyLabel(log: ButtonLog): string {
-  return log.rule === 'test' || log.rule === 'resolved' ? log.rule : ruleLabel(log.rule as AlertRule, log.locale);
+function familyLabel(log: ButtonLog, loc: AlertLang): string {
+  return log.rule === 'test' || log.rule === 'resolved' ? log.rule : ruleLabel(log.rule as AlertRule, loc);
 }
 
 /**
@@ -2196,9 +2213,9 @@ function familyLabel(log: ButtonLog): string {
  *  - e-mail: nie (alarm e-mailem ma link do panelu z historią).
  * Przy dyżurze (`only_recipient`) nikt jej nie dostaje – reszta rodziny alarmu nie widziała. `actor` = kanał, z którego przyszło kliknięcie.
  */
-async function tellFamily(ctx: Ctx, log: ButtonLog, actor: { chatId?: string | null; channelId?: string | null; recipientId?: string | null }, text: string, now: Date) {
+async function tellFamily(ctx: Ctx, log: ButtonLog, actor: { chatId?: string | null; channelId?: string | null; recipientId?: string | null }, text: (loc: AlertLang) => string, now: Date) {
   const edited = new Set(Object.values(log.delivery?.chats ?? {}));
-  const plain = text.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+  const plainOf = (html: string) => html.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
   const targets = await targetsOf(ctx.db, log.account_id, null, ['telegram', 'push', 'sms'], now);
   // osoba, której telefon z aplikacją dostaje alarmy, dostaje notkę na telefon; jej Telegram alarmu nie dostał (z kopią czat i tak widzi edycję)
   const phoneFirst = new Set(ctx.appPush ? targets.filter((t) => t.phone).map((t) => t.recipient.id) : []);
@@ -2206,13 +2223,15 @@ async function tellFamily(ctx: Ctx, log: ButtonLog, actor: { chatId?: string | n
   let smsLeft: number | null = null;
   for (const t of targets) {
     if (t.channel.id === actor.channelId) continue;
+    // notka w języku tego odbiorcy (jak jego alarm), inaczej konta
+    const noteLoc = alertLang(t.recipient.locale ?? log.locale);
+    const plain = plainOf(text(noteLoc));
     switch (t.channel.kind) {
       case 'telegram':
         if (!ctx.telegram || t.channel.address === actor.chatId || edited.has(t.channel.address) || phoneFirst.has(t.recipient.id)) continue;
-        await ctx.telegram.send(t.channel.address, text, [], { html: true });
+        await ctx.telegram.send(t.channel.address, text(noteLoc), [], { html: true });
         break;
       case 'push': {
-        const noteLoc: 'pl' | 'en' = (t.recipient.locale ?? log.locale)?.startsWith('pl') ? 'pl' : 'en';
         if (t.phone) {
           if (!ctx.appPush) continue;
           await ctx.appPush.send(t.phone.push_token, appNoteData({ key: appAlarmKey(log), id: String(log.id), title: plain, body: '', locale: noteLoc, at: now }), { ttlSec: PUSH_TTL_SEC, priority: 'high' });
@@ -2247,10 +2266,20 @@ async function tellFamily(ctx: Ctx, log: ButtonLog, actor: { chatId?: string | n
 
 /** edycje kopii alarmu w Telegramie po akcji z dowolnego kanału; `actorChat` = czat, który kliknął (tam zostaje „Cofnij”) */
 function telegramEdits(ctx: Ctx, log: ButtonLog, who: string, now: Date, actorChat: { chatId: string; messageId?: number } | null) {
-  const pl = !!log.locale?.startsWith('pl');
-  const loc: 'pl' | 'en' = pl ? 'pl' : 'en';
   const zone = tzOf(log.settings, log.account_tz);
-  const undoButton = (): TelegramButton[] => [{ text: pl ? 'Cofnij' : 'Undo', data: `u:${log.id}` }];
+  // język kopii = język odbiorcy, do którego czatu poszła (tak jak sama treść alarmu, forRecipient), inaczej konta; jedno zapytanie na serię edycji
+  let chatLangs: Promise<Map<string, AlertLang>> | null = null;
+  const langOf = async (chat: string): Promise<AlertLang> => {
+    chatLangs ??= ctx.db.query(
+      `SELECT COALESCE(c.address, r.chat_id) AS address, r.locale FROM alert_recipients r
+         LEFT JOIN alert_channels c ON c.recipient_id = r.id AND c.kind = 'telegram'
+        WHERE r.account_id = $1 AND (c.id IS NOT NULL OR r.chat_id IS NOT NULL)`,
+      [log.account_id],
+    ).then((res) => new Map((res.rows as { address: string; locale: string | null }[]).map((x) => [x.address, alertLang(x.locale ?? log.locale)])));
+    return (await chatLangs).get(chat) ?? alertLang(log.locale);
+  };
+  const undoButton = (loc: AlertLang): TelegramButton[] => [{ text: T(loc, 'Cofnij', 'Undo', 'Rückgängig'), data: `u:${log.id}` }];
+  const chartOf = (loc: AlertLang) => alarmButtons(ctx, log, loc).filter((b) => b.url);
   const storedText = (messageId: number | undefined) => (messageId != null ? log.delivery?.messages?.[String(messageId)] : undefined);
   const originalText = async (messageId: number | undefined) => storedText(messageId) ?? telegramBody(ctx, log, log, new Date(log.at));
   const copies = () => {
@@ -2261,41 +2290,51 @@ function telegramEdits(ctx: Ctx, log: ButtonLog, who: string, now: Date, actorCh
       return { mid, dest };
     }).filter((c): c is { mid: number; dest: string } => !!c.dest);
   };
-  const claimLine = (by: string, at: Date) => (pl ? `✋ ${esc(by)} zajmuje się od ${formatHm(at, zone)}` : `✋ ${esc(by)} is on it since ${formatHm(at, zone)}`);
+  const claimLine = (loc: AlertLang, by: string, at: Date) => T(loc,
+    `✋ ${esc(by)} zajmuje się od ${formatHm(at, zone)}`, `✋ ${esc(by)} is on it since ${formatHm(at, zone)}`, `✋ ${esc(by)} kümmert sich seit ${formatHm(at, zone)} darum`);
   return {
     // Każda kopia z delivery.messages/chats. „Cofnij” tylko u osoby, która potwierdziła; reszta bez przycisków albo z samym „Otwórz wykres”.
     claimAll: async () => {
-      const line = claimLine(who, now);
-      const chart = alarmButtons(ctx, log, loc).filter((b) => b.url);
-      for (const c of copies()) await safeEdit(ctx, c.dest, c.mid, `${await originalText(c.mid)}\n${line}`, actorChat && c.dest === actorChat.chatId ? undoButton() : chart);
+      for (const c of copies()) {
+        const loc = await langOf(c.dest);
+        await safeEdit(ctx, c.dest, c.mid, `${await originalText(c.mid)}\n${claimLine(loc, who, now)}`, actorChat && c.dest === actorChat.chatId ? undoButton(loc) : chartOf(loc));
+      }
     },
     snooze: async (until: Date) => {
       const hm = formatHm(until, zone);
-      const line = pl ? `😴 Drzemka do ${hm}` : `😴 Snooze until ${hm}`;
+      const line = (loc: AlertLang) => T(loc, `😴 Drzemka do ${hm}`, `😴 Snooze until ${hm}`, `😴 Schlummern bis ${hm}`);
       if (actorChat) {
-        await safeEdit(ctx, actorChat.chatId, actorChat.messageId, `${await originalText(actorChat.messageId)}\n${line}`, undoButton());
+        const loc = await langOf(actorChat.chatId);
+        await safeEdit(ctx, actorChat.chatId, actorChat.messageId, `${await originalText(actorChat.messageId)}\n${line(loc)}`, undoButton(loc));
         return;
       }
       // drzemka spoza Telegrama: każda kopia dostaje dopisek (bez „Cofnij” – cofa ten, kto kliknął, swoim kanałem)
-      const chart = alarmButtons(ctx, log, loc).filter((b) => b.url);
-      for (const c of copies()) await safeEdit(ctx, c.dest, c.mid, `${await originalText(c.mid)}\n${line}`, chart);
+      for (const c of copies()) {
+        const loc = await langOf(c.dest);
+        await safeEdit(ctx, c.dest, c.mid, `${await originalText(c.mid)}\n${line(loc)}`, chartOf(loc));
+      }
     },
     // wyciszenie do końca alarmu (z aplikacji): każda kopia dostaje dopisek, bez przycisków akcji (cofa ten, kto wyciszył, swoim kanałem)
     muted: async () => {
-      const line = pl ? `🔕 ${esc(who)} wycisza alarm do końca (od ${formatHm(now, zone)})` : `🔕 ${esc(who)} muted the alarm until it ends (since ${formatHm(now, zone)})`;
-      const chart = alarmButtons(ctx, log, loc).filter((b) => b.url);
-      for (const c of copies()) await safeEdit(ctx, c.dest, c.mid, `${await originalText(c.mid)}\n${line}`, chart);
+      const hm = formatHm(now, zone);
+      for (const c of copies()) {
+        const loc = await langOf(c.dest);
+        const line = T(loc, `🔕 ${esc(who)} wycisza alarm do końca (od ${hm})`, `🔕 ${esc(who)} muted the alarm until it ends (since ${hm})`, `🔕 ${esc(who)} hat den Alarm bis zu seinem Ende stummgeschaltet (seit ${hm})`);
+        await safeEdit(ctx, c.dest, c.mid, `${await originalText(c.mid)}\n${line}`, chartOf(loc));
+      }
     },
     restored: async () => {
-      const buttons = alarmButtons(ctx, log, loc);
-      for (const c of copies()) await safeEdit(ctx, c.dest, c.mid, await originalText(c.mid), buttons);
+      for (const c of copies()) await safeEdit(ctx, c.dest, c.mid, await originalText(c.mid), alarmButtons(ctx, log, await langOf(c.dest)));
     },
     // koniec epizodu (`now` = koniec, AUD-065): każda kopia bez „Zajmuję się”, „Drzemki” i „Cofnij”, zostaje „Otwórz wykres”; kto się zajmował – zostaje
     ended: async () => {
-      const claim = log.acked_at && log.acked_by ? `\n${claimLine(log.acked_by, new Date(log.acked_at))}` : '';
-      const line = pl ? `✅ Alarm minął o ${formatHm(now, zone)}` : `✅ Alarm over at ${formatHm(now, zone)}`;
-      const chart = alarmButtons(ctx, log, loc).filter((b) => b.url);
-      for (const c of copies()) await safeEdit(ctx, c.dest, c.mid, `${await originalText(c.mid)}${claim}\n${line}`, chart);
+      const hm = formatHm(now, zone);
+      for (const c of copies()) {
+        const loc = await langOf(c.dest);
+        const claim = log.acked_at && log.acked_by ? `\n${claimLine(loc, log.acked_by, new Date(log.acked_at))}` : '';
+        const line = T(loc, `✅ Alarm minął o ${hm}`, `✅ Alarm over at ${hm}`, `✅ Alarm vorbei um ${hm}`);
+        await safeEdit(ctx, c.dest, c.mid, `${await originalText(c.mid)}${claim}\n${line}`, chartOf(loc));
+      }
     },
   };
 }
@@ -2463,19 +2502,13 @@ async function applyAction(ctx: Ctx, log: ButtonLog, action: AlarmAct, who: stri
 /** Powiadomienie reszty dopiero po commicie i tylko gdy zapis nadal taki, jaki dała ta akcja (wyścig z Cofnij / ponownym „Zajmuję się”). */
 async function afterAction(ctx: Ctx, log: ButtonLog, out: PressOut, who: string, actor: { chatId?: string | null; channelId?: string | null; recipientId?: string | null }, now: Date) {
   if (out.result !== 'ok' || !out.notify || log.only_recipient) return;
-  const pl = !!log.locale?.startsWith('pl');
   const person = personOf(log.subdomain);
-  const label = familyLabel(log);
-  const claimNote = pl
-    ? `✋ <b>${esc(who)}</b> zajmuje się: ${esc(person)} · ${esc(label)}`
-    : `✋ <b>${esc(who)}</b> is on it: ${esc(person)} · ${esc(label)}`;
-  const undoNote = pl
-    ? `↩️ <b>${esc(who)}</b> cofa potwierdzenie: ${esc(person)} · ${esc(label)}`
-    : `↩️ <b>${esc(who)}</b> undid the acknowledgement: ${esc(person)} · ${esc(label)}`;
+  const w = `<b>${esc(who)}</b>`;
+  const what = (loc: AlertLang) => `${esc(person)} · ${esc(familyLabel(log, loc))}`;
+  const claimNote = (loc: AlertLang) => T(loc, `✋ ${w} zajmuje się: ${what(loc)}`, `✋ ${w} is on it: ${what(loc)}`, `✋ ${w} kümmert sich darum: ${what(loc)}`);
+  const undoNote = (loc: AlertLang) => T(loc, `↩️ ${w} cofa potwierdzenie: ${what(loc)}`, `↩️ ${w} undid the acknowledgement: ${what(loc)}`, `↩️ ${w} hat „Ich kümmere mich“ zurückgenommen: ${what(loc)}`);
   if (out.reason === 'muted') {
-    const muteNote = pl
-      ? `🔕 <b>${esc(who)}</b> wycisza alarm do końca: ${esc(person)} · ${esc(label)}`
-      : `🔕 <b>${esc(who)}</b> muted the alarm until it ends: ${esc(person)} · ${esc(label)}`;
+    const muteNote = (loc: AlertLang) => T(loc, `🔕 ${w} wycisza alarm do końca: ${what(loc)}`, `🔕 ${w} muted the alarm until it ends: ${what(loc)}`, `🔕 ${w} hat den Alarm bis zu seinem Ende stummgeschaltet: ${what(loc)}`);
     const cur = (await ctx.db.query(
       `SELECT CASE WHEN l.rule = 'test' THEN l.snooze_until ELSE s.snooze_until END AS snooze_until
          FROM alert_log l LEFT JOIN alert_state s ON s.instance_id = l.instance_id AND s.rule = l.rule WHERE l.id = $1`,
@@ -2490,19 +2523,23 @@ async function afterAction(ctx: Ctx, log: ButtonLog, out: PressOut, who: string,
 }
 
 /** odpowiedź na akcję z niepotwierdzonego adresu (link w mailu, „1” SMS-em) – nic nie zapisano */
-const unverifiedToast = (pl: boolean, kind: 'email' | 'sms') => (kind === 'sms'
-  ? T(pl ? 'pl' : 'en', 'Ten numer nie jest jeszcze potwierdzony, więc nic nie zapisaliśmy. Potwierdź go kodem z osobnego SMS-a.', 'This number is not confirmed yet, so nothing was saved. Confirm it with the code from a separate text message.')
-  : T(pl ? 'pl' : 'en', 'Ten adres nie jest jeszcze potwierdzony, więc nic nie zapisaliśmy. Potwierdź go linkiem z osobnego maila.', 'This address is not confirmed yet, so nothing was saved. Confirm it with the link from a separate e-mail.'));
+const unverifiedToast = (loc: AlertLang, kind: 'email' | 'sms') => (kind === 'sms'
+  ? T(loc, 'Ten numer nie jest jeszcze potwierdzony, więc nic nie zapisaliśmy. Potwierdź go kodem z osobnego SMS-a.', 'This number is not confirmed yet, so nothing was saved. Confirm it with the code from a separate text message.',
+    'Diese Nummer ist noch nicht bestätigt, daher wurde nichts gespeichert. Bestätige sie mit dem Code aus einer separaten SMS.')
+  : T(loc, 'Ten adres nie jest jeszcze potwierdzony, więc nic nie zapisaliśmy. Potwierdź go linkiem z osobnego maila.', 'This address is not confirmed yet, so nothing was saved. Confirm it with the link from a separate e-mail.',
+    'Diese Adresse ist noch nicht bestätigt, daher wurde nichts gespeichert. Bestätige sie mit dem Link aus einer separaten E-Mail.'));
 
-const toastOf = (out: PressOut, pl: boolean, snoozeMin: number, ackMin: number) => out.result === 'rejected'
-  ? (out.reason === 'cannot' ? (pl ? 'Nie da się już cofnąć.' : 'This can no longer be undone.')
-    : out.reason === 'over' ? (pl ? 'Ten alarm już minął.' : 'This alarm is already over.')
-      : out.reason === 'not_mutable' ? (pl ? 'Tego alarmu nie da się wyciszyć do końca. „Zajmuję się” wstrzymuje go na 30 min.' : 'This alarm cannot be muted until it ends. “On it” pauses it for 30 min.')
-        : (pl ? 'To już zapisane' : 'Already saved'))
-  : out.reason === 'acked' ? (pl ? `Zapisano: zajmujesz się tym. Ponowienia wstrzymane na ${ackMin} min.` : `Saved: you are on it. Repeats paused for ${ackMin} min.`)
-    : out.reason === 'undone' ? (pl ? 'Cofnięto.' : 'Undone.')
-      : out.reason === 'muted' ? (pl ? 'Wyciszono do końca tego alarmu. Gdy minie i wróci, znowu zadzwoni.' : 'Muted until this alarm ends. If it ends and comes back, it rings again.')
-        : (pl ? `Drzemka ${snoozeMin} min.` : `Snoozed for ${snoozeMin} min.`);
+const toastOf = (out: PressOut, loc: AlertLang, snoozeMin: number, ackMin: number) => out.result === 'rejected'
+  ? (out.reason === 'cannot' ? T(loc, 'Nie da się już cofnąć.', 'This can no longer be undone.', 'Das lässt sich nicht mehr rückgängig machen.')
+    : out.reason === 'over' ? T(loc, 'Ten alarm już minął.', 'This alarm is already over.', 'Dieser Alarm ist schon vorbei.')
+      : out.reason === 'not_mutable' ? T(loc, 'Tego alarmu nie da się wyciszyć do końca. „Zajmuję się” wstrzymuje go na 30 min.', 'This alarm cannot be muted until it ends. “On it” pauses it for 30 min.',
+        'Dieser Alarm lässt sich nicht bis zu seinem Ende stummschalten. „Ich kümmere mich“ pausiert ihn für 30 Min.')
+        : T(loc, 'To już zapisane', 'Already saved', 'Schon gespeichert'))
+  : out.reason === 'acked' ? T(loc, `Zapisano: zajmujesz się tym. Ponowienia wstrzymane na ${ackMin} min.`, `Saved: you are on it. Repeats paused for ${ackMin} min.`, `Gespeichert: Du kümmerst dich darum. Wiederholungen pausieren ${ackMin} Min.`)
+    : out.reason === 'undone' ? T(loc, 'Cofnięto.', 'Undone.', 'Rückgängig gemacht.')
+      : out.reason === 'muted' ? T(loc, 'Wyciszono do końca tego alarmu. Gdy minie i wróci, znowu zadzwoni.', 'Muted until this alarm ends. If it ends and comes back, it rings again.',
+        'Stummgeschaltet bis zum Ende dieses Alarms. Endet er und kommt wieder, klingelt er erneut.')
+        : T(loc, `Drzemka ${snoozeMin} min.`, `Snoozed for ${snoozeMin} min.`, `Schlummern ${snoozeMin} Min.`);
 
 async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: string; data: string; messageId?: number }, now: Date) {
   // callback_data: akcja + id alarmu, bez danych wrażliwych, max 64 bajty (limit Bot API)
@@ -2531,19 +2568,18 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
     await ctx.telegram!.answer(cb.id, '—');
     return;
   }
-  const pl = !!log.locale?.startsWith('pl');
   const who = name.slice(0, 60);
   const snoozeMin = log.mode_snooze_min ?? DEFAULT_SNOOZE_MIN;
   const ch = (await ctx.db.query(
-    `SELECT c.id, c.recipient_id FROM alert_channels c JOIN alert_recipients r ON r.id = c.recipient_id WHERE r.account_id=$1 AND c.kind='telegram' AND c.address=$2 LIMIT 1`,
+    `SELECT c.id, c.recipient_id, r.locale FROM alert_channels c JOIN alert_recipients r ON r.id = c.recipient_id WHERE r.account_id=$1 AND c.kind='telegram' AND c.address=$2 LIMIT 1`,
     [log.account_id, chatId],
-  )).rows[0] as { id: string; recipient_id: string } | undefined;
+  )).rows[0] as { id: string; recipient_id: string; locale: string | null } | undefined;
   const out = await applyAction(ctx, log, action, who, now, 'telegram');
   logPress(ctx, { user: name, chatId, alertId: String(log.id), action, result: out.result, reason: out.reason });
   if (out.result === 'ok') await editCopies(ctx, log, action, telegramEdits(ctx, log, who, now, { chatId, messageId: cb.messageId }));
   if (out.result === 'ok' && out.reason === 'acked') await confirmDelivery(ctx.db, log.id, ch?.id ?? null, 'telegram', now);
   await afterAction(ctx, log, out, who, { chatId, channelId: ch?.id ?? null, recipientId: ch?.recipient_id ?? null }, now);
-  await ctx.telegram!.answer(cb.id, toastOf(out, pl, snoozeMin, ackMinOf(log.rule)));
+  await ctx.telegram!.answer(cb.id, toastOf(out, alertLang(ch?.locale ?? log.locale), snoozeMin, ackMinOf(log.rule)));
 }
 
 /**
@@ -2557,18 +2593,19 @@ export async function actOnAlert(ctx: Ctx, o: { alertId: string; channelId: stri
   const log = (await ctx.db.query(`${BUTTON_LOG_SQL} WHERE l.id=$1`, [o.alertId])).rows[0] as ButtonLog | undefined;
   if (!log) throw new ProblemError(404, 'alert_not_found', 'No such alarm');
   const ch = (await ctx.db.query(
-    `SELECT c.id, c.kind, c.recipient_id, r.name, c.verified_at FROM alert_channels c JOIN alert_recipients r ON r.id = c.recipient_id WHERE c.id=$1 AND r.account_id=$2`,
+    `SELECT c.id, c.kind, c.recipient_id, r.name, r.locale, c.verified_at FROM alert_channels c JOIN alert_recipients r ON r.id = c.recipient_id WHERE c.id=$1 AND r.account_id=$2`,
     [o.channelId, log.account_id],
-  )).rows[0] as { id: string; kind: ChannelKind; recipient_id: string; name: string; verified_at: Date | null } | undefined;
+  )).rows[0] as { id: string; kind: ChannelKind; recipient_id: string; name: string; locale: string | null; verified_at: Date | null } | undefined;
   if (!ch) {
     logPress(ctx, { user: '?', chatId: null, alertId: o.alertId, action: o.action, result: 'rejected', reason: 'not_recipient', via: 'panel' });
     throw new ProblemError(404, 'alert_not_found', 'No such alarm');
   }
-  const pl = !!log.locale?.startsWith('pl');
+  // odpowiedź w języku osoby, która kliknęła (jej kanał), inaczej konta
+  const loc = alertLang(ch.locale ?? log.locale);
   const who = ch.name.slice(0, 60);
   if ((ch.kind === 'email' || ch.kind === 'sms') && !ch.verified_at) {
     logPress(ctx, { user: who, chatId: null, alertId: String(log.id), action: o.action, result: 'rejected', reason: 'unverified', via: ch.kind });
-    return { result: 'rejected', reason: 'unverified', toast: unverifiedToast(pl, ch.kind), by: who };
+    return { result: 'rejected', reason: 'unverified', toast: unverifiedToast(loc, ch.kind), by: who };
   }
   const out = await applyAction(ctx, log, o.action, who, now, ch.kind);
   logPress(ctx, { user: who, chatId: null, alertId: String(log.id), action: o.action, result: out.result, reason: out.reason, via: ch.kind });
@@ -2580,7 +2617,7 @@ export async function actOnAlert(ctx: Ctx, o: { alertId: string; channelId: stri
     if (out.result === 'ok') await editCopies(ctx, log, o.action, telegramEdits(ctx, log, who, now, null));
     await afterAction(ctx, log, out, who, { channelId: ch.id, recipientId: ch.recipient_id }, now);
   }
-  return { result: out.result, reason: out.reason, toast: toastOf(out, pl, log.mode_snooze_min ?? DEFAULT_SNOOZE_MIN, ackMinOf(log.rule)), by: who };
+  return { result: out.result, reason: out.reason, toast: toastOf(out, loc, log.mode_snooze_min ?? DEFAULT_SNOOZE_MIN, ackMinOf(log.rule)), by: who };
 }
 
 /** ten proces może wysyłać (bot, Twilio, Web Push, Firebase): orchestrator i testy; API nie (runtime.ts) */
@@ -2824,7 +2861,7 @@ async function processSmsReply(ctx: Ctx, m: { sid: string; from: string; body: s
   if (!action) return finish('ignored');
   // „1” / „2” tylko z potwierdzonego numeru (AUD-006); niepotwierdzony dostaje w odpowiedzi wyjaśnienie, że nic nie zapisano
   const verified = chans.filter((c) => c.verified_at);
-  if (!verified.length) return { ...(await finish('unverified')), reply: `${ctx.config.brand}: ${unverifiedToast(!!chans[0]!.locale?.startsWith('pl'), 'sms')}` };
+  if (!verified.length) return { ...(await finish('unverified')), reply: `${ctx.config.brand}: ${unverifiedToast(alertLang(chans[0]!.locale), 'sms')}` };
   const last = (await ctx.db.query(
     `SELECT d.alert_id, d.channel_id FROM alert_deliveries d WHERE d.channel_id = ANY($1::uuid[]) AND d.kind='sms' AND d.status IN ('sent','delivered','confirmed') AND d.at >= $2
       ORDER BY d.at DESC, d.id DESC LIMIT 1`,
@@ -2852,28 +2889,30 @@ export async function handleSmsStatus(ctx: Ctx, s: { sid: string; status: string
 
 /**
  * Pętla opieki (shifts.ts, raport z nocy itp.): wiadomość tekstowa do odbiorców konta kanałami bezpłatnymi (Telegram HTML, push), bez SMS
- * (koszt) i bez e-maila. `ids` = tylko ci odbiorcy (null = wszyscy włączeni).
+ * (koszt) i bez e-maila. `ids` = tylko ci odbiorcy (null = wszyscy włączeni). `build` składa treść w języku odbiorcy (jego ustawienie, inaczej konta).
  */
-export async function notifyRecipients(ctx: Ctx, accountId: string, ids: string[] | null, msg: { html: string; title: string; url?: string }): Promise<number> {
+export async function notifyRecipients(ctx: Ctx, accountId: string, ids: string[] | null, msg: { build: (loc: AlertLang) => { html: string; title: string }; url?: string }): Promise<number> {
   let n = 0;
   await syncLegacyChats(ctx.db, accountId);
   const targets = (await targetsOf(ctx.db, accountId, null, ['telegram', 'push'], ctx.clock.now())).filter((t) => !ids || ids.includes(t.recipient.id));
   // osoba z telefonem, który dostaje alarmy: notka tylko na telefon, jak alarm (chyba że w ustawieniach „od razu”: wtedy wszystko naraz)
   const phoneFirst = new Set(ctx.appPush && targets.some((t) => t.phone) && (await smsFallbackMinOf(ctx.db, accountId)) > 0 ? targets.filter((t) => t.phone).map((t) => t.recipient.id) : []);
+  const accountLocale = targets.length ? ((await ctx.db.query('SELECT locale FROM accounts WHERE id=$1', [accountId])).rows[0] as { locale: string | null } | undefined)?.locale ?? null : null;
+  const plainOf = (html: string) => html.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
   for (const t of targets) {
+    const loc = alertLang(t.recipient.locale ?? accountLocale);
+    const m = msg.build(loc);
     if (t.channel.kind === 'telegram' && ctx.telegram) {
       if (phoneFirst.has(t.recipient.id)) continue;
-      const res = await ctx.telegram.send(t.channel.address, msg.html, [], { html: true });
+      const res = await ctx.telegram.send(t.channel.address, m.html, [], { html: true });
       if (res.ok) n++;
     } else if (t.channel.kind === 'push' && ctx.appPush && t.phone) {
-      const plain = msg.html.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
-      const loc: 'pl' | 'en' = (t.recipient.locale ?? 'pl').startsWith('pl') ? 'pl' : 'en';
-      const body = plain.startsWith(msg.title) ? plain.slice(msg.title.length).trim() : plain;
-      const res = await ctx.appPush.send(t.phone.push_token, appNoteData({ key: `note-${accountId}`, id: `note-${ctx.clock.now().getTime()}`, title: msg.title, body, locale: loc, at: ctx.clock.now() }), { ttlSec: 6 * 3600, priority: 'normal' });
+      const plain = plainOf(m.html);
+      const body = plain.startsWith(m.title) ? plain.slice(m.title.length).trim() : plain;
+      const res = await ctx.appPush.send(t.phone.push_token, appNoteData({ key: `note-${accountId}`, id: `note-${ctx.clock.now().getTime()}`, title: m.title, body, locale: loc, at: ctx.clock.now() }), { ttlSec: 6 * 3600, priority: 'normal' });
       if (res.ok) n++;
     } else if (t.channel.kind === 'push' && ctx.push && t.device) {
-      const plain = msg.html.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
-      const payload = { v: 1, kind: 'note', id: `note-${Date.now()}`, tag: `note-${accountId}`, title: msg.title, body: plain, locale: (t.recipient.locale ?? 'pl').startsWith('pl') ? 'pl' : 'en', url: msg.url ?? `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard`, actions: [], renotify: false };
+      const payload = { v: 1, kind: 'note', id: `note-${Date.now()}`, tag: `note-${accountId}`, title: m.title, body: plainOf(m.html), locale: loc, url: msg.url ?? `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard`, actions: [], renotify: false };
       const res = await ctx.push.send({ endpoint: t.device.endpoint, p256dh: t.device.p256dh, auth: t.device.auth }, JSON.stringify(payload), { ttlSec: 6 * 3600, urgency: 'normal' });
       if (res.ok) n++;
     }

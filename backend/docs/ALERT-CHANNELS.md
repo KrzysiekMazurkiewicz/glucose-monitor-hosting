@@ -7,8 +7,13 @@
 Until P15 an alarm recipient *was* a Telegram chat. Now a recipient (`alert_recipients`) is a **person** with a name, an optional
 language (`locale`) and glucose unit (`units`), and a list of **channels** (`alert_channels`): `telegram` (chat id), `sms` (E.164 number),
 `push` (the Web Push devices of the account owner, see below) and `email`. Every alarm goes to every enabled channel of every enabled recipient
-of the account, rendered in the **recipient's** language and unit (grandma in Polish and mg/dL, dad in Germany in English and mmol/L, from
+of the account, rendered in the **recipient's** language and unit (grandma in Polish and mg/dL, dad in Germany in German and mmol/L, from
 the same alarm). The account owner's e-mail stays a separate, implicit channel (the `email` flag of a rule), exactly as before.
+
+Alarm texts exist in Polish, English and German (`src/i18n/alert-lang.ts`, owner's decision of 11 Oct 2026; the German was not checked by a native
+speaker); a recipient in any other language gets English. Everything a person reads is in that person's language (their `locale`, else the account's):
+the alarm itself, the welcome of the bot, the line added to their Telegram copy when someone presses "On it", the note "X is on it", the night report
+and the answer to a button they pressed.
 
 "On it" / "Snooze" / "Undo" work from every channel through one core (`applyAction` in `services/alerts.ts`):
 
