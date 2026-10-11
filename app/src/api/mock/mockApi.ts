@@ -2297,6 +2297,7 @@ export class MockApi implements GlucoApi {
       },
       recipients: a.recipients.map(normRecipient),
       appEdit: a.appEdit !== false,
+      smsFallbackMin: a.smsFallbackMin ?? 3,
       items: people.map((s) => this.alertPerson(s.subscription.id)),
       history: a.history.filter((h) => people.some((p) => p.subscription.id === h.subscriptionId)).slice(0, 40),
     };
@@ -2855,6 +2856,16 @@ export class MockApi implements GlucoApi {
     d.test = { requestedAt: new Date(now).toISOString(), sentAt: d.test.sentAt };
     this.persist(this.db);
     return phoneView(d);
+  }
+
+  async setSmsFallback(minutes: number): Promise<{ smsFallbackMin: number }> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    if (![0, 2, 3, 5, 10, 15].includes(minutes)) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'minutes', code: 'invalid', message: '0, 2, 3, 5, 10, 15' }] });
+    this.alertsDb().smsFallbackMin = minutes;
+    this.persist(this.db);
+    return { smsFallbackMin: minutes };
   }
 
   async setAlertsAppEdit(enabled: boolean): Promise<{ appEdit: boolean }> {

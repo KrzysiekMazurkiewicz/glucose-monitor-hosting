@@ -654,6 +654,41 @@ function AppPhones({ A, lang, appEdit, onChanged }: { A: AlertsText; lang: strin
   );
 }
 
+const SMS_FALLBACK_CHOICES = [0, 2, 3, 5, 10, 15];
+
+/** backup SMS (B11): how long the SMS waits for a phone with the app to confirm the alarm; the same setting is in the phone app */
+function SmsFallback({ minutes, A, onChanged }: { minutes: number; A: AlertsText; onChanged: () => void }) {
+  const api = useApi();
+  const { toast } = useLive();
+  const { busy, problem, run } = useRun();
+  const label = (n: number) => (n === 0 ? A.smsFallbackNow : fill(A.smsFallbackAfter, { n }));
+  return (
+    <div className="mt-2 flex flex-col gap-1.5 rounded-xl bg-surface2 p-3" data-testid="alerts-sms-fallback">
+      <label className="flex flex-wrap items-center gap-2 text-[0.85rem] font-semibold">
+        {A.smsFallbackLabel}
+        <Select
+          value={String(minutes)}
+          disabled={busy}
+          onChange={(e) => {
+            const n = Number(e.target.value);
+            void run(async () => {
+              await api.setSmsFallback(n);
+              toast(fill(A.smsFallbackSaved, { when: label(n) }));
+              onChanged();
+            });
+          }}
+          className="h-8 w-auto py-0 text-[0.8rem]"
+          data-testid="alerts-sms-fallback-select"
+        >
+          {[...new Set([...SMS_FALLBACK_CHOICES, minutes])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{label(n)}</option>)}
+        </Select>
+      </label>
+      <span className="text-[0.75rem] text-muted">{A.smsFallbackP}</span>
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
+    </div>
+  );
+}
+
 /** push of this browser (the owner’s device): on / off, with the iPhone caveat */
 function PushCard({ d, A, onChanged }: { d: AlertsDto; A: AlertsText; onChanged: () => void }) {
   const api = useApi();
@@ -844,6 +879,7 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
           <>
             <span className={cn('text-[0.8rem]', sms.exhausted ? 'font-semibold text-warn' : 'text-muted')} data-testid="alerts-sms-usage">{sms.exhausted && sms.resetsAt ? fill(A.smsExhausted, { date: date.format(new Date(sms.resetsAt)) }) : fill(A.smsUsage, { used: sms.used, limit: sms.limit })}</span>
             <span className="text-[0.75rem] text-muted">{A.smsNoValue}</span>
+            {d.smsFallbackMin !== undefined ? <SmsFallback minutes={d.smsFallbackMin} A={A} onChanged={onChanged} /> : null}
           </>
         )}
       </div>
@@ -926,8 +962,11 @@ function deliveredLine(e: AlertEventDto, A: AlertsText, time: string): string {
   return fill(A.deliveredLine, { name: e.by, channel: channelName(e.channel, A), time });
 }
 
-function deliveryLine(d: AlertDeliveryDto, A: AlertsText): string {
-  const status = `${A.deliveryStatus[d.status] ?? d.status}${d.error ? ` (${A.deliveryError[d.error] ?? d.error})` : ''}`;
+function deliveryLine(d: AlertDeliveryDto, A: AlertsText, hm: (iso: string) => string): string {
+  // SMS zapasowy (B11): czeka do godziny albo wyszedł / został pominięty jako zapasowy
+  const fallback = d.dueAt ? (d.status === 'waiting' ? fill(A.deliveryFallbackAt, { time: hm(d.dueAt) }) : A.deliveryFallback) : null;
+  const notes = [fallback, d.error ? (A.deliveryError[d.error] ?? d.error) : null].filter(Boolean).join(', ');
+  const status = `${A.deliveryStatus[d.status] ?? d.status}${notes ? ` (${notes})` : ''}`;
   return fill(A.deliveryLine, { name: d.recipient, channel: channelName(d.channel, A), status });
 }
 
@@ -994,7 +1033,7 @@ function History({ items, lang, A }: { items: AlertHistoryDto[]; lang: string; A
                           <div>
                             <h3 className="m-0 text-[0.8rem] font-semibold text-muted">{A.deliveriesH}</h3>
                             <ul className="m-0 mt-1 list-disc space-y-1 rounded-lg border border-border bg-surface2 py-2 pl-8 pr-3 text-[0.85rem] text-foreground" data-testid="alert-deliveries">
-                              {h.deliveries.map((x, i) => <li key={`${x.recipient}-${x.channel}-${i}`} data-status={x.status}>{deliveryLine(x, A)}</li>)}
+                              {h.deliveries.map((x, i) => <li key={`${x.recipient}-${x.channel}-${i}`} data-status={x.status}>{deliveryLine(x, A, (iso) => clockHm(time, iso))}</li>)}
                             </ul>
                           </div>
                         ) : null}

@@ -608,6 +608,8 @@ export interface GlucoApi {
   revokeAppDevice(id: string): Promise<void>;
   /** PUT /v1/me/alerts/app-edit – may phones with the app change rules, thresholds and quiet hours (alarm actions and the test always work) */
   setAlertsAppEdit(enabled: boolean): Promise<{ appEdit: boolean }>;
+  /** PUT /v1/me/alerts/sms-fallback – minutes the SMS waits for a phone with the app to confirm the alarm: 0, 2, 3, 5, 10 or 15 (422 otherwise) */
+  setSmsFallback(minutes: number): Promise<{ smsFallbackMin: number }>;
 }
 
 /** Only exists in mock mode; drives demo scenarios (see features/mock). */

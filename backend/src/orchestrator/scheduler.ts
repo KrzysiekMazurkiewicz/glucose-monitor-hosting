@@ -7,7 +7,7 @@ import { applyEvent, lockSub, type SubRow } from '../services/subscriptions.js';
 import { audit } from '../services/audit.js';
 import { checkStaleSources } from '../services/data-sources.js';
 import { syncSupplies } from '../services/supplies.js';
-import { evaluateAlerts, flushAlerts, flushFollowups, pollTelegram } from '../services/alerts.js';
+import { evaluateAlerts, flushAlerts, flushFollowups, flushSmsFallbacks, pollTelegram } from '../services/alerts.js';
 import { maintainChannelVerification } from '../services/alert-verify.js';
 import { sendNightReports } from '../services/shifts.js';
 import { activeGrantSql, endedGrantUntil } from '../services/grants.js';
@@ -220,6 +220,11 @@ export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): 
   if (!ev.standby) await pingAlertsHeartbeat(ctx, !rep.errors.some((e) => e.startsWith('alertsEvaluate') || e.startsWith('alertsFlush')));
   // następstwa akcji przyjętych przez API (SMS, push, link w e-mailu): edycje kopii w Telegramie i notki dla rodziny; osobny krok, żeby błąd nie dotknął wysyłki alarmów
   await safe('followups', async () => { await flushFollowups(ctx); });
+  // SMS zapasowy (B11): telefon nie potwierdził alarmu w ustawionym czasie – SMS; częściej robi to też pętla `live` (co 15 s)
+  await safe('smsFallback', async () => {
+    const r = await flushSmsFallbacks(ctx, { tickId });
+    for (const e of r.errors) rep.errors.push(`smsFallback: ${e}`);
+  });
   await safe('supplies', async () => { rep.supplies = await syncSupplies(ctx); });
   // sondy chmur CGM po alarmach: z budżetem czasu i po kilka naraz (logowanie u producenta potrafi wisieć 15–30 s)
   await safe('sources', async () => { rep.sources = await checkStaleSources(ctx); });

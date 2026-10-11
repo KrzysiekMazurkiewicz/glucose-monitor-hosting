@@ -69,6 +69,8 @@ export interface MockAlerts {
   smsReplies?: boolean;
   /** phones may change alarms (PUT /v1/me/alerts/app-edit); missing = yes */
   appEdit?: boolean;
+  /** backup SMS wait in minutes (PUT /v1/me/alerts/sms-fallback); missing = 3 like the server */
+  smsFallbackMin?: number;
   /** rules muted until the episode ends ("Mute this alarm" in the app), per subscription (demo) */
   muted?: Record<string, AlertRule[]>;
 }

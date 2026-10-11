@@ -2221,7 +2221,8 @@ export interface AlertRecipientDto {
   channels: AlertChannelDto[];
 }
 
-export type AlertDeliveryStatus = 'sent' | 'delivered' | 'confirmed' | 'failed' | 'skipped';
+/** `waiting` = backup SMS waiting until `dueAt` for the phone app to confirm the alarm (B11) */
+export type AlertDeliveryStatus = 'sent' | 'delivered' | 'confirmed' | 'failed' | 'skipped' | 'waiting';
 
 /** one delivery of an alarm: (recipient, channel) with its status */
 export interface AlertDeliveryDto {
@@ -2232,6 +2233,8 @@ export interface AlertDeliveryDto {
   error: string | null;
   at: string;
   updatedAt: string;
+  /** backup SMS: when it goes (waiting) or was due; null/missing = a normal delivery */
+  dueAt?: string | null;
 }
 
 /** One step on an alarm’s timeline (`GET /v1/me/alerts` history[].events), oldest first. */
@@ -2289,6 +2292,8 @@ export interface AlertsDto {
   recipients: AlertRecipientDto[];
   /** phones with the GlucareHub app may change rules, thresholds and quiet hours (PUT /v1/me/alerts/app-edit, browser only); missing on servers before it = allowed */
   appEdit?: boolean;
+  /** backup SMS: minutes the SMS waits for the phone app to confirm the alarm; 0 = at once; missing on servers before it */
+  smsFallbackMin?: number;
   items: AlertPersonDto[];
   history: AlertHistoryDto[];
 }

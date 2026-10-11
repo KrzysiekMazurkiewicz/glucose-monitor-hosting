@@ -192,6 +192,33 @@ describe('Powiadomienia: phones with the app', () => {
     expect(within(history).getByTestId('alert-clicks')).toHaveTextContent(/Anna: wyciszenie do końca alarmu - \d\d:\d\d \(przez Push\)/);
   });
 
+  it('backup SMS (B11): 3 min by default, changed in the SMS card; the history shows a waiting backup SMS with its time', async () => {
+    const at = new Date().toISOString();
+    const due = new Date(Date.now() + 3 * 60_000).toISOString();
+    await open((db) => {
+      db.appDevices = [phone()];
+      const sub = db.subscription!.id;
+      db.alerts = {
+        rules: {}, quiet: {}, recipients: [],
+        history: [{ id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'low', at, value: 64, status: 'sent', delivered: 'Anna · Push', ackedAt: null, ackedBy: null, undoneAt: null, undoneBy: null, events: [], telegram: false, email: false,
+          deliveries: [
+            { recipientId: 'r1', recipient: 'Anna', channel: 'push', status: 'sent', error: null, at, updatedAt: at },
+            { recipientId: 'r1', recipient: 'Anna', channel: 'sms', status: 'waiting', error: null, at, updatedAt: at, dueAt: due },
+          ] }],
+      };
+    });
+    const user = userEvent.setup();
+    const box = screen.getByTestId('alerts-sms-fallback');
+    const select = within(box).getByTestId('alerts-sms-fallback-select') as HTMLSelectElement;
+    expect(select.value).toBe('3');
+    expect(within(box).getByRole('option', { name: 'gdy telefon nie potwierdzi w 3 min' })).toBeInTheDocument();
+    await user.selectOptions(select, '0');
+    expect((await screen.findAllByText('Zapisano: SMS od razu (bez czekania na telefon).')).length).toBeGreaterThan(0);
+    const history = screen.getByTestId('alerts-history');
+    await user.click(within(history).getAllByRole('button', { expanded: false })[0]!);
+    expect(within(history).getByText(/Anna · SMS · czeka \(SMS zapasowy o \d\d:\d\d\)/)).toBeInTheDocument();
+  });
+
   it('a server without the route (404, e.g. during a rollback) shows no card; the rest of the page works', async () => {
     await setupI18n('pl');
     const api = makeApi((db) => seedCustomer(db));
