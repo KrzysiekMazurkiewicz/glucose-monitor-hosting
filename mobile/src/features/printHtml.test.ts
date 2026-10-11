@@ -18,6 +18,7 @@ describe('printed cards', () => {
   it('the ICE card: A6, QR code of the link, only what the public projection has, in the card language keys', () => {
     const html = iceCardHtml(pub, 'https://app.glucarehub.com/i/abc', t);
     expect(html).toContain('size: A6');
+    expect(html).toContain('max-width: 96mm');
     expect(html).toContain('<svg');
     expect(html).toContain('[diabetes]: [types.type1]');
     expect(html).toContain('Sok<br>3 tabletki');

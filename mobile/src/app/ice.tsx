@@ -33,6 +33,8 @@ export default function IceScreen() {
   const [sheet, setSheet] = useState<'consent' | 'renew' | 'revoke' | 'preview' | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
+  /** wynik akcji na linku (utworzenie, nowy, wyłączenie, druk) – w sekcji linku, przy przyciskach, nie na górze ekranu */
+  const [linkNote, setLinkNote] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
   const item = pick(cards.items, chosen);
   const name = (i: IceCardDto) => i.card.fullName.trim() || personName(i.subdomain);
   useFocusEffect(
@@ -46,11 +48,12 @@ export default function IceScreen() {
   const run = async (fn: () => Promise<unknown>, done: string) => {
     setBusy(true);
     setNote(null);
+    setLinkNote(null);
     try {
       await fn();
-      setNote({ tone: 'info', text: done });
+      setLinkNote({ tone: 'info', text: done });
     } catch (e) {
-      setNote({ tone: 'danger', text: tr('cards.actionFailed', { code: e instanceof ApiError ? e.code : 'error' }) });
+      setLinkNote({ tone: 'danger', text: tr('cards.actionFailed', { code: e instanceof ApiError ? e.code : 'error' }) });
     } finally {
       setBusy(false);
       setSheet(null);
@@ -59,7 +62,7 @@ export default function IceScreen() {
   const print = async () => {
     const v = item?.preview;
     if (!v || !item?.link) return;
-    if (!(await printHtml(iceCardHtml(v, item.link.url, (k) => i18n.t(`ice.pub.${k}`, { lng: v.lang }))))) setNote({ tone: 'danger', text: tr('cards.printFailed') });
+    if (!(await printHtml(iceCardHtml(v, item.link.url, (k) => i18n.t(`ice.pub.${k}`, { lng: v.lang }))))) setLinkNote({ tone: 'danger', text: tr('cards.printFailed') });
   };
 
   const c = item?.card;
@@ -76,6 +79,7 @@ export default function IceScreen() {
         onChange={(id) => {
           setChosen(id);
           setNote(null);
+          setLinkNote(null);
         }}
         nameOf={name}
         label={tr('ice.title')}
@@ -128,6 +132,7 @@ export default function IceScreen() {
               qrLabel={tr('ice.qrLabel')}
               lines={[tr('ice.views', { n: link.viewCount }), link.lastViewedAt ? tr('ice.viewedAt', { ago: ago(Date.parse(link.lastViewedAt), now) }) : tr('ice.notViewed')]}
             >
+              {linkNote ? <Notice tone={linkNote.tone}>{linkNote.text}</Notice> : null}
               <Button label={tr('ice.previewOpen')} variant="secondary" size="md" icon={<Eye size={18} color={t.primary} />} onPress={() => setSheet('preview')} />
               {link.active && item.preview ? <Button label={tr('ice.print')} variant="secondary" size="md" icon={<Printer size={18} color={t.primary} />} onPress={() => void print()} /> : null}
               <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -142,6 +147,7 @@ export default function IceScreen() {
             <>
               <SectionLabel>{tr('ice.linkH')}</SectionLabel>
               <Card style={{ gap: 10 }}>
+                {linkNote ? <Notice tone={linkNote.tone}>{linkNote.text}</Notice> : null}
                 <Txt size={15} color={t.muted}>
                   {tr('ice.noLink')}
                 </Txt>

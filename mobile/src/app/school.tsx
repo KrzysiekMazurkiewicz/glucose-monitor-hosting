@@ -34,6 +34,8 @@ export default function SchoolScreen() {
   const [sheet, setSheet] = useState<'renew' | 'revoke' | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
+  /** wynik akcji na linku (utworzenie, nowy, wyłączenie, druk) – w sekcji linku, przy przyciskach, nie na górze ekranu */
+  const [linkNote, setLinkNote] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
   const item = pick(cards.items, chosen);
   const name = (i: SchoolCardDto) => (i.card.childName.trim() ? i.card.childName : personName(i.subdomain));
   useFocusEffect(
@@ -47,11 +49,12 @@ export default function SchoolScreen() {
   const run = async (fn: () => Promise<unknown>, done: string) => {
     setBusy(true);
     setNote(null);
+    setLinkNote(null);
     try {
       await fn();
-      setNote({ tone: 'info', text: done });
+      setLinkNote({ tone: 'info', text: done });
     } catch (e) {
-      setNote({ tone: 'danger', text: tr('cards.actionFailed', { code: e instanceof ApiError ? e.code : 'error' }) });
+      setLinkNote({ tone: 'danger', text: tr('cards.actionFailed', { code: e instanceof ApiError ? e.code : 'error' }) });
     } finally {
       setBusy(false);
       setSheet(null);
@@ -65,7 +68,7 @@ export default function SchoolScreen() {
   const print = async () => {
     if (!item) return;
     const html = schoolCardHtml(item.card, live && link ? link.url : null, (k, o) => tr(k, o), threshold, i18n.language);
-    if (!(await printHtml(html))) setNote({ tone: 'danger', text: tr('cards.printFailed') });
+    if (!(await printHtml(html))) setLinkNote({ tone: 'danger', text: tr('cards.printFailed') });
   };
   const preview = item ? teacherPreview(item.card, item.units, now) : null;
   return (
@@ -79,6 +82,7 @@ export default function SchoolScreen() {
         onChange={(id) => {
           setChosen(id);
           setNote(null);
+          setLinkNote(null);
         }}
         nameOf={name}
         label={tr('school.title')}
@@ -136,6 +140,7 @@ export default function SchoolScreen() {
               qrLabel={tr('school.qrLabel')}
               lines={[tr('school.expires', { date: date(Date.parse(link.expiresAt)) }), link.viewedAt ? tr('school.viewed', { ago: ago(Date.parse(link.viewedAt), now) }) : tr('school.neverViewed')]}
             >
+              {linkNote ? <Notice tone={linkNote.tone}>{linkNote.text}</Notice> : null}
               <Button label={tr('school.print')} variant="secondary" size="md" icon={<Printer size={18} color={t.primary} />} onPress={() => void print()} />
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <Button label={tr('school.renew')} variant="ghost" size="md" style={{ flex: 1 }} disabled={busy} onPress={() => setSheet('renew')} />
@@ -149,6 +154,7 @@ export default function SchoolScreen() {
             <>
               <SectionLabel>{tr('school.linkH')}</SectionLabel>
               <Card style={{ gap: 10 }}>
+                {linkNote ? <Notice tone={linkNote.tone}>{linkNote.text}</Notice> : null}
                 <Txt size={15} color={t.muted}>
                   {link ? tr('school.expired', { date: date(Date.parse(link.expiresAt)) }) : tr('school.noLink')}
                 </Txt>
