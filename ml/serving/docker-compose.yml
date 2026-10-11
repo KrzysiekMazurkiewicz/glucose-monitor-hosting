@@ -1,0 +1,37 @@
+# Podgląd prognozy modelu A (ghml/serve.py) na serwerze GlucareHub: osobny projekt compose obok stosu glucohost-staging.
+# Kontener dołącza tylko do wewnętrznej sieci zaplecza stosu (bez internetu, bez sieci instancji Nightscout) z aliasem „ml”,
+# pod którym szuka go orchestrator (ML_PREVIEW_URL, domyślnie http://ml:8000). Bez publikowanych portów.
+# Katalog na serwerze (np. /share/Container/glucohost-ml, prawa 700): ten plik, src/ (git archive katalogu ml/: ghml i serving)
+# i model/ (manifest.json i pliki LightGBM z ml/data/<osoba>/model-a; pochodne z danych osoby – tylko tutaj, nigdy w obrazie ani w gicie).
+#   docker build -t glucarehub-ml:<wersja> -f src/serving/Dockerfile src
+#   ML_IMAGE=glucarehub-ml:<wersja> docker compose -p glucohost-ml up -d
+# Wyłączenie podglądu: docker compose -p glucohost-ml down (orchestrator zapisuje wtedy „serwis modelu niedostępny”, alarmy bez zmian).
+name: glucohost-ml
+services:
+  ml:
+    image: ${ML_IMAGE:?ustaw ML_IMAGE=glucarehub-ml:<wersja>}
+    restart: unless-stopped
+    # właściciel katalogu modelu (pliki 600/700)
+    user: "${ML_UID:-1000}:${ML_GID:-100}"
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      GHML_MODEL_DIR: /model
+      OMP_NUM_THREADS: "1"
+    volumes:
+      - ./model:/model:ro
+    networks:
+      back:
+        aliases: [ml]
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: { max-size: 5m, max-file: "2" }
+networks:
+  back:
+    name: glucohost-staging-back
+    external: true
