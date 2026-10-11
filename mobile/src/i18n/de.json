@@ -916,8 +916,8 @@
       "de": "Deutsch"
     },
     "systemHint": "Ab Android 13 ist das dieselbe Wahl wie in den Einstellungen des Handys: Apps › GlucareHub › Sprache.",
-    "ownerAlarms": "Die Texte der Alarme (Benachrichtigungen, SMS, Telegram) erstellt der Server in der Sprache des Kontos – für Personen auf der Empfängerliste in der Sprache, die im Web-Panel für sie eingestellt ist. Deutsche Alarmtexte gibt es noch nicht – sie kommen vorerst auf Englisch.",
-    "caregiverAlarms": "Die Alarme dieses Handys, SMS und Telegram kommen in derselben Sprache. Deutsche Alarmtexte gibt es noch nicht – sie kommen vorerst auf Englisch.",
+    "ownerAlarms": "Die Texte der Alarme (Benachrichtigungen, SMS, Telegram) erstellt der Server in der Sprache des Kontos – für Personen auf der Empfängerliste in der Sprache, die im Web-Panel für sie eingestellt ist.",
+    "caregiverAlarms": "Die Alarme dieses Handys, SMS und Telegram kommen in derselben Sprache.",
     "alarmsNotSaved": "Die Sprache der App ist geändert, aber der Server hat die Sprache der Alarme nicht gespeichert ({{code}}). Versuche es erneut."
   }
 }

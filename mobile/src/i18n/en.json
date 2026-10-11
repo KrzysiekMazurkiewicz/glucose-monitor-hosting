@@ -916,8 +916,8 @@
       "de": "German"
     },
     "systemHint": "From Android 13 this is the same choice as in the phone settings: Apps › GlucareHub › Language.",
-    "ownerAlarms": "Alarm texts (notifications, SMS, Telegram) come from the server in the account language – or, for people on the recipient list, in the language set for them in the web panel. German alarm texts aren’t available yet – they come in English for now.",
-    "caregiverAlarms": "Alarms on this phone, SMS and Telegram come in the same language. German alarm texts aren’t available yet – they come in English for now.",
+    "ownerAlarms": "Alarm texts (notifications, SMS, Telegram) come from the server in the account language – or, for people on the recipient list, in the language set for them in the web panel.",
+    "caregiverAlarms": "Alarms on this phone, SMS and Telegram come in the same language.",
     "alarmsNotSaved": "The app language changed, but the server didn’t save the alarm language ({{code}}). Try again."
   }
 }

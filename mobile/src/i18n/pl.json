@@ -916,8 +916,8 @@
       "de": "niemiecki"
     },
     "systemHint": "Od Androida 13 to ten sam wybór co w ustawieniach telefonu: Aplikacje › GlucareHub › Język.",
-    "ownerAlarms": "Treść alarmów (powiadomienia, SMS, Telegram) tworzy serwer w języku konta, a dla osób z listy odbiorców – w języku ustawionym przy nich w panelu WWW. Alarmów po niemiecku jeszcze nie ma – na razie przychodzą po angielsku.",
-    "caregiverAlarms": "Alarmy na tym telefonie, SMS i Telegram przychodzą w tym samym języku. Alarmów po niemiecku jeszcze nie ma – na razie przychodzą po angielsku.",
+    "ownerAlarms": "Treść alarmów (powiadomienia, SMS, Telegram) tworzy serwer w języku konta, a dla osób z listy odbiorców – w języku ustawionym przy nich w panelu WWW.",
+    "caregiverAlarms": "Alarmy na tym telefonie, SMS i Telegram przychodzą w tym samym języku.",
     "alarmsNotSaved": "Język aplikacji zmieniony, ale serwer nie zapisał języka alarmów ({{code}}). Spróbuj ponownie."
   }
 }
