@@ -385,7 +385,7 @@ function AddChannel({ A, r, channels, onDone, onCancel, onTelegram }: { A: Alert
       </div>
       <span className="text-[0.75rem] text-muted">{A.verify.addHint}</span>
       {!hasTelegram && channels.telegram.available ? <button type="button" onClick={onTelegram} className="self-start text-[0.8rem] font-semibold text-primary underline-offset-2 hover:underline" data-testid="alerts-channel-telegram">{A.addTelegram}</button> : null}
-      <span className="text-[0.75rem] text-muted">{A.addPushHint}</span>
+      <span className="text-[0.75rem] text-muted">{r.isOwner ? A.addPushHint : A.addPushHintOther}</span>
       {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
       <Button type="button" size="sm" variant="ghost" className="self-start" onClick={onCancel}>{A.cancel}</Button>
     </form>

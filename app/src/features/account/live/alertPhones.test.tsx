@@ -258,6 +258,32 @@ describe('Powiadomienia: phones with the app', () => {
     expect(within(card).getAllByTestId('alerts-phone')[1]).toHaveTextContent('telefon osoby: Babcia Ela');
   }, 15_000);
 
+  it('says where push goes: any person can have their own phone with the app; a new channel hints the owner’s devices or the code from “Telefon z aplikacją”', async () => {
+    const created = new Date().toISOString();
+    await open((db) => {
+      db.appDevices = [phone()];
+      db.alerts = {
+        rules: {}, quiet: {}, history: [],
+        recipients: [
+          { id: 'r-owner', name: 'Anna', enabled: true, createdAt: created, isOwner: true, channels: [] },
+          { id: 'r-babcia', name: 'Babcia Ela', enabled: true, createdAt: created, channels: [] },
+        ],
+      };
+    });
+    const user = userEvent.setup();
+    const ch = screen.getByTestId('alerts-channels');
+    expect(ch).toHaveTextContent('Każda osoba może mieć kilka kanałów: Telegram, SMS, e-mail i push na własny telefon z aplikacją GlucareHub.');
+    const rows = within(ch).getAllByTestId('alerts-recipient');
+    const owner = rows.find((r) => r.getAttribute('data-recipient-id') === 'r-owner')!;
+    const babcia = rows.find((r) => r.getAttribute('data-recipient-id') === 'r-babcia')!;
+    await user.click(within(babcia).getByTestId('alerts-add-channel-open'));
+    expect(screen.getByTestId('alerts-add-channel')).toHaveTextContent('Push na telefon tej osoby: przycisk „Telefon z aplikacją” przy jej imieniu daje kod');
+    await user.click(within(owner).getByTestId('alerts-add-channel-open'));
+    const form = screen.getByTestId('alerts-add-channel');
+    expect(form).toHaveTextContent('Push to urządzenia właściciela konta: telefon z aplikacją GlucareHub (po zalogowaniu) i przeglądarka');
+    expect(form).not.toHaveTextContent('Push na telefon tej osoby');
+  });
+
   it('a code for a person with 3 phones says what to do', async () => {
     const created = new Date().toISOString();
     const { api } = await open((db) => {

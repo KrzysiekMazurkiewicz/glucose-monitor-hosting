@@ -53,11 +53,10 @@ describe('Pierwsze kroki (/dashboard/steps)', () => {
     const list = await screen.findByTestId('first-steps');
     for (const key of ['person', 'source', 'no_data_alarm', 'second_caregiver', 'app']) expect(within(list).getByTestId(`first-step-${key}`)).toBeInTheDocument();
     expect(['person', 'source', 'no_data_alarm', 'second_caregiver', 'app'].map(state)).toEqual(['done', 'done', 'done', 'todo', 'todo']);
-    // the second caregiver is a recipient: SMS, Telegram or e-mail; push goes only to the account owner's devices (QA F1b), so it is not promised to the caregiver
+    // the second caregiver is a recipient: their own phone with the app (B8, paired with a code, no account), Telegram, SMS or e-mail – never the owner's push (QA F1b)
     const caregiver = screen.getByTestId('first-step-second_caregiver');
-    expect(caregiver).toHaveTextContent('drugi opiekun nadal dostaje alarm – SMS-em, na Telegramie albo e-mailem');
-    expect(caregiver).toHaveTextContent('push dostaje tylko właściciel konta');
-    expect(caregiver).not.toHaveTextContent('push, SMS-em');
+    expect(caregiver).toHaveTextContent('drugi opiekun nadal dostaje alarm – na swoim telefonie z aplikacją GlucareHub, na Telegramie, SMS-em albo e-mailem');
+    expect(caregiver).not.toHaveTextContent('push dostaje tylko właściciel konta');
     expect(screen.getByTestId('first-steps-done')).toHaveTextContent('3 z 5 gotowe');
     const bar = screen.getByRole('progressbar', { name: 'Postęp pierwszych kroków' });
     expect(bar).toHaveAttribute('aria-valuenow', '3');

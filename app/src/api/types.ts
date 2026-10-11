@@ -2182,7 +2182,7 @@ export interface AlertChannelDto {
   kind: AlertChannelKind;
   /** SMS and e-mail partly masked; Telegram and push null */
   address: string | null;
-  /** a free label of the channel (null for the usual ones; the push channel stands for all the owner's devices) */
+  /** a free label of the channel (null for the usual ones; the push channel stands for the owner's devices, or for the phones with the app of another person) */
   label: string | null;
   priority: number;
   enabled: boolean;
@@ -2313,7 +2313,7 @@ export interface AlertRecipientInput {
   name: string;
   locale?: string | null;
   units?: 'mg/dl' | 'mmol' | null;
-  /** the first channel right away (SMS or e-mail); Telegram joins by link; push = the owner's devices (PUT /v1/me/push-subscriptions) */
+  /** the first channel right away (SMS or e-mail); Telegram joins by link; push = the owner's devices (PUT /v1/me/push-subscriptions) or another person's phone paired with a code (POST …/app-pairing) */
   channel?: { kind: 'sms' | 'email'; address: string };
 }
 
