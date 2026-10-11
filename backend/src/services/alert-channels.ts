@@ -22,7 +22,8 @@ import { ProblemError } from './errors.js';
 export const CHANNEL_KINDS = ['telegram', 'sms', 'push', 'email'] as const;
 export type ChannelKind = (typeof CHANNEL_KINDS)[number];
 export type Units = 'mg/dl' | 'mmol';
-export type DeliveryStatus = 'sent' | 'delivered' | 'confirmed' | 'failed' | 'skipped';
+/** `waiting` = SMS zapasowy czeka na potwierdzenie odbioru z telefonu (due_at, migracja 073) */
+export type DeliveryStatus = 'sent' | 'delivered' | 'confirmed' | 'failed' | 'skipped' | 'waiting';
 
 export interface RecipientRow { id: string; account_id: string; name: string; enabled: boolean; created_at: Date; locale: string | null; units: Units | null; is_owner: boolean }
 export interface ChannelRow {
@@ -345,13 +346,13 @@ export async function smsUsage(ctx: Ctx, accountId: string, now: Date): Promise<
  */
 export async function recordDelivery(q: Queryable, d: {
   alertId: string | number; accountId: string; recipientId: string | null; channelId: string | null; kind: ChannelKind; recipientName: string;
-  status: DeliveryStatus; error?: string | null; providerRef?: string | null; at: Date;
+  status: DeliveryStatus; error?: string | null; providerRef?: string | null; at: Date; dueAt?: Date | null;
 }): Promise<void> {
   const insert = (recipientId: string | null, channelId: string | null) => q.query(
-    `INSERT INTO alert_deliveries(alert_id, account_id, recipient_id, channel_id, kind, recipient_name, status, error, provider_ref, at, updated_at)
-     SELECT $1::bigint, $2::uuid, (SELECT id FROM alert_recipients WHERE id = $3::uuid), (SELECT id FROM alert_channels WHERE id = $4::uuid), $5, $6, $7, $8, $9, $10, $10
+    `INSERT INTO alert_deliveries(alert_id, account_id, recipient_id, channel_id, kind, recipient_name, status, error, provider_ref, at, updated_at, due_at)
+     SELECT $1::bigint, $2::uuid, (SELECT id FROM alert_recipients WHERE id = $3::uuid), (SELECT id FROM alert_channels WHERE id = $4::uuid), $5, $6, $7, $8, $9, $10, $10, $11
       WHERE EXISTS (SELECT 1 FROM alert_log WHERE id = $1::bigint)`,
-    [d.alertId, d.accountId, recipientId, channelId, d.kind, d.recipientName, d.status, d.error ?? null, d.providerRef ?? null, d.at],
+    [d.alertId, d.accountId, recipientId, channelId, d.kind, d.recipientName, d.status, d.error ?? null, d.providerRef ?? null, d.at, d.dueAt ?? null],
   );
   try {
     await insert(d.recipientId, d.channelId);

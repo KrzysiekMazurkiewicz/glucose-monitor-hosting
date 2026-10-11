@@ -1738,6 +1738,27 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/alerts/sms-fallback:
+    put:
+      tags: [me]
+      summary: SMS zapasowy – po ilu minutach bez potwierdzenia z telefonu z aplikacją
+      description: |
+        Ustawienie konta (decyzje właściciela 10.10 i 11.10.2026, B11): odbiorca, którego telefon z aplikacją przyjął alarm, dostaje SMS dopiero po tylu minutach i tylko wtedy,
+        gdy telefon nie potwierdził odbioru, nikt nie zareagował, a alarm trwa. `minutes`: 0 (SMS od razu, jak przed zmianą), 2, 3, 5, 10 albo 15; inna wartość – 422. Domyślnie 3.
+        Odbiorca bez telefonu z alarmami i telefon, do którego push się nie udał – SMS od razu. Z sesji telefonu tylko przy dozwolonej zmianie alarmów (`appEdit`; inaczej 403
+        `app_edit_disabled`). Bez bramki planu (SMS-y i tak liczą limit planu). Audyt `alerts.sms_fallback`.
+      security: [{ bearer: [] }, { cookieAuth: [] }, { appBearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [minutes], properties: { minutes: { enum: [0, 2, 3, 5, 10, 15] } } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: false, required: [smsFallbackMin], properties: { smsFallbackMin: { type: integer } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/alerts/app-edit:
     put:
       tags: [me]
@@ -5212,8 +5233,9 @@ components:
               muted: { type: boolean, description: '„Wycisz ten alarm”: trwający epizod wyciszony do końca (bez ponowień i eskalacji); koniec epizodu zdejmuje' }
     Alerts:
       type: object
-      required: [channels, recipients, appEdit, items, history]
+      required: [channels, recipients, appEdit, smsFallbackMin, items, history]
       properties:
+        smsFallbackMin: { type: integer, minimum: 0, maximum: 30, description: 'SMS zapasowy (B11): ile minut SMS czeka na potwierdzenie odbioru alarmu przez telefon z aplikacją; 0 = SMS od razu (PUT /v1/me/alerts/sms-fallback)' }
         appEdit: { type: boolean, description: 'telefony z aplikacją mogą zmieniać reguły i godziny ciszy (PUT /v1/me/alerts/app-edit, tylko panel); false = PUT /v1/me/alerts z telefonu → 403 app_edit_disabled' }
         channels:
           type: object
@@ -5260,19 +5282,20 @@ components:
                     at: { type: string, format: date-time }
               deliveries:
                 type: array
-                description: 'doręczenia per (odbiorca, kanał): sent = przekazane dostawcy, delivered = potwierdzone przez dostawcę, confirmed = odbiorca odpowiedział tym kanałem, failed, skipped (`error`: `sms_limit` limit SMS, `no_sender`, `unverified` – adres czeka na potwierdzenie, `email_daily_limit` – dzienny limit maili alarmowych na adres, `no_devices` – kanał push bez żadnego urządzenia konta, AUD-026)'
+                description: 'doręczenia per (odbiorca, kanał): sent = przekazane dostawcy, delivered = potwierdzone przez dostawcę, confirmed = odbiorca odpowiedział tym kanałem, failed, skipped (`error`: `sms_limit` limit SMS, `no_sender`, `unverified` – adres czeka na potwierdzenie, `email_daily_limit` – dzienny limit maili alarmowych na adres, `no_devices` – kanał push bez żadnego urządzenia konta, AUD-026), waiting = SMS zapasowy czeka do `dueAt` na potwierdzenie odbioru z telefonu z aplikacją (B11; potem sent albo skipped z `error`: `phone_confirmed` – telefon potwierdził odbiór, `handled` – ktoś zareagował, `over` – alarm minął, `channel_off` – kanał wyłączony)'
                 items:
                   type: object
                   additionalProperties: false
-                  required: [recipientId, recipient, channel, status, error, at, updatedAt]
+                  required: [recipientId, recipient, channel, status, error, at, updatedAt, dueAt]
                   properties:
                     recipientId: { type: [string, 'null'], format: uuid }
                     recipient: { type: string }
                     channel: { enum: [telegram, sms, push, email] }
-                    status: { enum: [sent, delivered, confirmed, failed, skipped] }
+                    status: { enum: [sent, delivered, confirmed, failed, skipped, waiting] }
                     error: { type: [string, 'null'] }
                     at: { type: string, format: date-time }
                     updatedAt: { type: string, format: date-time }
+                    dueAt: { type: [string, 'null'], format: date-time, description: 'SMS zapasowy: kiedy wyjdzie (status waiting) albo miał wyjść; null = zwykłe doręczenie' }
               telegram: { type: boolean }
               email: { type: boolean }
               sms: { type: boolean }

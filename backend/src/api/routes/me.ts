@@ -15,7 +15,7 @@ import {
 } from '../../services/meds.js';
 import { checkDataSource, dataSourceBody, listDataSources, setDataSource, uploaderConfig } from '../../services/data-sources.js';
 import { addDelivery, deliveryBody, listGear, reminderBody, setSupplyItem, setSupplyReminder, supplyItemBody } from '../../services/supplies.js';
-import { addChannel, addRecipient, alertsBody, appEditBody, assertAppEdit, createTelegramLink, deleteChannel, deleteRecipient, getAlerts, recipientPatch, sendTest, setAppEdit, updateAlerts, updateChannel, updateRecipient } from '../../services/alerts.js';
+import { addChannel, addRecipient, alertsBody, appEditBody, assertAppEdit, createTelegramLink, deleteChannel, deleteRecipient, getAlerts, recipientPatch, sendTest, setAppEdit, setSmsFallback, smsFallbackBody, updateAlerts, updateChannel, updateRecipient } from '../../services/alerts.js';
 import { channelBody, channelPatch, recipientBody, verifyCodeBody } from '../../services/alert-channels.js';
 import { resendChannelVerification, verifyChannelCode } from '../../services/alert-verify.js';
 import { createSchoolLink, listSchool, revokeSchoolLink, saveSchool, schoolBody } from '../../services/school.js';
@@ -328,6 +328,12 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     const p = principalOf(req);
     if (p.via === 'app') await assertAppEdit(ctx, p.accountId);
     return updateAlerts(ctx, p.accountId, subOf(req.query), alertsBody.parse(req.body ?? {}));
+  });
+  // SMS zapasowy: po ilu minutach bez potwierdzenia z telefonu (panel i aplikacja; z telefonu tylko przy dozwolonej zmianie alarmów)
+  app.put('/v1/me/alerts/sms-fallback', async (req) => {
+    const p = principalOf(req);
+    if (p.via === 'app') await assertAppEdit(ctx, p.accountId);
+    return setSmsFallback(ctx, p.accountId, smsFallbackBody.parse(req.body ?? {}));
   });
   // czy telefony z aplikacją mogą zmieniać alarmy: przełącza tylko panel WWW (telefon nie odblokuje sam siebie)
   app.put('/v1/me/alerts/app-edit', async (req) => {

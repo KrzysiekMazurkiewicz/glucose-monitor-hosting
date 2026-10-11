@@ -3,7 +3,7 @@ import { isIP } from 'node:net';
 import type { Ctx } from '../ctx.js';
 import type { QueueHealth } from './queue-health.js';
 import { LIVE_PUSH_EVERY_MS, pushLiveUpdates } from '../services/app-live-push.js';
-import { flushQueuedTests } from '../services/alerts.js';
+import { flushQueuedTests, flushSmsFallbacks } from '../services/alerts.js';
 import { runCareTick, runMaintenanceTick, runTelegramTick } from './scheduler.js';
 
 /*
@@ -163,8 +163,8 @@ export function createLoops(ctx: Ctx, s: LoopSettings): Loop[] {
 }
 
 /**
- * Pętla `live` (tylko z kluczem Firebase): push „są nowe dane” do telefonów z cukrem na blokadzie co 15 s (app-live-push.ts) i testy alarmów z kolejki
- * (flushQueuedTests: test z aplikacji dochodzi w kilkanaście sekund, nie po ticku opieki). Celowo poza sondą zdrowia i tabelą orchestrator_heartbeats:
+ * Pętla `live` (tylko z kluczem Firebase): push „są nowe dane” do telefonów z cukrem na blokadzie co 15 s (app-live-push.ts), testy alarmów z kolejki
+ * (flushQueuedTests: test z aplikacji dochodzi w kilkanaście sekund, nie po ticku opieki) i SMS-y zapasowe, których czas minął (flushSmsFallbacks). Celowo poza sondą zdrowia i tabelą orchestrator_heartbeats:
  * prawdziwe alarmy wysyła tick opieki, a awaria FCM nie może oznaczać orchestratora (i alarmów) jako niezdrowego.
  */
 export function createLiveLoop(ctx: Ctx): Loop | null {
@@ -176,7 +176,9 @@ export function createLiveLoop(ctx: Ctx): Loop | null {
     log: ctx.log,
     run: async () => {
       const tests = await flushQueuedTests(ctx);
-      return { errors: [...tests.errors, ...(await pushLiveUpdates(ctx)).errors] };
+      // SMS zapasowy co 15 s, nie co minutę: ustawione „po 3 min” ma znaczyć 3 min, a nie do 4
+      const sms = await flushSmsFallbacks(ctx);
+      return { errors: [...tests.errors, ...sms.errors, ...(await pushLiveUpdates(ctx)).errors] };
     },
   });
 }
