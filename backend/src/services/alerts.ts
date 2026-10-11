@@ -4,6 +4,7 @@ import type { Ctx } from '../ctx.js';
 import { withTx, type Queryable } from '../db.js';
 import { formatGlucoseShort, toDisplay } from '../domain/glucose-units.js';
 import { localClock } from './analysis.js';
+import { extendPhoneSession } from './app-auth.js';
 import { audit } from './audit.js';
 import { findLiveSub } from './customer.js';
 import { ProblemError } from './errors.js';
@@ -1316,48 +1317,56 @@ export async function flushQueuedTests(ctx: Ctx): Promise<{ sent: number; errors
   return { sent: ids.length - errors.length, errors };
 }
 
-/** SMS zapasowy, który mimo prób nie wyszedł przez tyle czasu od alarmu, kończy się `failed` (alarm i tak jest już nieaktualny) */
-const SMS_FALLBACK_GIVE_UP_MS = 30 * MIN;
+/** zapas (Telegram, SMS), który mimo prób nie wyszedł przez tyle czasu od alarmu, kończy się `failed` (alarm i tak jest już nieaktualny) */
+const BACKUP_GIVE_UP_MS = 30 * MIN;
 
 /**
- * SMS zapasowy (B11, migracja 073): doręczenie SMS czekające (`waiting`), którego czas minął. Wychodzi, gdy telefon odbiorcy nie potwierdził odbioru
- * tego alarmu, nikt nie zareagował („Zajmuję się”, „Drzemka”, „Wycisz”), epizod trwa, a kanał SMS działa; inaczej `skipped` z powodem
- * (`phone_confirmed`, `handled`, `over`, `channel_off`, `no_sender`, `sms_limit`). Tick opieki i pętla `live` (co 15 s): wiersz zajęty pod blokadą
- * (FOR UPDATE SKIP LOCKED) w transakcji z wysyłką, więc drugi proces go nie weźmie; chwilowy błąd Twilio – kolejna próba za minutę, do 30 min od alarmu.
+ * Zapas za telefonem z aplikacją (B11, migracja 073; Telegram od 11.10.2026, decyzja właściciela): doręczenie Telegram albo SMS czekające (`waiting`),
+ * którego czas minął. Wychodzi, gdy telefon odbiorcy nie potwierdził odbioru tego alarmu (albo zgłosił, że go nie pokazał – wyłączone powiadomienia),
+ * nikt nie zareagował („Zajmuję się”, „Drzemka”, „Wycisz”), epizod trwa, a kanał działa; inaczej `skipped` z powodem (`phone_confirmed`, `handled`,
+ * `over`, `channel_off`, `no_sender`, `sms_limit`). Tick opieki i pętla `live` (co 15 s): wiersz zajęty pod blokadą (FOR UPDATE SKIP LOCKED)
+ * w transakcji z wysyłką, więc drugi proces go nie weźmie; chwilowy błąd Twilio albo Telegrama – kolejna próba za minutę, do 30 min od alarmu.
+ * Kopia w Telegramie trafia do `delivery` alarmu, więc „Zajmuję się” z innego kanału i koniec alarmu edytują ją jak każdą inną.
  */
-export async function flushSmsFallbacks(ctx: Ctx, opts: { tickId?: string; max?: number } = {}): Promise<{ sent: number; skipped: number; errors: string[] }> {
+export async function flushBackups(ctx: Ctx, opts: { tickId?: string; max?: number } = {}): Promise<{ sent: number; skipped: number; errors: string[] }> {
   const out = { sent: 0, skipped: 0, errors: [] as string[] };
-  if (!ctx.sms) return out;
+  if (!ctx.sms && !ctx.telegram) return out;
   for (let n = 0; n < (opts.max ?? 20); n++) {
     try {
-      const r = await withTx(ctx.db, (tx) => smsFallbackOne(ctx, tx, ctx.clock.now(), opts.tickId));
+      const r = await withTx(ctx.db, (tx) => backupOne(ctx, tx, ctx.clock.now(), opts.tickId));
       if (r === null) break;
       if (r === 'sent') out.sent++;
       else if (r === 'skipped') out.skipped++;
     } catch (e) {
-      out.errors.push(`sms fallback: ${(e as Error).message}`);
+      out.errors.push(`backup: ${(e as Error).message}`);
       break;
     }
   }
   return out;
 }
 
-async function smsFallbackOne(ctx: Ctx, tx: Queryable, now: Date, tickId?: string): Promise<'sent' | 'skipped' | 'retry' | 'failed' | null> {
+async function backupOne(ctx: Ctx, tx: Queryable, now: Date, tickId?: string): Promise<'sent' | 'skipped' | 'retry' | 'failed' | null> {
   const d = (await tx.query(
-    `SELECT id, alert_id, account_id, recipient_id, channel_id, recipient_name, at FROM alert_deliveries
+    `SELECT id, alert_id, account_id, recipient_id, channel_id, kind, recipient_name, at FROM alert_deliveries
       WHERE status = 'waiting' AND due_at <= $1 ORDER BY due_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`,
     [now],
-  )).rows[0] as { id: string; alert_id: string; account_id: string; recipient_id: string | null; channel_id: string | null; recipient_name: string; at: Date } | undefined;
+  )).rows[0] as { id: string; alert_id: string; account_id: string; recipient_id: string | null; channel_id: string | null; kind: 'sms' | 'telegram'; recipient_name: string; at: Date } | undefined;
   if (!d) return null;
-  const finish = async (status: 'sent' | 'skipped' | 'failed', error: string | null, providerRef: string | null = null) => {
+  const finish = async (status: 'sent' | 'delivered' | 'skipped' | 'failed', error: string | null, providerRef: string | null = null) => {
     await tx.query('UPDATE alert_deliveries SET status=$2, error=$3, provider_ref=COALESCE($4, provider_ref), updated_at=$5 WHERE id=$1', [d.id, status, error, providerRef, now]);
-    ctx.log[status === 'failed' ? 'warn' : 'info']({ tick: tickId, alert_id: String(d.alert_id), channel: 'sms', channel_id: d.channel_id, outcome: status, ...(error ? { error } : {}), fallback: true }, 'alerts: delivery');
-    return status;
+    ctx.log[status === 'failed' ? 'warn' : 'info']({ tick: tickId, alert_id: String(d.alert_id), channel: d.kind, channel_id: d.channel_id, outcome: status, ...(error ? { error } : {}), fallback: true }, 'alerts: delivery');
+    return status === 'delivered' ? 'sent' : status;
+  };
+  /** chwilowy błąd dostawcy: następna próba za `afterMs`, po BACKUP_GIVE_UP_MS od alarmu – koniec */
+  const retryLater = async (error: string, afterMs = MIN) => {
+    if (now.getTime() - new Date(d.at).getTime() > BACKUP_GIVE_UP_MS) return finish('failed', error);
+    await tx.query('UPDATE alert_deliveries SET due_at=$2, error=$3, updated_at=$4 WHERE id=$1', [d.id, new Date(now.getTime() + afterMs), error, now]);
+    return 'retry' as const;
   };
   const l = (await tx.query(
-    `SELECT l.instance_id, l.rule, l.of_rule, l.at, l.value, l.acked_at, l.only_recipient, l.escalated, i.subdomain, i.settings, i.account_id,
-            a.locale, a.email AS account_email, (a.email_verified_at IS NOT NULL) AS account_verified, a.timezone AS account_tz,
-            COALESCE(g.error_at > g.fetched_at, false) AS fetch_failed, s.since, s.acked_by, s.acked_at AS state_acked_at, s.snooze_until
+    `SELECT l.instance_id, l.rule, l.of_rule, l.at, l.value, l.acked_at, l.only_recipient, l.escalated, l.mode_name, l.mode_until, l.mode_snooze_min,
+            i.subdomain, i.settings, i.account_id, a.locale, a.email AS account_email, (a.email_verified_at IS NOT NULL) AS account_verified, a.timezone AS account_tz,
+            g.data, COALESCE(g.error_at > g.fetched_at, false) AS fetch_failed, s.since, s.acked_by, s.acked_at AS state_acked_at, s.snooze_until
        FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
        LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
        LEFT JOIN alert_state s ON s.instance_id = l.instance_id AND s.rule = l.rule
@@ -1365,10 +1374,11 @@ async function smsFallbackOne(ctx: Ctx, tx: Queryable, now: Date, tickId?: strin
     [d.alert_id],
   )).rows[0] as {
     instance_id: string; rule: AlertRule; of_rule: AlertRule | null; at: Date; value: number | null; acked_at: Date | null; only_recipient: string | null; escalated: boolean;
+    mode_name: string | null; mode_until: Date | null; mode_snooze_min: number | null;
     subdomain: string; settings: Record<string, any> | null; account_id: string; locale: string; account_email: string; account_verified: boolean; account_tz: string | null;
-    fetch_failed: boolean; since: Date | null; acked_by: string | null; state_acked_at: Date | null; snooze_until: Date | null;
+    data: GlucoseSnapshot | null; fetch_failed: boolean; since: Date | null; acked_by: string | null; state_acked_at: Date | null; snooze_until: Date | null;
   } | undefined;
-  // epizod minął albo trwa już nowy: spóźniony SMS tylko by mylił
+  // epizod minął albo trwa już nowy: spóźniony zapas tylko by mylił
   if (!l || !l.since || new Date(l.since).getTime() > new Date(l.at).getTime()) return finish('skipped', 'over');
   // ktoś zareagował: „Zajmuję się” na tym alarmie albo w epizodzie (ważne), drzemka, wyciszenie
   if (l.acked_at || ackActive(l.rule, { acked_by: l.acked_by, acked_at: l.state_acked_at }, now.getTime()) || (l.snooze_until && new Date(l.snooze_until).getTime() > now.getTime())) {
@@ -1381,10 +1391,35 @@ async function smsFallbackOne(ctx: Ctx, tx: Queryable, now: Date, tickId?: strin
   )).rowCount) return finish('skipped', 'phone_confirmed');
   const ch = d.channel_id ? (await tx.query(
     `SELECT c.*, r.locale AS recipient_locale, r.units AS recipient_units FROM alert_channels c JOIN alert_recipients r ON r.id = c.recipient_id
-      WHERE c.id=$1 AND c.kind='sms' AND r.enabled AND ${liveChannelSql('c', 'r', '$2')}`,
-    [d.channel_id, now],
+      WHERE c.id=$1 AND c.kind=$3 AND r.enabled AND ${liveChannelSql('c', 'r', '$2')}`,
+    [d.channel_id, now, d.kind],
   )).rows[0] as (ChannelRow & { recipient_locale: string | null; recipient_units: Units | null }) | undefined : undefined;
   if (!ch) return finish('skipped', 'channel_off');
+  if (d.kind === 'telegram') {
+    if (!ctx.telegram) return finish('skipped', 'no_sender');
+    const xr = forRecipient(l, { locale: ch.recipient_locale, units: ch.recipient_units });
+    const loc: 'pl' | 'en' = xr.locale?.startsWith('pl') ? 'pl' : 'en';
+    const text = await telegramBody(ctx, l, xr, now);
+    const res = await ctx.telegram.send(ch.address, text, alarmButtons(ctx, { id: d.alert_id, rule: l.rule, mode_snooze_min: l.mode_snooze_min }, loc), { html: true });
+    if (res.ok) {
+      const mid = String(res.messageId);
+      // kopia jak z wysyłki alarmu: akcje z innych kanałów i koniec alarmu ją edytują, a notka „X zajmuje się” do tego czatu już osobno nie idzie
+      await tx.query(
+        `UPDATE alert_log SET delivery = COALESCE(delivery, '{}'::jsonb) || jsonb_build_object(
+            'messages', COALESCE(delivery->'messages', '{}'::jsonb) || jsonb_build_object($2::text, $3::text),
+            'chats', COALESCE(delivery->'chats', '{}'::jsonb) || jsonb_build_object($2::text, $4::text)) WHERE id = $1`,
+        [d.alert_id, mid, text, ch.address],
+      );
+      await tx.query(`INSERT INTO alert_events(alert_id, action, actor_name, channel, at) VALUES ($1,'delivered',$2,'telegram',$3)`, [d.alert_id, d.recipient_name, now]);
+      return finish('delivered', null, mid);
+    }
+    if (res.error === 'blocked') {
+      await disableChannel(tx, ch, now);
+      return finish('failed', 'blocked');
+    }
+    const error = res.error === 'unauthorized' ? 'telegram_unauthorized' : res.error === 'rate_limited' ? 'telegram_rate_limited' : 'telegram_send_failed';
+    return retryLater(error, res.error === 'rate_limited' && res.retryAfterSec ? Math.max(MIN, res.retryAfterSec * 1000) : MIN);
+  }
   const from = smsSenderFor(ctx.config, ch.address);
   if (!from) return finish('skipped', 'no_sender');
   const outside = SMS_OUTSIDE_LIMIT.includes(l.rule);
@@ -1410,9 +1445,7 @@ async function smsFallbackOne(ctx: Ctx, tx: Queryable, now: Date, tickId?: strin
     await disableChannel(tx, ch, now);
     return finish('failed', 'invalid_number');
   }
-  if (now.getTime() - new Date(d.at).getTime() > SMS_FALLBACK_GIVE_UP_MS) return finish('failed', 'sms_send_failed');
-  await tx.query('UPDATE alert_deliveries SET due_at=$2, error=$3, updated_at=$4 WHERE id=$1', [d.id, new Date(now.getTime() + MIN), 'sms_send_failed', now]);
-  return 'retry';
+  return retryLater('sms_send_failed');
 }
 
 /**
@@ -1514,6 +1547,14 @@ async function disableChannel(q: Queryable, ch: ChannelRow, now: Date): Promise<
   );
 }
 
+/**
+ * SQL: nowy `delivery` wysyłki (parametr `p`, jsonb) z kopiami w Telegramie, które w międzyczasie dopisał Telegram zapasowy (flushBackups) – zapis całości
+ * ich nie gubi, więc „Zajmuję się” i koniec alarmu dalej je edytują
+ */
+const keepCopiesSql = (p: string) => `CASE WHEN delivery ? 'messages' THEN ${p}::jsonb || jsonb_build_object(
+    'messages', (delivery->'messages') || COALESCE(${p}::jsonb->'messages', '{}'::jsonb),
+    'chats', COALESCE(delivery->'chats', '{}'::jsonb) || COALESCE(${p}::jsonb->'chats', '{}'::jsonb)) ELSE ${p}::jsonb END`;
+
 async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): Promise<{ outcome: FlushOutcome; email: boolean; botError?: 'unauthorized' }> {
   const x = (await ctx.db.query(
     `SELECT i.subdomain, i.settings, i.account_id, a.email AS account_email, (a.email_verified_at IS NOT NULL) AS account_verified, a.locale, a.timezone AS account_tz, g.data,
@@ -1568,7 +1609,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
    * kanał albo odbiorcę usuniętego w trakcie (recordDelivery). Pierwsze nowe doręczenie tej próby przesuwa rytm ponowień epizodu (last_sent_at).
    */
   const saveProgress = async () => {
-    await ctx.db.query('UPDATE alert_log SET delivery=$2::jsonb, delivered=$3 WHERE id=$1', [r.id, JSON.stringify(d), deliveredNow()]);
+    await ctx.db.query(`UPDATE alert_log SET delivery=${keepCopiesSql('$2')}, delivered=$3 WHERE id=$1`, [r.id, JSON.stringify(d), deliveredNow()]);
     for (const f of fresh.splice(0)) {
       if (f.status === 'sent' || f.status === 'delivered') {
         await ctx.db.query(
@@ -1627,10 +1668,13 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
       return texts.get(key)!;
     };
     const panel = panelLink(ctx.config.appUrl);
-    // SMS zapasowy (B11): odbiorca z telefonem z aplikacją w tym samym alarmie dostaje SMS dopiero, gdy telefon nie potwierdzi odbioru (flushSmsFallbacks);
-    // decyzja po wysyłce na telefon – nieudany push (brak internetu u Google, zły token) = SMS od razu, jak dotąd. Test i „koniec alarmu” – bez zmian.
-    const fallbackMin = isAlarm && targets.some((t) => t.channel.kind === 'sms') && targets.some((t) => t.phone) ? await smsFallbackMinOf(ctx.db, x.account_id) : 0;
-    const smsAfterPhone = new Set(fallbackMin > 0 ? targets.filter((t) => t.phone).map((t) => t.recipient.id) : []);
+    // Najpierw telefon z aplikacją (B11; Telegram od 11.10.2026, decyzja właściciela): osoba, której telefon dostaje ten alarm, dostaje Telegram i SMS dopiero,
+    // gdy telefon nie potwierdzi odbioru w czasie z ustawień i nikt nie zareaguje (flushBackups). Decyzja po wysyłce na telefon – nieudany push (brak
+    // internetu u Google, zły token) = Telegram i SMS od razu, jak dotąd. „Koniec alarmu” taka osoba dostaje tylko na telefon; test – wszystkimi kanałami;
+    // 0 min w ustawieniach = wszystko naraz, jak przed B11.
+    const phoneFirst = new Set(targets.filter((t) => t.phone).map((t) => t.recipient.id));
+    const backupOf = (t: Target) => (t.channel.kind === 'sms' || t.channel.kind === 'telegram') && phoneFirst.has(t.recipient.id);
+    const backupMin = (isAlarm || r.rule === 'resolved') && targets.some(backupOf) ? await smsFallbackMinOf(ctx.db, x.account_id) : 0;
     const postponed: Target[] = [];
     const sendSms = async (t: Target, xr: TargetRow) => {
       const from = smsSenderFor(ctx.config, t.channel.address);
@@ -1658,6 +1702,31 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
         lastError = 'sms_send_failed';
       }
     };
+    const sendTelegram = async (t: Target) => {
+      const loc: 'pl' | 'en' = forRecipient(x, t.recipient).locale?.startsWith('pl') ? 'pl' : 'en';
+      const tgText = await tgTextFor(t.recipient);
+      const res = await ctx.telegram!.send(t.channel.address, tgText, alarmButtons(ctx, r, loc), { html: true });
+      if (res.ok) {
+        d.tg[t.recipient.id] = 'ok';
+        done(t, 'telegram', 'ok');
+        d.messages = { ...d.messages, [String(res.messageId)]: tgText };
+        d.chats = { ...d.chats, [String(res.messageId)]: t.channel.address };
+        fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'telegram', name: t.recipient.name, status: 'delivered', providerRef: String(res.messageId) });
+      } else if (res.error === 'blocked') {
+        // czat zablokował bota – przestajemy do niego pisać (klient widzi to na liście odbiorców); bez ponowień
+        d.tg[t.recipient.id] = 'blocked';
+        d.ch[keyOf(t)] = 'blocked';
+        await disableChannel(ctx.db, t.channel, now);
+        fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'telegram', name: t.recipient.name, status: 'failed', error: 'blocked' });
+      } else {
+        d.tg[t.recipient.id] = 'failed';
+        d.ch[keyOf(t)] = 'failed';
+        pending = true;
+        lastError = res.error === 'unauthorized' ? 'telegram_unauthorized' : res.error === 'rate_limited' ? 'telegram_rate_limited' : 'telegram_send_failed';
+        if (res.error === 'unauthorized') botError = 'unauthorized';
+        if (res.error === 'rate_limited' && res.retryAfterSec) retryAfterMs = Math.max(retryAfterMs, res.retryAfterSec * 1000);
+      }
+    };
     // wiersz zapisany kodem sprzed kanałów (P15): ma wynik per odbiorca w `delivery.tg`, a nie ma `delivery.ch` (nowy wiersz ma `delivery` puste `{}`, a po pierwszej
     // próbie oba klucze). Tylko w takim wierszu `tg` rozstrzyga, że odbiorca już dostał na Telegramie. W wierszu nowego kodu `tg` jest jedynie skrótem „któryś czat
     // tej osoby przyjął” i NIE może pomijać jej drugiego czatu (QA Q1).
@@ -1671,8 +1740,9 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
         // wysyłka sprzed kanałów (stare wiersze `delivery.tg`): ten odbiorca już dostał na Telegramie
         continue;
       }
-      if (t.channel.kind === 'sms' && smsAfterPhone.has(t.recipient.id)) {
-        postponed.push(t);
+      if (backupMin > 0 && backupOf(t)) {
+        // „koniec alarmu”: Telegram tej osoby alarmu nie dostał (albo widzi koniec w edycji swojej kopii), więc nic nowego tam nie idzie
+        if (isAlarm) postponed.push(t);
         continue;
       }
       if (sends > 0 && (await endedNow())) {
@@ -1684,28 +1754,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
       const loc: 'pl' | 'en' = xr.locale?.startsWith('pl') ? 'pl' : 'en';
       switch (t.channel.kind) {
         case 'telegram': {
-          const tgText = await tgTextFor(t.recipient);
-          const res = await ctx.telegram!.send(t.channel.address, tgText, alarmButtons(ctx, r, loc), { html: true });
-          if (res.ok) {
-            d.tg[t.recipient.id] = 'ok';
-            done(t, 'telegram', 'ok');
-            d.messages = { ...d.messages, [String(res.messageId)]: tgText };
-            d.chats = { ...d.chats, [String(res.messageId)]: t.channel.address };
-            fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'telegram', name: t.recipient.name, status: 'delivered', providerRef: String(res.messageId) });
-          } else if (res.error === 'blocked') {
-            // czat zablokował bota – przestajemy do niego pisać (klient widzi to na liście odbiorców); bez ponowień
-            d.tg[t.recipient.id] = 'blocked';
-            d.ch[keyOf(t)] = 'blocked';
-            await disableChannel(ctx.db, t.channel, now);
-            fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'telegram', name: t.recipient.name, status: 'failed', error: 'blocked' });
-          } else {
-            d.tg[t.recipient.id] = 'failed';
-            d.ch[keyOf(t)] = 'failed';
-            pending = true;
-            lastError = res.error === 'unauthorized' ? 'telegram_unauthorized' : res.error === 'rate_limited' ? 'telegram_rate_limited' : 'telegram_send_failed';
-            if (res.error === 'unauthorized') botError = 'unauthorized';
-            if (res.error === 'rate_limited' && res.retryAfterSec) retryAfterMs = Math.max(retryAfterMs, res.retryAfterSec * 1000);
-          }
+          await sendTelegram(t);
           break;
         }
         case 'sms': {
@@ -1773,23 +1822,25 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
       ctx.log[chOut === 'failed' || chOut === 'blocked' ? 'warn' : 'info']({ tick: tickId, alert_id: String(r.id), instance_id: r.instance_id, rule: r.rule, channel: t.channel.kind, channel_id: t.channel.id, outcome: chOut ?? null, ...(chOut === 'failed' ? { error: lastError } : chOut === 'skipped' ? { error: fresh.at(-1)?.error ?? null } : {}) }, 'alerts: delivery');
       await saveProgress();
     }
-    // SMS odbiorców z telefonem: telefon przyjął alarm (Firebase) – SMS czeka na potwierdzenie odbioru; nie przyjął – SMS od razu
+    // Telegram i SMS osób z telefonem: telefon przyjął alarm (Firebase) – czekają na potwierdzenie odbioru; nie przyjął – idą od razu
     for (const t of over ? [] : postponed) {
+      const kind = t.channel.kind as 'sms' | 'telegram';
       const phoneOk = targets.some((p) => p.phone && p.recipient.id === t.recipient.id && d.ch[keyOf(p)] === 'ok');
       if (phoneOk) {
-        const dueAt = new Date(now.getTime() + fallbackMin * MIN);
+        const dueAt = new Date(now.getTime() + backupMin * MIN);
         d.ch[keyOf(t)] = 'deferred';
-        fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'sms', name: t.recipient.name, status: 'waiting', dueAt });
-        ctx.log.info({ tick: tickId, alert_id: String(r.id), instance_id: r.instance_id, rule: r.rule, channel: 'sms', channel_id: t.channel.id, outcome: 'deferred', due_in_min: fallbackMin }, 'alerts: delivery');
+        fresh.push({ recipient: t.recipient, channel: t.channel, kind, name: t.recipient.name, status: 'waiting', dueAt });
+        ctx.log.info({ tick: tickId, alert_id: String(r.id), instance_id: r.instance_id, rule: r.rule, channel: kind, channel_id: t.channel.id, outcome: 'deferred', due_in_min: backupMin }, 'alerts: delivery');
       } else {
         if (sends > 0 && (await endedNow())) {
           over = true;
           break;
         }
         sends++;
-        await sendSms(t, forRecipient(x, t.recipient));
+        if (kind === 'sms') await sendSms(t, forRecipient(x, t.recipient));
+        else await sendTelegram(t);
         const chOut = d.ch[keyOf(t)];
-        ctx.log[chOut === 'failed' ? 'warn' : 'info']({ tick: tickId, alert_id: String(r.id), instance_id: r.instance_id, rule: r.rule, channel: 'sms', channel_id: t.channel.id, outcome: chOut ?? null, why: 'phone_not_reached' }, 'alerts: delivery');
+        ctx.log[chOut === 'failed' || chOut === 'blocked' ? 'warn' : 'info']({ tick: tickId, alert_id: String(r.id), instance_id: r.instance_id, rule: r.rule, channel: kind, channel_id: t.channel.id, outcome: chOut ?? null, why: 'phone_not_reached' }, 'alerts: delivery');
       }
       await saveProgress();
     }
@@ -1820,7 +1871,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
   const delivered = deliveredNow();
   if (pending && !over && attempt < DELIVERY_ATTEMPTS) {
     await ctx.db.query(
-      `UPDATE alert_log SET next_attempt_at=$2, claimed_until=NULL, delivery=$3::jsonb, delivered=$4, last_error=$5 WHERE id=$1`,
+      `UPDATE alert_log SET next_attempt_at=$2, claimed_until=NULL, delivery=${keepCopiesSql('$3')}, delivered=$4, last_error=$5 WHERE id=$1`,
       [r.id, new Date(now.getTime() + Math.max(RETRY_BASE_MS * 2 ** (attempt - 1), retryAfterMs)), JSON.stringify(d), delivered, lastError],
     );
     if (limitHit && x) await smsLimitNotice(ctx, x, now, tickId);
@@ -1829,7 +1880,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
   const notOk = Object.values(d.ch).filter((s) => s !== 'ok' && s !== 'skipped' && s !== 'deferred').length + Object.entries(d.tg).filter(([id, s]) => s !== 'ok' && !Object.keys(d.ch).length && !d.kinds[id]).length;
   const status: Exclude<FlushOutcome, 'retry'> = okNow === 0 ? (notOk === 0 ? 'skipped' : 'failed') : notOk > 0 ? 'partial' : 'sent';
   await ctx.db.query(
-    `UPDATE alert_log SET status=$2, next_attempt_at=NULL, claimed_until=NULL, delivery=$3::jsonb, delivered=$4, last_error=$5, sent_at=$6 WHERE id=$1`,
+    `UPDATE alert_log SET status=$2, next_attempt_at=NULL, claimed_until=NULL, delivery=${keepCopiesSql('$3')}, delivered=$4, last_error=$5, sent_at=$6 WHERE id=$1`,
     [r.id, status, JSON.stringify(d), delivered, over ? 'episode_over' : lastError, now],
   );
   if (limitHit && x) await smsLimitNotice(ctx, x, now, tickId);
@@ -2149,13 +2200,15 @@ async function tellFamily(ctx: Ctx, log: ButtonLog, actor: { chatId?: string | n
   const edited = new Set(Object.values(log.delivery?.chats ?? {}));
   const plain = text.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
   const targets = await targetsOf(ctx.db, log.account_id, null, ['telegram', 'push', 'sms'], now);
+  // osoba, której telefon z aplikacją dostaje alarmy, dostaje notkę na telefon; jej Telegram alarmu nie dostał (z kopią czat i tak widzi edycję)
+  const phoneFirst = new Set(ctx.appPush ? targets.filter((t) => t.phone).map((t) => t.recipient.id) : []);
   const smsTo = new Set(((await ctx.db.query(`SELECT channel_id FROM alert_deliveries WHERE alert_id=$1 AND kind='sms' AND status IN ('sent','delivered','confirmed')`, [log.id])).rows as { channel_id: string | null }[]).map((r) => r.channel_id).filter(Boolean));
   let smsLeft: number | null = null;
   for (const t of targets) {
     if (t.channel.id === actor.channelId) continue;
     switch (t.channel.kind) {
       case 'telegram':
-        if (!ctx.telegram || t.channel.address === actor.chatId || edited.has(t.channel.address)) continue;
+        if (!ctx.telegram || t.channel.address === actor.chatId || edited.has(t.channel.address) || phoneFirst.has(t.recipient.id)) continue;
         await ctx.telegram.send(t.channel.address, text, [], { html: true });
         break;
       case 'push': {
@@ -2592,22 +2645,36 @@ export async function actWithToken(ctx: Ctx, b: z.infer<typeof actBody>) {
   return { ok: r.result === 'ok', reason: r.reason, message: r.toast };
 }
 
-/** POST /v1/app/receipt: token akcji z treści alarmu (ten sam co przy przyciskach) i telefon, który go dostał */
-export const appReceiptBody = z.object({ token: z.string().min(20).max(200), device: z.string().uuid() }).strict();
+/**
+ * POST /v1/app/receipt: token akcji z treści alarmu (ten sam co przy przyciskach), telefon, który go dostał, i czy go pokazał (`shown: false` – powiadomienia
+ * aplikacji albo kanał alarmów wyłączone w telefonie; aplikacja sprzed 0.5.1 pola nie wysyła)
+ */
+export const appReceiptBody = z.object({ token: z.string().min(20).max(200), device: z.string().uuid(), shown: z.boolean().optional() }).strict();
 
 /**
  * POST /v1/app/receipt – usługa Firebase w aplikacji potwierdza odbiór alarmu zaraz po jego przyjściu, także przy zamkniętej aplikacji (bez sesji: token
- * akcji z treści alarmu, jak przycisk). Doręczenie na ten telefon przechodzi z `sent` na `delivered` (historia w panelu; podstawa pod SMS awaryjny, B11).
- * Nieznany telefon albo doręczenie już potwierdzone (`delivered`, `confirmed`) – bez zmian i bez błędu (ponowienie z telefonu nic nie psuje).
+ * akcji z treści alarmu, jak przycisk). Doręczenie na ten telefon przechodzi z `sent` na `delivered` (historia w panelu; od niego zależy, czy idzie zapas:
+ * Telegram i SMS, B11). Telefon, który alarm dostał, ale go nie pokazał (wyłączone powiadomienia), to doręczenie nieudane (`failed`, `notifications_off`):
+ * zapas tej osoby idzie od razu, bez czekania. Telefon, który odbiera alarmy, żyje – jego sesja się przesuwa (extendPhoneSession). Nieznany telefon albo
+ * doręczenie już potwierdzone (`delivered`, `confirmed`) – bez zmian i bez błędu (ponowienie z telefonu nic nie psuje).
  */
 export async function appReceipt(ctx: Ctx, b: z.infer<typeof appReceiptBody>): Promise<void> {
   const now = ctx.clock.now();
   const t = parseActionToken(ctx.config.jwtSecret, b.token, now);
   if (!t) throw new ProblemError(401, 'invalid_token', 'The alarm token has expired or is invalid');
-  await ctx.db.query(
-    `UPDATE alert_deliveries SET status='delivered', updated_at=$4 WHERE alert_id=$1 AND channel_id=$2 AND kind='push' AND provider_ref=$3 AND status='sent'`,
-    [t.alertId, t.channelId, appDeliveryRef(b.device), now],
+  const shown = b.shown !== false;
+  const r = await ctx.db.query(
+    `UPDATE alert_deliveries SET status=$5, error=$6, updated_at=$4 WHERE alert_id=$1 AND channel_id=$2 AND kind='push' AND provider_ref=$3 AND status='sent'`,
+    [t.alertId, t.channelId, appDeliveryRef(b.device), now, shown ? 'delivered' : 'failed', shown ? null : 'notifications_off'],
   );
+  if (!r.rowCount) return;
+  if (!shown) {
+    await ctx.db.query(
+      `UPDATE alert_deliveries SET due_at=$3, updated_at=$3 WHERE alert_id=$1 AND status='waiting' AND recipient_id = (SELECT recipient_id FROM alert_channels WHERE id=$2)`,
+      [t.alertId, t.channelId, now],
+    );
+  }
+  await extendPhoneSession(ctx.db, b.device, now);
 }
 
 /**
@@ -2791,8 +2858,11 @@ export async function notifyRecipients(ctx: Ctx, accountId: string, ids: string[
   let n = 0;
   await syncLegacyChats(ctx.db, accountId);
   const targets = (await targetsOf(ctx.db, accountId, null, ['telegram', 'push'], ctx.clock.now())).filter((t) => !ids || ids.includes(t.recipient.id));
+  // osoba z telefonem, który dostaje alarmy: notka tylko na telefon, jak alarm (chyba że w ustawieniach „od razu”: wtedy wszystko naraz)
+  const phoneFirst = new Set(ctx.appPush && targets.some((t) => t.phone) && (await smsFallbackMinOf(ctx.db, accountId)) > 0 ? targets.filter((t) => t.phone).map((t) => t.recipient.id) : []);
   for (const t of targets) {
     if (t.channel.kind === 'telegram' && ctx.telegram) {
+      if (phoneFirst.has(t.recipient.id)) continue;
       const res = await ctx.telegram.send(t.channel.address, msg.html, [], { html: true });
       if (res.ok) n++;
     } else if (t.channel.kind === 'push' && ctx.appPush && t.phone) {

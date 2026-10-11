@@ -894,3 +894,17 @@ Nowe pola: `recipientId` w `AppDevice`, `recipientId` i `recipientName` w `GET /
   - `liveChannelSql` (Pierwsze kroki, kafelek kanałów) liczy kanał push właściciela także z samym telefonem z alarmami (dotąd tylko z przeglądarką).
   - Usunięcie kanału push opiekuna (`DELETE …/channels/{channelId}`) wyłącza alarmy na jego telefonach i nie rusza przeglądarek właściciela.
 - **Odłączenie:** `DELETE /v1/me/devices/{id}`, usunięcie odbiorcy (telefon znika kaskadowo) albo wylogowanie w aplikacji. Kody parowania znikają dobę po terminie (retencja).
+
+### 6.78 Najpierw telefon z aplikacją, Telegram i SMS jako zapas (plan-mobile.md B11; polecenie właściciela 11.10.2026)
+Bez migracji i bez nowych ścieżek. Nowe pole: `shown` (boolean, opcjonalne) w `POST /v1/app/receipt`; nowy kod błędu doręczenia `notifications_off`; szablon maila `app_phone_expiring`. Testy: `test/integration/phone-first.test.ts`.
+- **Telegram czeka jak SMS:** osoba, której telefon z aplikacją przyjął alarm, dostaje Telegram i SMS dopiero po czasie z `PUT /v1/me/alerts/sms-fallback` (domyślnie 3 min), gdy telefon nie potwierdził odbioru, nikt nie zareagował, a alarm trwa.
+  - Oba idą wtedy razem. Telegram nie potwierdza doręczenia i potrzebuje tego samego internetu co aplikacja, więc SMS na niego nie czeka.
+  - W historii doręczenie Telegrama ma status `waiting` i `dueAt`, potem `delivered`. Albo `skipped` z powodem `phone_confirmed`, `handled`, `over` albo `channel_off`.
+  - Kopia zapasowa w Telegramie trafia do kopii alarmu: „Zajmuję się” z innego kanału i koniec alarmu ją edytują.
+  - Ustawienie 0 = wszystko naraz, jak przed B11. Nieudany push na telefon = Telegram i SMS od razu.
+- **Bez dublowania:** „koniec alarmu”, notka „X zajmuje się” i notki rodziny (dyżury, limit SMS) taka osoba dostaje tylko na telefon, nie w Telegramie. Przy ustawieniu 0 notki idą też w Telegramie.
+- **`shown: false`:** telefon dostał alarm, ale go nie pokazał, bo powiadomienia aplikacji albo kanał alarmów są wyłączone. Doręczenie na ten telefon kończy się `failed` z `notifications_off`, a zapas tej osoby idzie od razu.
+  - Aplikacja sprzed 0.5.1 pola nie wysyła; brak pola znaczy, że telefon alarm pokazał.
+- **Sesja telefonu:**
+  - Odbiór alarmu (`/v1/app/receipt`) i pobranie podglądu (`GET /v1/app/live`) przesuwają sesję jak odświeżenie: 90 dni, a telefon opiekuna 365 dni. Najwyżej raz na dobę. Sesji po terminie ani odłączonego telefonu nie wskrzeszają.
+  - Telefon z alarmami, który milczy, wywołuje e-mail `app_phone_expiring` do właściciela 7 dni przed końcem sesji (zadanie utrzymania, raz na termin). Po końcu sesji telefon przestaje dzwonić.

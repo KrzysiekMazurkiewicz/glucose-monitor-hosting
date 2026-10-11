@@ -192,7 +192,7 @@ describe('Powiadomienia: phones with the app', () => {
     expect(within(history).getByTestId('alert-clicks')).toHaveTextContent(/Anna: wyciszenie do końca alarmu - \d\d:\d\d \(przez Push\)/);
   });
 
-  it('backup SMS (B11): 3 min by default, changed in the SMS card; the history shows a waiting backup SMS with its time', async () => {
+  it('backup for people with the phone app (B11): Telegram and SMS wait 3 min by default, changed in its own card; the history shows a waiting backup with its time', async () => {
     const at = new Date().toISOString();
     const due = new Date(Date.now() + 3 * 60_000).toISOString();
     await open((db) => {
@@ -204,19 +204,42 @@ describe('Powiadomienia: phones with the app', () => {
           deliveries: [
             { recipientId: 'r1', recipient: 'Anna', channel: 'push', status: 'sent', error: null, at, updatedAt: at },
             { recipientId: 'r1', recipient: 'Anna', channel: 'sms', status: 'waiting', error: null, at, updatedAt: at, dueAt: due },
+            { recipientId: 'r1', recipient: 'Anna', channel: 'telegram', status: 'waiting', error: null, at, updatedAt: at, dueAt: due },
           ] }],
       };
     });
     const user = userEvent.setup();
     const box = screen.getByTestId('alerts-sms-fallback');
+    expect(box).toHaveTextContent('Zapas, gdy telefon nie potwierdzi');
+    expect(box).toHaveTextContent('Telegram i SMS idą dopiero wtedy, gdy telefon nie potwierdzi alarmu');
     const select = within(box).getByTestId('alerts-sms-fallback-select') as HTMLSelectElement;
     expect(select.value).toBe('3');
     expect(within(box).getByRole('option', { name: 'gdy telefon nie potwierdzi w 3 min' })).toBeInTheDocument();
     await user.selectOptions(select, '0');
-    expect((await screen.findAllByText('Zapisano: SMS od razu (bez czekania na telefon).')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('Zapisano: Telegram i SMS od razu (wszystko naraz).')).length).toBeGreaterThan(0);
     const history = screen.getByTestId('alerts-history');
     await user.click(within(history).getAllByRole('button', { expanded: false })[0]!);
-    expect(within(history).getByText(/Anna · SMS · czeka \(SMS zapasowy o \d\d:\d\d\)/)).toBeInTheDocument();
+    expect(within(history).getByText(/Anna · SMS · czeka \(zapas o \d\d:\d\d\)/)).toBeInTheDocument();
+    expect(within(history).getByText(/Anna · Telegram · czeka \(zapas o \d\d:\d\d\)/)).toBeInTheDocument();
+  });
+
+  it('the backup card shows without SMS on the server (Telegram waits for the phone too); a phone with notifications off is a failed delivery with the reason', async () => {
+    const at = new Date().toISOString();
+    await open((db) => {
+      db.appDevices = [phone()];
+      const sub = db.subscription!.id;
+      db.alerts = {
+        rules: {}, quiet: {}, recipients: [], sms: false,
+        history: [{ id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'low', at, value: 64, status: 'sent', delivered: 'Anna · Push', ackedAt: null, ackedBy: null, undoneAt: null, undoneBy: null, events: [], telegram: false, email: false,
+          deliveries: [{ recipientId: 'r1', recipient: 'Anna', channel: 'push', status: 'failed', error: 'notifications_off', at, updatedAt: at }] }],
+      };
+    });
+    const user = userEvent.setup();
+    expect(screen.getByTestId('alerts-sms-off')).toBeInTheDocument();
+    expect(screen.getByTestId('alerts-sms-fallback-select')).toHaveValue('3');
+    const history = screen.getByTestId('alerts-history');
+    await user.click(within(history).getAllByRole('button', { expanded: false })[0]!);
+    expect(within(history).getByText('Anna · Push · błąd (powiadomienia wyłączone w telefonie)')).toBeInTheDocument();
   });
 
   it('caregivers (B8): a code for the own phone of another person, not the owner; the phone shows up with the person when it connects', async () => {

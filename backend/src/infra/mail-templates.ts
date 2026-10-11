@@ -89,6 +89,21 @@ const TEMPLATES: Record<string, Builder> = {
       link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Otwórz Powiadomienia', 'Open Notifications') } : undefined,
     };
   },
+  app_phone_expiring: (p, l, brand) => {
+    const who = str(p.recipient).slice(0, 60);
+    const phone = str(p.phone).slice(0, 80);
+    const until = fmtDate(p.until, l);
+    return {
+      subject: t(l, `${brand}: telefon${phone ? ` „${phone}”` : ''} wkrótce przestanie dostawać alarmy`, `${brand}: phone${phone ? ` “${phone}”` : ''} will soon stop getting alarms`),
+      lines: [
+        t(l, `Telefon${phone ? ` „${phone}”` : ''}${who ? ` (${who})` : ''} od dawna nie łączy się z ${brand}: nie odebrał żadnego alarmu ani podglądu cukru i nikt nie otwierał na nim aplikacji. ${until ? `Od ${until}` : 'Wkrótce'} przestanie dostawać alarmy.`,
+          `The phone${phone ? ` “${phone}”` : ''}${who ? ` (${who})` : ''} has not connected to ${brand} for a long time: it received no alarm or glucose update and nobody opened the app on it. ${until ? `From ${until}` : 'Soon'} it will stop getting alarms.`),
+        t(l, `Wystarczy otworzyć na nim aplikację ${brand}, gdy ma internet – wtedy dalej będzie dzwonić. Jeśli tego telefonu już nie używacie, odłącz go w panelu (Powiadomienia › Telefony z aplikacją).`,
+          `Just open the ${brand} app on it while it has internet – then it keeps ringing. If you no longer use this phone, disconnect it in the panel (Notifications › Phones with the app).`),
+      ],
+      link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Otwórz Powiadomienia', 'Open Notifications') } : undefined,
+    };
+  },
   magic_link: (p, l, brand) => ({
     subject: t(l, `Twój link do logowania w ${brand}`, `Your ${brand} sign-in link`),
     lines: [t(l, `Kliknij, aby się zalogować. Link jest ważny ${str(p.expiresInMinutes) || '15'} min i działa jednorazowo.`, `Click to sign in. The link is valid for ${str(p.expiresInMinutes) || '15'} minutes and works once.`),

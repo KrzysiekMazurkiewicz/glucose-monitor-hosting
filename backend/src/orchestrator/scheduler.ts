@@ -7,7 +7,8 @@ import { applyEvent, lockSub, type SubRow } from '../services/subscriptions.js';
 import { audit } from '../services/audit.js';
 import { checkStaleSources } from '../services/data-sources.js';
 import { syncSupplies } from '../services/supplies.js';
-import { evaluateAlerts, flushAlerts, flushFollowups, flushSmsFallbacks, pollTelegram } from '../services/alerts.js';
+import { evaluateAlerts, flushAlerts, flushBackups, flushFollowups, pollTelegram } from '../services/alerts.js';
+import { warnExpiringPhones } from '../services/app-auth.js';
 import { maintainChannelVerification } from '../services/alert-verify.js';
 import { sendNightReports } from '../services/shifts.js';
 import { activeGrantSql, endedGrantUntil } from '../services/grants.js';
@@ -160,6 +161,8 @@ export async function runMaintenanceTick(ctx: Ctx): Promise<MaintenanceReport> {
   await safe('attentionDigest', async () => { rep.attentionDigest = await sendAttentionDigest(ctx); });
   // kanały odbiorców (AUD-006): prośba o potwierdzenie dla kanałów sprzed 056, wyłączenie po 14 dniach bez potwierdzenia, kody SMS czekające na Twilio
   await safe('alertChannelVerification', async () => { await maintainChannelVerification(ctx); });
+  // telefony z alarmami, które od dawna się nie odzywają: e-mail do właściciela przed końcem ich sesji (potem przestają dzwonić)
+  await safe('phoneExpiry', async () => { await warnExpiringPhones(ctx); });
   await safe('outbox', async () => { rep.emails = await flushOutbox(ctx); });
   await safe('aaps', async () => {
     if (!ctx.aaps) return;
@@ -220,10 +223,10 @@ export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): 
   if (!ev.standby) await pingAlertsHeartbeat(ctx, !rep.errors.some((e) => e.startsWith('alertsEvaluate') || e.startsWith('alertsFlush')));
   // następstwa akcji przyjętych przez API (SMS, push, link w e-mailu): edycje kopii w Telegramie i notki dla rodziny; osobny krok, żeby błąd nie dotknął wysyłki alarmów
   await safe('followups', async () => { await flushFollowups(ctx); });
-  // SMS zapasowy (B11): telefon nie potwierdził alarmu w ustawionym czasie – SMS; częściej robi to też pętla `live` (co 15 s)
-  await safe('smsFallback', async () => {
-    const r = await flushSmsFallbacks(ctx, { tickId });
-    for (const e of r.errors) rep.errors.push(`smsFallback: ${e}`);
+  // zapas za telefonem z aplikacją (B11): telefon nie potwierdził alarmu w ustawionym czasie – Telegram i SMS; częściej robi to też pętla `live` (co 15 s)
+  await safe('backups', async () => {
+    const r = await flushBackups(ctx, { tickId });
+    for (const e of r.errors) rep.errors.push(`backups: ${e}`);
   });
   await safe('supplies', async () => { rep.supplies = await syncSupplies(ctx); });
   // sondy chmur CGM po alarmach: z budżetem czasu i po kilka naraz (logowanie u producenta potrafi wisieć 15–30 s)
