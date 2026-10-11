@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-  <string name="glucose_live_widget_label">Glucose (GlucareHub)</string>
-  <string name="glucose_live_widget_description">Your family\'s glucose on the home screen, refreshed with every reading.</string>
-  <string name="glucose_live_widget_off">Open GlucareHub and sign in to see glucose here.</string>
-</resources>

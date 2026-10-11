@@ -7,6 +7,7 @@ import { useNow, usePeople } from '@/data/hooks';
 import { fmtDelta, unitLabel, type Units } from '@/domain/glucose';
 import { ADD_KINDS, byDay, emptyForm, filterEntries, insulinTotal, JOURNAL_FILTERS, journalBody, type JournalFilter, type JournalForm } from '@/domain/journal';
 import { PersonPicker, pick } from '@/features/cardParts';
+import { localeTagOf, minuteUnit, percentText } from '@/i18n';
 import { useFormat } from '@/i18n/format';
 import { useSession } from '@/state/session';
 import { Field } from '@/ui/field';
@@ -24,7 +25,7 @@ const AGO = [0, 15, 30, 60];
  */
 export default function JournalScreen() {
   const t = useTheme();
-  const { t: tr, date, time } = useFormat();
+  const { t: tr, language, date, time } = useFormat();
   const qc = useQueryClient();
   const live = useSession().source === 'live';
   const now = useNow(60_000);
@@ -146,7 +147,7 @@ export default function JournalScreen() {
       />
       <AddEntrySheet visible={adding} onClose={() => setAdding(false)} onSave={save} />
       <BottomSheet visible={!!open} onClose={() => setOpen(null)} title={open ? `${tr(`journal.kind.${open.kind}`)} · ${time(Date.parse(open.at))}` : ''}>
-        {open ? <Txt size={16}>{entrySummary(open, tr)}</Txt> : null}
+        {open ? <Txt size={16}>{entrySummary(open, tr, language)}</Txt> : null}
         {open ? <Button label={tr('journal.delete')} variant="danger" onPress={() => void remove(open)} /> : null}
         <Button label={tr('common.cancel')} variant="ghost" size="md" onPress={() => setOpen(null)} />
       </BottomSheet>
@@ -156,17 +157,18 @@ export default function JournalScreen() {
 
 type Tr = (k: string, o?: Record<string, unknown>) => string;
 
-function entrySummary(e: JournalEntryDto, tr: Tr): string {
-  const num = (v: number) => String(Math.round(v * 100) / 100).replace('.', ',');
+function entrySummary(e: JournalEntryDto, tr: Tr, language: string): string {
+  // ułamki z przecinkiem albo kropką jak w języku aplikacji („1,5 IE”, „1.5 U”)
+  const num = (v: number) => new Intl.NumberFormat(localeTagOf(language), { maximumFractionDigits: 2 }).format(v);
   const parts: (string | null)[] =
     e.kind === 'meal'
-      ? [e.title, e.carbs != null ? `${num(e.carbs)} g` : null]
+      ? [e.title, e.carbs != null ? tr('units.carbs', { v: num(e.carbs) }) : null]
       : e.kind === 'insulin'
-        ? [e.insulin != null ? `${num(e.insulin)} ${tr('units.insulinShort')}` : null, e.note]
+        ? [e.insulin != null ? tr('units.insulin', { v: num(e.insulin) }) : null, e.note]
         : e.kind === 'activity'
-          ? [e.title, e.minutes != null ? `${e.minutes} min` : null]
+          ? [e.title, e.minutes != null ? `${e.minutes}\u00a0${minuteUnit(language)}` : null]
           : e.kind === 'hba1c'
-            ? [e.value != null ? `${num(e.value)}%` : null]
+            ? [e.value != null ? percentText(e.value, language, 2) : null]
             : [e.title, e.note];
   return parts.filter(Boolean).join(' · ');
 }
@@ -174,16 +176,16 @@ function entrySummary(e: JournalEntryDto, tr: Tr): string {
 /** jeden wpis listy; memo – przewijanie i nowe wpisy nie przerysowują pozostałych wierszy */
 const EntryRow = memo(function EntryRow({ entry: e, first, last, units, onOpen }: { entry: JournalEntryDto; first: boolean; last: boolean; units: Units; onOpen: (e: JournalEntryDto) => void }) {
   const t = useTheme();
-  const { t: tr, time, locale } = useFormat();
+  const { t: tr, language, time, locale } = useFormat();
   // reakcja dopiero po pełnym czasie pomiaru (posiłek 3 h, ruch 2 h) – wcześniej „+0 po 5 min” tylko myli
   const m = e.response?.meal;
   const a = e.response?.activity;
   const reaction = m?.complete
-    ? tr('journal.mealRise', { rise: `${fmtDelta(m.rise, units, locale)} ${unitLabel(units)}`, min: m.peakAfterMin })
+    ? tr('journal.mealRise', { rise: `${fmtDelta(m.rise, units, locale)}\u00a0${unitLabel(units)}`, min: m.peakAfterMin })
     : a?.complete
-      ? tr('journal.activityDrop', { drop: `${fmtDelta(a.drop, units, locale).replace(/^[+−-]/, '')} ${unitLabel(units)}` })
+      ? tr('journal.activityDrop', { drop: `${fmtDelta(a.drop, units, locale).replace(/^[+−-]/, '')}\u00a0${unitLabel(units)}` })
       : null;
-  const summary = entrySummary(e, tr);
+  const summary = entrySummary(e, tr, language);
   return (
     <Pressable
       accessibilityRole={e.editable ? 'button' : undefined}

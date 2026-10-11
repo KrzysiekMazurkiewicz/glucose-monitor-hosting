@@ -1,4 +1,5 @@
 import type { AlertPersonDto, AlertRule, AlertRuleDto, AlertsUpdateDto } from '@/api/dto';
+import { minuteUnit, percentText } from '@/i18n/languages';
 import { MGDL_PER_MMOL, type Units } from './glucose';
 
 /*
@@ -36,21 +37,23 @@ export function stepThreshold(r: Pick<AlertRuleDto, 'unit' | 'min' | 'max' | 'th
 
 /** próg w jednostce osoby: „70 mg/dl”, „3,9 mmol/l”, „20 min”, „24 h”, „20%”, „3 mg/dl/min” */
 export function fmtThreshold(r: Pick<AlertRuleDto, 'unit'>, v: number, units: Units, locale: string): string {
+  // liczba i jednostka zawsze w jednej linii (spacja nierozdzielająca); minuty i procent w zwyczaju języka („20 Min.”, „20 %” po niemiecku)
+  const language = locale.slice(0, 2);
   switch (r.unit) {
     case 'mgdl':
       return units === 'mmol'
-        ? `${new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(v / MGDL_PER_MMOL)} mmol/l`
-        : `${v} mg/dl`;
+        ? `${new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(v / MGDL_PER_MMOL)}\u00a0mmol/l`
+        : `${v}\u00a0mg/dl`;
     case 'min':
-      return `${v} min`;
+      return `${v}\u00a0${minuteUnit(language)}`;
     case 'h':
-      return `${v} h`;
+      return `${v}\u00a0h`;
     case 'pct':
-      return `${v}%`;
+      return percentText(v, language);
     case 'rate':
       return units === 'mmol'
-        ? `${new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(v / 10 / MGDL_PER_MMOL)} mmol/l/min`
-        : `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(v / 10)} mg/dl/min`;
+        ? `${new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(v / 10 / MGDL_PER_MMOL)}\u00a0mmol/l/min`
+        : `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(v / 10)}\u00a0mg/dl/min`;
   }
 }
 

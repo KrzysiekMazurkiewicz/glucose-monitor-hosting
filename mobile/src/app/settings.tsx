@@ -5,7 +5,7 @@ import { TriangleAlert } from 'lucide-react-native';
 import { usePeople, usePhones, useNow } from '@/data/hooks';
 import { AlarmsCard } from '@/features/AlarmsCard';
 import { LiveViewCard } from '@/features/LiveViewCard';
-import { AppearancePicker, LanguagePicker, SwitchRow, VersionLine } from '@/features/settingsParts';
+import { AppearancePicker, LanguageSetting, SwitchRow, VersionLine } from '@/features/settingsParts';
 import { liveSupported } from '@/live/live';
 import { useFormat } from '@/i18n/format';
 import { useAppLock } from '@/state/appLock';
@@ -37,7 +37,7 @@ export default function Settings() {
       <TopBar title={tr('more.title')} fallback="/more" />
       <ScreenTitle>{tr('settings.title')}</ScreenTitle>
       <Card style={{ paddingVertical: 4 }}>
-        <LanguagePicker label={tr('settings.language')} />
+        <LanguageSetting title={tr('settings.language')} />
         <AppearancePicker />
         <SwitchRow
           title={tr('settings.lock')}

@@ -4,6 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 import type { TFunction } from 'i18next';
 import { API_URL, api } from '@/api/client';
 import type { RuleKey } from '@/domain/people';
+import { localeTagOf } from '@/i18n/languages';
 import { liveNative, type LiveNative, type LiveNativeStatus } from '../../modules/glucose-live';
 
 /*
@@ -55,7 +56,7 @@ export function nativeStrings(tr: TFunction): string {
   });
 }
 
-export const localeTag = (language: string) => (language === 'en' ? 'en-GB' : 'pl-PL');
+export const localeTag = (language: string) => localeTagOf(language);
 
 export const liveSupported = () => !!liveNative;
 

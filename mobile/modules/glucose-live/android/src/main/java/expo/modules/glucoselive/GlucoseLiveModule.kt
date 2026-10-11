@@ -1,12 +1,15 @@
 package expo.modules.glucoselive
 
+import android.app.LocaleManager
 import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.net.Uri
 import android.os.Build
+import android.os.LocaleList
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
@@ -74,6 +77,34 @@ class GlucoseLiveModule : Module() {
     /** wylogowanie albo odłączenie telefonu (B8): alarmy znikają z ekranu i przestają dzwonić */
     Function("clearAlarms") {
       AlarmNotifier.clearAll(context)
+    }
+
+    /**
+     * Język aplikacji w systemie (Android 13+: Ustawienia › Aplikacje › GlucareHub › Język, LocaleManager): "" = jak telefon,
+     * null = starszy Android bez języka aplikacji w systemie (wybór trzyma sama aplikacja).
+     */
+    Function("appLanguage") {
+      if (Build.VERSION.SDK_INT < 33) return@Function null
+      val locales = context.getSystemService(LocaleManager::class.java)?.applicationLocales ?: return@Function null
+      if (locales.isEmpty) "" else locales.get(0).toLanguageTag()
+    }
+
+    /** ustawia język aplikacji w systemie ("" = jak telefon); false na Androidzie < 13 (tam wybór zapisuje aplikacja) */
+    Function("setAppLanguage") { tag: String ->
+      if (Build.VERSION.SDK_INT < 33) return@Function false
+      val lm = context.getSystemService(LocaleManager::class.java) ?: return@Function false
+      lm.applicationLocales = if (tag.isEmpty()) LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(tag)
+      true
+    }
+
+    /**
+     * język telefonu, niezależnie od języka ustawionego dla aplikacji: na Androidzie 13+ z LocaleManager.systemLocales, bo przy języku aplikacji
+     * w systemie także Resources.getSystem() podaje już język aplikacji (sprawdzone na Androidzie 16)
+     */
+    Function("systemLanguage") {
+      val system = if (Build.VERSION.SDK_INT >= 33) context.getSystemService(LocaleManager::class.java)?.systemLocales else null
+      val locales = system?.takeUnless { it.isEmpty } ?: Resources.getSystem().configuration.locales
+      if (locales.isEmpty) "" else locales.get(0).toLanguageTag()
     }
 
     /** systemowy ekran zgody na pełny ekran alarmu (Android 14+); false = system go nie ma */

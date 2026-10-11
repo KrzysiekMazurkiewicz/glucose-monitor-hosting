@@ -5,8 +5,8 @@
     "next": "Next",
     "undo": "Undo",
     "justNow": "just now",
-    "minAgo": "{{n}} min ago",
-    "hAgo": "{{n}} h ago",
+    "minAgo": "{{n}}\u00a0min ago",
+    "hAgo": "{{n}}\u00a0h ago",
     "dAgo": "{{n}} days ago",
     "medNotice": "Not a medical device. Do not make treatment decisions based on this data alone.",
     "medNoticeShort": "Not a medical device.",
@@ -31,10 +31,9 @@
     "noNewData": "No new data: last reading {{ago}}"
   },
   "units": {
-    "insulin": "{{v}} U",
-    "carbs": "{{v}} g",
-    "basal": "{{v}} U/h",
-    "insulinShort": "u"
+    "insulin": "{{v}}\u00a0U",
+    "carbs": "{{v}}\u00a0g",
+    "basal": "{{v}}\u00a0U/h"
   },
   "rule": {
     "no_data": "No data",
@@ -203,38 +202,38 @@
     "phone": "uploader phone: {{n}}%"
   },
   "person": {
-    "per5": "{{d}} {{unit}} per 5 min",
+    "per5": "{{d}}\u00a0{{unit}} per 5\u00a0min",
     "range": "Chart range",
-    "hours": "{{n}} h",
+    "hours": "{{n}}\u00a0h",
     "chartLabel": "Glucose chart of the last {{n}} hours",
     "legendMeal": "Meal",
     "legendInsulin": "Insulin",
     "legendRange": "Range 70–180",
     "loopTitle": "{{app}} loop",
     "basal": "Basal",
-    "loopNote": "Basal suspended by the loop. Forecast in 30 min: {{v}} mg/dl.",
+    "loopNote": "Basal suspended by the loop. Forecast in 30\u00a0min: {{v}}\u00a0mg/dl.",
     "sensor": "Sensor",
     "sensorDay": "day {{n}} of {{of}}",
     "site": "Infusion site",
     "siteDay": "day {{n}}",
     "pump": "Pump",
     "phone": "Uploader phone",
-    "battery": "battery {{n}} %",
-    "tir": "14 days: in range {{tir}} % · GMI {{gmi}} % · below 70: {{low}} %",
+    "battery": "battery {{n}}\u00a0%",
+    "tir": "14 days: in range {{tir}}\u00a0% · GMI {{gmi}}\u00a0% · below 70: {{low}}\u00a0%",
     "sensorDayOnly": "day {{n}}"
   },
   "alarm": {
     "critical": "CRITICAL ALARM",
-    "per5": "{{d}} per 5 min",
+    "per5": "{{d}} per 5\u00a0min",
     "since": "Since {{time}} · first alarm",
     "sinceShort": "since {{time}}",
     "dutyNoReaction": "On call: {{who}} – no response yet",
-    "alsoGot": "Also alarmed: {{who}}. A phone that does not confirm within 3 min gets an emergency SMS.",
+    "alsoGot": "Also alarmed: {{who}}. A phone that does not confirm within 3\u00a0min gets an emergency SMS.",
     "ack": "I'm on it",
-    "snooze": "Snooze 15 min",
+    "snooze": "Snooze 15\u00a0min",
     "chart": "Chart",
     "ackedTitle": "You are on it",
-    "ackedText": "The others were told you are on it. Repeats pause for 30 min and come back if glucose stays very low.",
+    "ackedText": "The others were told you are on it. Repeats pause for 30\u00a0min and come back if glucose stays very low.",
     "snoozedTitle": "Snoozed until {{time}}",
     "snoozedText": "The alarm comes back at {{time}} if glucose stays very low.",
     "backToday": "Back to Today",
@@ -270,12 +269,12 @@
     "noConfirm": "Not confirmed",
     "sent": "Sent",
     "smsPlanned": "Emergency SMS → {{who}} (waiting)",
-    "smsPlannedSub": "Goes out if the phone does not confirm within 3 min.",
+    "smsPlannedSub": "Goes out if the phone does not confirm within 3\u00a0min.",
     "sms": "Emergency SMS → {{who}}",
-    "smsSub": "The phone did not confirm within 3 min · {{phone}}",
+    "smsSub": "The phone did not confirm within 3\u00a0min · {{phone}}",
     "ack": "{{who}}: On it",
-    "ackSub": "From {{device}} · repeats paused for 30 min",
-    "snooze": "{{who}}: Snooze 15 min",
+    "ackSub": "From {{device}} · repeats paused for 30\u00a0min",
+    "snooze": "{{who}}: Snooze 15\u00a0min",
     "snoozeSub": "From {{device}}",
     "end": "Alarm over: {{v}} {{arrow}}",
     "endSub": "Everyone's notification changed to “Alarm over”.",
@@ -322,7 +321,7 @@
     "day": "Day {{from}}–{{to}}",
     "night": "Night {{from}}–{{to}}",
     "swappedMark": "(swap)",
-    "escalation": "If the person on call does not respond within {{n}} min, the alarm goes to everyone.",
+    "escalation": "If the person on call does not respond within {{n}}\u00a0min, the alarm goes to everyone.",
     "always": "Very low glucose and missing data always go to everyone.",
     "report": "The night report at {{time}} goes to the person on call.",
     "editWeb": "You set the rota in the web panel; in the app from version 1.1.",
@@ -341,7 +340,6 @@
     "alarmsFor": "Alarms and glucose:",
     "allPersons": "(everyone on the account)",
     "listedAs": "On the alarm list as:",
-    "alarmLanguage": "Alarm language",
     "unpair": "Disconnect this phone",
     "unpairTitle": "Disconnect this phone?",
     "unpairWarn": "This phone stops getting alarms and showing glucose. To come back you will need a new code from your family.",
@@ -354,7 +352,8 @@
     "dutyNext": "Next:",
     "youFrom": "you, from {{time}}",
     "nextLine": "{{who}}, from {{time}}",
-    "nobody": "nobody (alarm to everyone)"
+    "nobody": "nobody (alarm to everyone)",
+    "language": "App and alarm language"
   },
   "more": {
     "title": "More",
@@ -406,8 +405,6 @@
   "settings": {
     "title": "Settings",
     "language": "Language",
-    "polish": "polski",
-    "english": "English",
     "appearance": "Appearance",
     "light": "Light",
     "dark": "Dark",
@@ -457,12 +454,12 @@
     "section": "GLUCOSE ON THE LOCK SCREEN AND WIDGET",
     "channelName": "Live glucose",
     "channelDescription": "Persistent notification with your family's glucose on the lock screen and in the status bar.",
-    "noNewData": "no new data for {{n}} min",
+    "noNewData": "no new data for {{n}}\u00a0min",
     "noReadings": "no readings",
     "offline": "No connection to the server",
     "signedOut": "Phone signed out – open GlucareHub to see glucose again",
     "widgetOff": "Turn on “Glucose on the lock screen” in the app",
-    "per5": "per 5 min",
+    "per5": "per 5\u00a0min",
     "ackedBy": "{{who}} is on it",
     "notifications": "Notifications",
     "notificationsOn": "on",
@@ -545,7 +542,7 @@
       "no_data": "When no reading arrives for {{t}}.",
       "urgent_low": "Below {{t}}. Always, also in quiet hours.",
       "low": "Below {{t}}.",
-      "high": "Above {{t}} for at least 30 min.",
+      "high": "Above {{t}} for at least 30\u00a0min.",
       "fast_drop": "Falling faster than {{t}}.",
       "loop_stale": "AAPS or Loop has not reported for {{t}}.",
       "sensor_ending": "{{t}} before the sensor ends.",
@@ -568,7 +565,7 @@
     "fallbackTitle": "Telegram and SMS when the phone does not confirm the alarm",
     "fallbackHint": "Anyone with a phone with the app gets the alarm on the phone first. Telegram and SMS follow only when the phone does not confirm the alarm in this time (e.g. no internet or notifications off) and nobody responds – then both together. “At once” = everything together. One setting for the whole family, the same as on the web panel.",
     "fallbackNow": "at once",
-    "fallbackAfter": "after {{n}} min",
+    "fallbackAfter": "after {{n}}\u00a0min",
     "fallbackEarlier": "Wait less for the phone",
     "fallbackLater": "Wait longer for the phone"
   },
@@ -815,7 +812,7 @@
       "hba1c": "HbA1c"
     },
     "fromNs": "from Nightscout",
-    "mealRise": "glucose {{rise}} after {{min}} min",
+    "mealRise": "glucose {{rise}} after {{min}}\u00a0min",
     "activityDrop": "dropped by {{drop}}",
     "empty": "No entries from the last 7 days.",
     "today": "Today",
@@ -827,7 +824,7 @@
     "noteField": "Note",
     "when": "When",
     "now": "now",
-    "ago": "−{{n}} min",
+    "ago": "−{{n}}\u00a0min",
     "save": "Save",
     "saved": "Saved in the journal.",
     "deleted": "Deleted.",
@@ -837,7 +834,7 @@
       "insulin": "Enter the insulin dose.",
       "activity": "Enter the duration or the name of the activity.",
       "note": "Enter the note.",
-      "range": "This value is out of range (carbs up to 500 g, insulin up to 100 u, activity up to 24 h)."
+      "range": "This value is out of range (carbs up to 500\u00a0g, insulin up to 100\u00a0u, activity up to 24\u00a0h)."
     },
     "noPlan": "Adding entries is not in this person's plan. Only earlier entries are shown.",
     "failed": "Could not save ({{code}}).",
@@ -848,7 +845,7 @@
       "insulin": "Insulin",
       "other": "Notes"
     },
-    "dayInsulin": "insulin {{v}} u"
+    "dayInsulin": "insulin {{v}}\u00a0u"
   },
   "report": {
     "title": "Report",
@@ -869,7 +866,7 @@
     "sensor": "Sensor active",
     "hypos": "Hypos",
     "hyposLine": "{{n}} · at night {{night}} · below 54: {{severe}}",
-    "hyposHint": "Episodes of at least 15 min below 70.",
+    "hyposHint": "Episodes of at least 15\u00a0min below 70.",
     "hba1c": "Latest HbA1c: {{v}}% ({{date}})",
     "agpH": "Daily profile (AGP)",
     "agpP": "Median and the 25–75% and 5–95% ranges for every half hour of the day.",
@@ -892,7 +889,7 @@
       "high_time": "Highest usually around {{time}} (median {{value}}).",
       "breakfast_high": "Mornings above range on {{days}} of {{total}} days.",
       "meal_rise": "{{part}} glucose rises by {{rise}} on average.",
-      "cv_high": "High glucose variability (CV {{cv}}%) – goal ≤ 36%.",
+      "cv_high": "High glucose variability (CV {{cv}}%) – goal ≤\u00a036%.",
       "good": "A good period: {{tir}}% of the time in range, no warning signs."
     },
     "parts": {
@@ -905,5 +902,22 @@
     "openPanel": "Full report on the web panel",
     "noPlan": "The report is not in this person's plan.",
     "emptyDays": "Days without readings: {{n}}"
+  },
+  "language": {
+    "title": "Language",
+    "lead": "The app switches right away and remembers your choice.",
+    "phone": "Phone language",
+    "phoneSub": "Now: {{name}}",
+    "phoneOther": "Your phone uses a language the app doesn’t have yet – English then.",
+    "phoneShort": "Same as phone ({{name}})",
+    "names": {
+      "pl": "Polish",
+      "en": "English",
+      "de": "German"
+    },
+    "systemHint": "From Android 13 this is the same choice as in the phone settings: Apps › GlucareHub › Language.",
+    "ownerAlarms": "Alarm texts (notifications, SMS, Telegram) come from the server in the account language – or, for people on the recipient list, in the language set for them in the web panel.",
+    "caregiverAlarms": "Alarms on this phone, SMS and Telegram come in the same language.",
+    "alarmsNotSaved": "The app language changed, but the server didn’t save the alarm language ({{code}}). Try again."
   }
 }

@@ -5,7 +5,7 @@
     "next": "Dalej",
     "undo": "Cofnij",
     "justNow": "przed chwilą",
-    "minAgo": "{{n}} min temu",
+    "minAgo": "{{n}}\u00a0min temu",
     "hAgo": "{{n}} godz. temu",
     "dAgo": "{{n}} dni temu",
     "medNotice": "To nie wyrób medyczny. Nie podejmuj decyzji terapeutycznych wyłącznie na podstawie tych danych.",
@@ -31,10 +31,9 @@
     "noNewData": "Brak nowych danych: ostatni odczyt {{ago}}"
   },
   "units": {
-    "insulin": "{{v}} j",
-    "carbs": "{{v}} g",
-    "basal": "{{v}} j/h",
-    "insulinShort": "j"
+    "insulin": "{{v}}\u00a0j",
+    "carbs": "{{v}}\u00a0g",
+    "basal": "{{v}}\u00a0j/h"
   },
   "rule": {
     "no_data": "Brak danych",
@@ -203,38 +202,38 @@
     "phone": "telefon z danymi: {{n}}%"
   },
   "person": {
-    "per5": "{{d}} {{unit}} na 5 min",
+    "per5": "{{d}}\u00a0{{unit}} na 5\u00a0min",
     "range": "Zakres wykresu",
-    "hours": "{{n}} h",
+    "hours": "{{n}}\u00a0h",
     "chartLabel": "Wykres cukru z ostatnich {{n}} godzin",
     "legendMeal": "Posiłek",
     "legendInsulin": "Insulina",
     "legendRange": "Zakres 70–180",
     "loopTitle": "Pętla {{app}}",
     "basal": "Bazal",
-    "loopNote": "Bazal wstrzymany przez pętlę. Prognoza za 30 min: {{v}} mg/dl.",
+    "loopNote": "Bazal wstrzymany przez pętlę. Prognoza za 30\u00a0min: {{v}}\u00a0mg/dl.",
     "sensor": "Sensor",
     "sensorDay": "{{n}}. dzień z {{of}}",
     "site": "Wkłucie",
     "siteDay": "{{n}}. dzień",
     "pump": "Pompa",
     "phone": "Telefon z danymi",
-    "battery": "bateria {{n}} %",
-    "tir": "14 dni: w zakresie {{tir}} % · GMI {{gmi}} % · poniżej 70: {{low}} %",
+    "battery": "bateria {{n}}\u00a0%",
+    "tir": "14 dni: w zakresie {{tir}}\u00a0% · GMI {{gmi}}\u00a0% · poniżej 70: {{low}}\u00a0%",
     "sensorDayOnly": "{{n}}. dzień"
   },
   "alarm": {
     "critical": "ALARM KRYTYCZNY",
-    "per5": "{{d}} na 5 min",
+    "per5": "{{d}} na 5\u00a0min",
     "since": "Od {{time}} · pierwszy alarm",
     "sinceShort": "od {{time}}",
     "dutyNoReaction": "Dyżur: {{who}} – jeszcze bez reakcji",
-    "alsoGot": "Alarm dostali też: {{who}}. Telefon, który w 3 min nie potwierdzi odbioru, dostanie SMS awaryjny.",
+    "alsoGot": "Alarm dostali też: {{who}}. Telefon, który w 3\u00a0min nie potwierdzi odbioru, dostanie SMS awaryjny.",
     "ack": "Zajmuję się tym",
-    "snooze": "Odłóż 15 min",
+    "snooze": "Odłóż 15\u00a0min",
     "chart": "Wykres",
     "ackedTitle": "Zajmujesz się tym",
-    "ackedText": "Pozostali dostali wiadomość, że się tym zajmujesz. Powtórzenia wstrzymane na 30 min – wrócą, jeśli cukier dalej będzie bardzo niski.",
+    "ackedText": "Pozostali dostali wiadomość, że się tym zajmujesz. Powtórzenia wstrzymane na 30\u00a0min – wrócą, jeśli cukier dalej będzie bardzo niski.",
     "snoozedTitle": "Odłożone do {{time}}",
     "snoozedText": "Alarm wróci o {{time}}, jeśli cukier dalej będzie bardzo niski.",
     "backToday": "Wróć do Dziś",
@@ -270,12 +269,12 @@
     "noConfirm": "Bez potwierdzenia",
     "sent": "Wysłany",
     "smsPlanned": "SMS awaryjny → {{who}} (czeka)",
-    "smsPlannedSub": "Pójdzie, jeśli telefon nie potwierdzi odbioru w 3 min.",
+    "smsPlannedSub": "Pójdzie, jeśli telefon nie potwierdzi odbioru w 3\u00a0min.",
     "sms": "SMS awaryjny → {{who}}",
-    "smsSub": "Telefon nie potwierdził odbioru w 3 min · {{phone}}",
+    "smsSub": "Telefon nie potwierdził odbioru w 3\u00a0min · {{phone}}",
     "ack": "{{who}}: Zajmuję się",
-    "ackSub": "Z telefonu {{device}} · powtórzenia wstrzymane na 30 min",
-    "snooze": "{{who}}: Odłóż 15 min",
+    "ackSub": "Z telefonu {{device}} · powtórzenia wstrzymane na 30\u00a0min",
+    "snooze": "{{who}}: Odłóż 15\u00a0min",
     "snoozeSub": "Z telefonu {{device}}",
     "end": "Koniec alarmu: {{v}} {{arrow}}",
     "endSub": "Powiadomienia u wszystkich zmieniły się na „Koniec alarmu”.",
@@ -322,7 +321,7 @@
     "day": "Dzień {{from}}–{{to}}",
     "night": "Noc {{from}}–{{to}}",
     "swappedMark": "(zam.)",
-    "escalation": "Bez reakcji osoby z dyżuru po {{n}} min alarm idzie do wszystkich.",
+    "escalation": "Bez reakcji osoby z dyżuru po {{n}}\u00a0min alarm idzie do wszystkich.",
     "always": "Bardzo niski cukier i brak danych idą zawsze do wszystkich.",
     "report": "Raport z nocy o {{time}} dostaje osoba z dyżuru.",
     "editWeb": "Grafik ustawiasz w panelu WWW, w aplikacji od wersji 1.1.",
@@ -341,7 +340,6 @@
     "alarmsFor": "Alarmy i cukier:",
     "allPersons": "(wszystkie osoby konta)",
     "listedAs": "Na liście alarmów jako:",
-    "alarmLanguage": "Język alarmów",
     "unpair": "Odłącz ten telefon",
     "unpairTitle": "Odłączyć ten telefon?",
     "unpairWarn": "Ten telefon przestanie dostawać alarmy i pokazywać cukier. Żeby wrócić, potrzebny będzie nowy kod od rodziny.",
@@ -354,7 +352,8 @@
     "dutyNext": "Potem:",
     "youFrom": "Ty, od {{time}}",
     "nextLine": "{{who}}, od {{time}}",
-    "nobody": "nikt (alarm do wszystkich)"
+    "nobody": "nikt (alarm do wszystkich)",
+    "language": "Język aplikacji i alarmów"
   },
   "more": {
     "title": "Więcej",
@@ -406,8 +405,6 @@
   "settings": {
     "title": "Ustawienia",
     "language": "Język",
-    "polish": "polski",
-    "english": "English",
     "appearance": "Wygląd",
     "light": "Jasny",
     "dark": "Ciemny",
@@ -457,12 +454,12 @@
     "section": "CUKIER NA BLOKADZIE I WIDŻET",
     "channelName": "Cukier na żywo",
     "channelDescription": "Stałe powiadomienie z cukrem bliskich na blokadzie i w pasku stanu.",
-    "noNewData": "brak nowych danych od {{n}} min",
+    "noNewData": "brak nowych danych od {{n}}\u00a0min",
     "noReadings": "brak odczytów",
     "offline": "Brak połączenia z serwerem",
     "signedOut": "Telefon wylogowany – otwórz GlucareHub, żeby znowu widzieć cukier",
     "widgetOff": "Włącz „Cukier na blokadzie” w aplikacji",
-    "per5": "na 5 min",
+    "per5": "na 5\u00a0min",
     "ackedBy": "{{who}} się tym zajmuje",
     "notifications": "Powiadomienia",
     "notificationsOn": "włączone",
@@ -545,7 +542,7 @@
       "no_data": "Gdy przez {{t}} nie przyjdzie żaden odczyt.",
       "urgent_low": "Poniżej {{t}}. Zawsze, także w godzinach ciszy.",
       "low": "Poniżej {{t}}.",
-      "high": "Powyżej {{t}} przez co najmniej 30 min.",
+      "high": "Powyżej {{t}} przez co najmniej 30\u00a0min.",
       "fast_drop": "Spadek szybszy niż {{t}}.",
       "loop_stale": "AAPS albo Loop bez statusu od {{t}}.",
       "sensor_ending": "{{t}} przed końcem sensora.",
@@ -568,7 +565,7 @@
     "fallbackTitle": "Telegram i SMS, gdy telefon nie potwierdzi alarmu",
     "fallbackHint": "Kto ma telefon z aplikacją, dostaje alarm najpierw tylko na telefon. Telegram i SMS idą dopiero wtedy, gdy telefon nie potwierdzi alarmu w tym czasie (np. bez internetu albo z wyłączonymi powiadomieniami) i nikt nie zareaguje – wtedy oba naraz. „Od razu” = wszystko naraz. Ustawienie całej rodziny, to samo co w panelu WWW.",
     "fallbackNow": "od razu",
-    "fallbackAfter": "po {{n}} min",
+    "fallbackAfter": "po {{n}}\u00a0min",
     "fallbackEarlier": "Krócej czekać na telefon",
     "fallbackLater": "Dłużej czekać na telefon"
   },
@@ -815,7 +812,7 @@
       "hba1c": "HbA1c"
     },
     "fromNs": "z Nightscouta",
-    "mealRise": "cukier {{rise}} po {{min}} min",
+    "mealRise": "cukier {{rise}} po {{min}}\u00a0min",
     "activityDrop": "spadek o {{drop}}",
     "empty": "Brak wpisów z ostatnich 7 dni.",
     "today": "Dziś",
@@ -827,7 +824,7 @@
     "noteField": "Notatka",
     "when": "Kiedy",
     "now": "teraz",
-    "ago": "−{{n}} min",
+    "ago": "−{{n}}\u00a0min",
     "save": "Zapisz",
     "saved": "Zapisano w dzienniku.",
     "deleted": "Usunięto.",
@@ -837,7 +834,7 @@
       "insulin": "Wpisz dawkę insuliny.",
       "activity": "Wpisz czas ruchu albo jego nazwę.",
       "note": "Wpisz treść notatki.",
-      "range": "Ta wartość jest poza zakresem (węglowodany do 500 g, insulina do 100 j, ruch do 24 h)."
+      "range": "Ta wartość jest poza zakresem (węglowodany do 500\u00a0g, insulina do 100\u00a0j, ruch do 24\u00a0h)."
     },
     "noPlan": "Dodawanie wpisów nie jest w planie tej osoby. Widać tylko wpisy zapisane wcześniej.",
     "failed": "Nie udało się zapisać ({{code}}).",
@@ -848,7 +845,7 @@
       "insulin": "Insulina",
       "other": "Notatki"
     },
-    "dayInsulin": "insulina {{v}} j"
+    "dayInsulin": "insulina {{v}}\u00a0j"
   },
   "report": {
     "title": "Raport",
@@ -869,7 +866,7 @@
     "sensor": "Sensor działał",
     "hypos": "Niedocukrzenia",
     "hyposLine": "{{n}} · w nocy {{night}} · poniżej 54: {{severe}}",
-    "hyposHint": "Epizody co najmniej 15 min poniżej 70.",
+    "hyposHint": "Epizody co najmniej 15\u00a0min poniżej 70.",
     "hba1c": "Ostatnie HbA1c: {{v}}% ({{date}})",
     "agpH": "Profil doby (AGP)",
     "agpP": "Mediana i zakresy 25–75% oraz 5–95% dla każdej pół godziny doby.",
@@ -892,7 +889,7 @@
       "high_time": "Najwyżej zwykle około {{time}} (mediana {{value}}).",
       "breakfast_high": "Poranki powyżej zakresu w {{days}} z {{total}} dni.",
       "meal_rise": "{{part}}: cukier rośnie po posiłku średnio o {{rise}}.",
-      "cv_high": "Duża zmienność cukru (CV {{cv}}%) – cel ≤ 36%.",
+      "cv_high": "Duża zmienność cukru (CV {{cv}}%) – cel ≤\u00a036%.",
       "good": "Dobry okres: {{tir}}% czasu w zakresie, bez sygnałów ostrzegawczych."
     },
     "parts": {
@@ -905,5 +902,22 @@
     "openPanel": "Pełny raport w panelu WWW",
     "noPlan": "Raport nie jest w planie tej osoby.",
     "emptyDays": "Dni bez odczytów: {{n}}"
+  },
+  "language": {
+    "title": "Język",
+    "lead": "Aplikacja zmienia się od razu i zapamiętuje wybór.",
+    "phone": "Język telefonu",
+    "phoneSub": "Teraz: {{name}}",
+    "phoneOther": "Telefon ma język, którego aplikacja jeszcze nie ma – wtedy angielski.",
+    "phoneShort": "Jak w telefonie ({{name}})",
+    "names": {
+      "pl": "polski",
+      "en": "angielski",
+      "de": "niemiecki"
+    },
+    "systemHint": "Od Androida 13 to ten sam wybór co w ustawieniach telefonu: Aplikacje › GlucareHub › Język.",
+    "ownerAlarms": "Treść alarmów (powiadomienia, SMS, Telegram) tworzy serwer w języku konta, a dla osób z listy odbiorców – w języku ustawionym przy nich w panelu WWW.",
+    "caregiverAlarms": "Alarmy na tym telefonie, SMS i Telegram przychodzą w tym samym języku.",
+    "alarmsNotSaved": "Język aplikacji zmieniony, ale serwer nie zapisał języka alarmów ({{code}}). Spróbuj ponownie."
   }
 }

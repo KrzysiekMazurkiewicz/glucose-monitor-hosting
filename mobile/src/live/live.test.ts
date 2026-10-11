@@ -32,6 +32,9 @@ function fakeNative(status: Partial<LiveNativeStatus> = {}, pushToken: string | 
     openFullScreenSettings: jest.fn(() => true),
     openAlarmChannelSettings: jest.fn(() => true),
     clearAlarms: jest.fn(() => void calls.push('clearAlarms')),
+    appLanguage: () => '',
+    setAppLanguage: jest.fn(() => true),
+    systemLanguage: () => 'pl-PL',
   };
 }
 
@@ -54,12 +57,15 @@ describe('nativeStrings', () => {
     expect(s.rules.urgent_low).toBe(i18n.t('rule.urgent_low'));
     await i18n.changeLanguage('en');
     expect(JSON.parse(nativeStrings(i18n.t)).channelName).toBe('Live glucose');
+    await i18n.changeLanguage('de');
+    expect(JSON.parse(nativeStrings(i18n.t)).channelName).toBe('Zucker live');
     await i18n.changeLanguage('pl');
   });
 
   it('język aplikacji → znacznik języka do liczb (przecinek po polsku)', () => {
     expect(localeTag('pl')).toBe('pl-PL');
     expect(localeTag('en')).toBe('en-GB');
+    expect(localeTag('de')).toBe('de-DE');
   });
 });
 
