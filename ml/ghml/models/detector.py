@@ -253,13 +253,27 @@ def predict(model: Detector, data: Data, idx: np.ndarray) -> np.ndarray:
     return np.concatenate(out).astype(np.float32) if out else np.zeros((0, OUT), dtype=np.float32)
 
 
+def predict_array(model: Detector, W: np.ndarray, idx: np.ndarray, device: str) -> np.ndarray:
+    """Jak `predict`, ale okna z tablicy numpy (np. przeliczone w teście „telefon offline”), wiersze `idx`."""
+    model.eval()
+    out = []
+    with torch.no_grad():
+        for i in range(0, idx.size, 8192):
+            x = torch.from_numpy(np.ascontiguousarray(W[idx[i:i + 8192]], dtype=np.float32)).to(device)
+            reg, logits = model(x)
+            out.append(torch.cat([logits, reg], 1).cpu().numpy())
+    return np.concatenate(out).astype(np.float32) if out else np.zeros((0, OUT), dtype=np.float32)
+
+
 def task_file(out_dir: Path, mode: str, period: str, seed: int) -> Path:
     return out_dir / f"{mode}-{period}-{seed}.npz"
 
 
 def run_tasks(arr: dict, job: dict, log=print) -> int:
     """Zadania z `job["zadania"]` ({okres, ziarno, tryb, epoki}); wynik każdego w osobnym pliku w `job["wyjscie"]`
-    (pominięcie gotowych, więc przerwane uczenie wznawia się od następnego zadania)."""
+    (pominięcie gotowych, więc przerwane uczenie wznawia się od następnego zadania). `job["okna_dodatkowe"]` ({nazwa: plik
+    okien tego samego kształtu}): wyjścia także na tych oknach (`pred_<nazwa>`); `job["zapisz_wagi"]`: state_dict obok
+    wyniku (`.pt`, ładowanie wyłącznie z weights_only=True)."""
     device, cfg = job["urzadzenie"], dict(CFG, **job.get("konfiguracja", {}))
     cfg["dil"] = tuple(cfg["dil"])
     torch.set_num_threads(int(job["watki"]))
@@ -272,6 +286,7 @@ def run_tasks(arr: dict, job: dict, log=print) -> int:
         return 0
     t0 = time.time()
     data = Data(np.load(job["okna"]), arr["Yr"], arr["Mr"], arr["Yc"], arr["Mc"], device)
+    extra = {k: np.load(v, mmap_mode="r") for k, v in job.get("okna_dodatkowe", {}).items()}
     log(f"    detektor: dane na {device} w {time.time() - t0:.0f} s; zadań {len(todo)}")
     for z in todo:
         i, seed, mode, epochs = z["okres"], int(z["ziarno"]), z["tryb"], int(z["epoki"])
@@ -287,7 +302,10 @@ def run_tasks(arr: dict, job: dict, log=print) -> int:
                "cfg": json.dumps({k: list(v) if isinstance(v, tuple) else v for k, v in cfg.items()})}  # fmt: skip
         if va is not None:
             res |= {"val_idx": va, "val_pred": predict(model, data, va), "n_val": va.size}
+        res |= {f"pred_{k}": predict_array(model, W, pm, device) for k, W in extra.items()}
         path = task_file(out_dir, mode, names[i], seed)
+        if job.get("zapisz_wagi"):
+            torch.save(model.state_dict(), path.with_suffix(".pt"))
         tmp = path.with_suffix(".tmp.npz")
         np.savez(tmp, **res)
         tmp.rename(path)

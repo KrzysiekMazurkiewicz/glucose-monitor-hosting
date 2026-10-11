@@ -309,6 +309,178 @@ def run(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     return out
 
 
+# --- test „telefon offline” (PLAN 2.3, 12.2) ------------------------------------------------------------------------------
+
+def lgbm_refit(B: dict, conf: dict, st: dict, idx: list[int], X_alt: dict, out: Path, log=print) -> dict:
+    """A (P10 za 30 min) i K w wersji douczonej (ten sam przepis co w etapie E) dla okresów `idx` i wszystkich ziaren:
+    wyjścia na zbiorze bazowym i na zbiorach `X_alt`; modele zapisane jako tekst LightGBM (do zamrożenia, etap H)."""
+    from ghml.models import forecast
+
+    out.mkdir(parents=True, exist_ok=True)
+    ds, X, M = B["ds"], B["X"], B["masks"]
+    y30 = ds["y_d30"].to_numpy(float)
+    ok30 = ds["wiersz_treningowy_45"].to_numpy(bool) & np.isfinite(y30)
+    k_col, k_mask = sd.k_target(conf)
+    yk = ds[k_col].to_numpy(float)
+    okk = ds[k_mask].to_numpy(bool) & np.isfinite(yk)
+    res = {}
+    for i in idx:
+        pm = np.flatnonzero(M["pred"][i])
+        for s in B["seeds"]:
+            path = out / f"{B['names'][i]}-{s}.npz"
+            if not path.exists():
+                r = {"pred_idx": pm}
+                for head, y, ok, ov in (("p10_30", y30, ok30, conf["A"]), (forecast.CLASSIFIER[0], yk, okk, conf["K"])):
+                    m, _secs = forecast.fit_rounds(X, y, np.flatnonzero(M["full"][i] & ok), head, s, B["threads"], st["N"][head], ov)
+                    r[head] = forecast.predict(m, X, pm)
+                    for k, Xa in X_alt.items():
+                        r[f"{head}_{k}"] = forecast.predict(m, Xa, pm)
+                    (out / f"{B['names'][i]}-{s}-{head}.txt").write_text(m.model_to_string())
+                tmp = path.with_suffix(".tmp.npz")
+                np.savez(tmp, **r)
+                tmp.rename(path)
+                log(f"    LightGBM douczona {B['names'][i]} ziarno {s}: gotowe")
+            res[(i, s)] = dict(np.load(path))
+    return res
+
+
+def offline_scores(G: dict, idx: list[int], lg: dict, b_dir: Path, cgm: np.ndarray, b3: np.ndarray, key: str) -> dict:
+    """Wyniki zespołu (5 ziaren) w wierszach przewidywania okresów `idx` z wyjść `key` ("" = dane bazowe), po mapach Platta
+    wersji douczonej z etapu E; poza tymi wierszami wyniki poza próbą z etapu E. Bez świeżego odczytu CGM: brak wyniku."""
+    from ghml.models import platt
+
+    B, res, n = G["B"], G["res"], G["n_seeds"]
+    out = {"A": res["wynik"]["A"][n].copy(), "K": res["wynik"]["K"][n].copy(), "B": res["wynik"]["B"][n].copy(),
+           "B_on": res["utrzymanie"]["B"][n].copy(), "b3_uls": b3}  # fmt: skip
+    sfx = f"_{key}" if key else ""
+    for i in idx:
+        name = B["names"][i]
+        pm = np.flatnonzero(B["masks"]["pred"][i])
+        fresh = np.isfinite(cgm[pm])
+        p10 = np.mean([lg[(i, s)][f"p10_30{sfx}"] for s in B["seeds"]], axis=0)
+        out["A"][pm] = -(cgm[pm] + 50.0 * p10)
+        kr = np.mean([lg[(i, s)][f"p_z1{sfx}"] for s in B["seeds"]], axis=0)
+        a_, b_ = res["platt"]["K"][name]["zespol"]
+        out["K"][pm] = np.where(fresh, platt.apply(kr, a_, b_), np.nan)
+        logits = np.mean([np.load(sd.task_path(b_dir, "douczona", name, s))[f"pred{sfx}"][:, : len(sd.H_LABELS)].astype(float) for s in B["seeds"]], axis=0)
+        s_raw, son_raw = sd.detector_scores(logits)
+        a_, b_ = res["platt"]["B"][name]["zespol"]
+        out["B"][pm] = np.where(fresh, platt.apply(s_raw, a_, b_), np.nan)
+        out["B_on"][pm] = np.where(fresh, platt.apply(son_raw, a_, b_), np.nan)
+    return out
+
+
+def run_offline(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
+    """Test „telefon offline” na fałdach czystych: modele w wersji douczonej uczone od nowa tym samym przepisem (powtarzalność
+    sprawdzona względem etapu E, wagi zapisane), wyjścia na danych z opóźnionym `known_at` (ghml/offline.py), progi z reguły
+    na danych bazowych (jak w produkcji), alarm B0-rodzina też z opóźnionych odczytów."""
+    from ghml import offline
+    from ghml.models import tcn_run
+
+    t0 = time.time()
+    G = setup(person, data_root, log)
+    S, B = G["S"], G["B"]
+    clean = [f for f in S["folds"] if S["levels"][f] == "czyste"]
+    idx = [B["names"].index(f) for f in clean]
+    rows = np.flatnonzero(B["masks"]["pred"][idx].any(axis=0))
+    st = sd.stars(B, G["rdir"])
+    out_dir = B["pdir"] / "cache" / f"etap-g-offline-{G['rdir'].name}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    win = sd.windows(B, lambda: S["prep"], log)
+    ds = B["ds"]
+    rules = {"urgent_low": S["cfg"]["b0_rodzina"]["urgent_low"], "low": S["cfg"]["b0_rodzina"]["low"]}
+    data = {}
+    for name, scen in offline.SCENARIOS.items():
+        prep_off, info = offline.delayed(S["prep"], scen)
+        wpath = out_dir / f"okna-{name}.npy"
+        d = offline.recompute(prep_off, S["ctx"].t, rows, B["scale"], sd.forecast.FEATURES, B["X"], ds["cgm"].to_numpy(float), ds["slope15"].to_numpy(float),
+                              str(win), str(wpath))  # fmt: skip
+        d |= {"info": info, "okna": wpath, "ctx": offline.b0_context(S["ctx"], prep_off, int(ds["t"].min()), S["dev_end"], rules)}
+        data[name] = d
+        log(f"  scenariusz {name}: {info['opoznione_dokumenty']} opóźnionych dokumentów w {info['godziny_z_opoznieniem']} godzinach ({time.time() - t0:.0f} s)")
+    tasks = [{"okres": i, "ziarno": s, "tryb": "douczona", "epoki": st["E"]} for i in idx for s in B["seeds"]]
+    extra = {"zadania": tasks, "okna": str(win), "wyjscie": str(out_dir / "B"), "watki": B["threads"], "skala_cgm": B["scale"]["cgm"][1],
+             "konfiguracja": G["conf"]["B"], "okna_dodatkowe": {k: str(v["okna"]) for k, v in data.items()}, "zapisz_wagi": True}  # fmt: skip
+    proc = tcn_run.start("detektor", sd.detector_inputs(B), B["per"], out_dir / "praca", extra=extra)
+    try:
+        lg = lgbm_refit(B, G["conf"], st, idx, {k: v["X"] for k, v in data.items()}, out_dir / "A", log)
+        tcn_run.finish(proc, out_dir / "praca", "detektor")
+    except BaseException:
+        proc.terminate()
+        proc.wait()
+        raise
+    log(f"  modele douczone: {time.time() - t0:.0f} s")
+    # powtarzalność: ponowne uczenie tym samym przepisem daje te same wyjścia co w etapie E
+    rep = {"A": 0.0, "K": 0.0, "B": 0.0}
+    for i in idx:
+        for s in B["seeds"]:
+            e_a = np.load(sd.task_path(G["rdir"] / "A", "douczona", B["names"][i], s))["pred"]
+            e_b = np.load(sd.task_path(G["rdir"] / "B", "douczona", B["names"][i], s))["pred"]
+            n_b = np.load(sd.task_path(out_dir / "B", "douczona", B["names"][i], s))["pred"]
+            rep["A"] = max(rep["A"], float(np.nanmax(np.abs(e_a[:, 0] - lg[(i, s)]["p10_30"]))))
+            rep["K"] = max(rep["K"], float(np.nanmax(np.abs(e_a[:, len(sd.A_HEADS)] - lg[(i, s)]["p_z1"]))))
+            rep["B"] = max(rep["B"], float(np.nanmax(np.abs(e_b - n_b))))
+    sims = {m: simulate(G, m, clean) for m in POLICIES}
+    epf, levels = S["epf"], S["epf"]["poziom"].to_numpy()
+    mask = levels == "czyste"
+    night = epf["noc"].to_numpy(bool)
+    base_b3 = S["scores"]["b3_uls"].to_numpy()
+    check = offline_scores(G, idx, lg, out_dir / "B", ds["cgm"].to_numpy(float), base_b3, "")
+    rep_scores = {m: float(np.nanmax(np.abs(check[m][rows] - scores(G, m)[0][rows]))) for m in MODELS}
+    out: dict = {"osoba": person, "faldy": clean, "epizody": int(mask.sum()), "powtarzalnosc_wyjsc": rep, "powtarzalnosc_wynikow": rep_scores,
+                 "scenariusze": {}, "bazowo": {}}  # fmt: skip
+    for m in POLICIES:
+        s_ = sf.summarize(S, epf, sims[m], sims["b3_uls"], clean, mask, G["budgets"], sf.KIND[m] == "mgdl")
+        out["bazowo"][m] = {k: s_[k] for k in ("ostrzezone", "ostrzezone_dzien", "ostrzezone_noc", "wyprzedzenie_min", "falszywe_dzien_na_dobe",
+                                               "falszywe_noc_na_tydzien")} | {"roznica": (s_.get("roznica_b3_uls") or {}).get("razem")}  # fmt: skip
+    for key, d in data.items():
+        sc_k = offline_scores(G, idx, lg, out_dir / "B", d["cgm"], d["b3_uls"], key)
+        res_k = {}
+        for m in POLICIES:
+            r = thr.evaluate_rule(d["ctx"], sims[m]["_tab"], sc_k[m], sims[m]["_th"], S["month"], epf, *G["budgets"], kind=sf.KIND[m], cost=ev.COST,
+                                  score_on=sc_k["B_on"] if m == "B" else None)  # fmt: skip
+            res_k[m] = r
+        sc_out = {"opis": offline.SCENARIOS[key]["opis"], "dane": d["info"], "polityki": {}}
+        for m in POLICIES:
+            s_ = sf.summarize(S, epf, res_k[m], res_k["b3_uls"], clean, mask, G["budgets"], sf.KIND[m] == "mgdl")
+            changed = int((mask & (res_k[m]["_leads"] != sims[m]["_leads"])).sum())
+            sc_out["polityki"][m] = {k: s_[k] for k in ("ostrzezone", "ostrzezone_dzien", "ostrzezone_noc", "wyprzedzenie_min", "falszywe_dzien_na_dobe",
+                                                        "falszywe_noc_na_tydzien")} | {"roznica": (s_.get("roznica_b3_uls") or {}).get("razem"),
+                                                                                         "epizody_zmienione": changed}  # fmt: skip
+        out["scenariusze"][key] = sc_out
+        log(f"  ocena {key}: {time.time() - t0:.0f} s")
+    out["czas_s"] = round(time.time() - t0)
+    return out
+
+
+def write_offline(res: dict, pdir: Path) -> Path:
+    wdir = pdir / "wyniki"
+    (wdir / "etap-g-offline.json").write_text(json.dumps(res, ensure_ascii=False, indent=1, default=float) + "\n", encoding="utf-8")
+    w = [f"# Etap G: test „telefon offline” ({res['osoba']})\n"]
+    rp, rs = res["powtarzalnosc_wyjsc"], res["powtarzalnosc_wynikow"]
+    w.append(f"Fałdy czyste ({', '.join(res['faldy'])}), {res['epizody']} epizodów. Modele w wersji douczonej uczone od nowa tym samym przepisem; największa "
+             f"różnica wyjść względem etapu E: A {rp['A']:.2g}, K {rp['K']:.2g}, B {rp['B']:.2g}; wyników po mapie Platta: "
+             + ", ".join(f"{m} {v:.2g}" for m, v in rs.items()) + ". Progi z reguły na danych bazowych (jak w produkcji); alarm B0-rodzina z opóźnionych "
+             "odczytów. Etykiety i klasy alarmów bez zmian.\n")  # fmt: skip
+    rows = []
+    for m in POLICIES:
+        b = res["bazowo"][m]
+        rows.append([SHORT[m], "bazowo", fpct(b["ostrzezone"], 0), fpct(b["ostrzezone_dzien"], 0), fpct(b["ostrzezone_noc"], 0), fnum(b["wyprzedzenie_min"], 1),
+                     _ci(b["roznica"]) if m != "b3_uls" else "0", fnum(b["falszywe_dzien_na_dobe"], 2), fnum(b["falszywe_noc_na_tydzien"], 2), ""])  # fmt: skip
+        for key, sc_ in res["scenariusze"].items():
+            x = sc_["polityki"][m]
+            rows.append([SHORT[m], key, fpct(x["ostrzezone"], 0), fpct(x["ostrzezone_dzien"], 0), fpct(x["ostrzezone_noc"], 0), fnum(x["wyprzedzenie_min"], 1),
+                         _ci(x["roznica"]) if m != "b3_uls" else "0", fnum(x["falszywe_dzien_na_dobe"], 2), fnum(x["falszywe_noc_na_tydzien"], 2),
+                         x["epizody_zmienione"]])  # fmt: skip
+    w.append("Scenariusze: " + "; ".join(f"{k}: {v['opis']} ({v['dane']['opoznione_dokumenty']} dokumentów w {v['dane']['godziny_z_opoznieniem']} godzinach)"
+                                         for k, v in res["scenariusze"].items()) + ".\n")  # fmt: skip
+    w.append(md_table(["polityka", "dane", "ostrz.", "dzień", "noc", "wyprz. (min)", "różnica wobec P_darmowa", "fałsz. dzień/dobę", "fałsz. noc/tydz.",
+                       "epizody ze zmianą"], rows))  # fmt: skip
+    w.append(f"Czas: {res['czas_s']} s.\n")
+    (wdir / "etap-g-offline.md").write_text("\n".join(w) + "\n", encoding="utf-8")
+    return wdir / "etap-g-offline.md"
+
+
 def _ci(d: dict | None) -> str:
     return "–" if not d else f"{fnum(d['roznica_min'], 1)} [{fnum(d['ci'][0], 1)}; {fnum(d['ci'][1], 1)}]"
 
@@ -408,7 +580,12 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--osoba", required=True)
     ap.add_argument("--dane", type=Path, default=DATA_ROOT)
+    ap.add_argument("--offline", action="store_true", help="test „telefon offline” (modele douczane od nowa, wagi zapisane)")
     args = ap.parse_args(argv)
+    if args.offline:
+        res = run_offline(args.osoba, args.dane)
+        print(f"Gotowe: {write_offline(res, args.dane / args.osoba)} ({res['czas_s']} s)")
+        return 0
     res = run(args.osoba, args.dane)
     print(f"Gotowe: {write(res, args.dane / args.osoba)} ({res['czas_s']} s)")
     return 0
