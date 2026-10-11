@@ -26,6 +26,8 @@ export interface Principal {
   via?: 'web' | 'app';
   /** telefon (app_devices.id) przy `via: 'app'` */
   deviceId?: string;
+  /** telefon opiekuna sparowany kodem (plan-mobile.md B8): odbiorca alarmów, którym jest; taka sesja ma tylko /v1/app/* i /v1/care/* (bez /v1/me*) */
+  caregiver?: { recipientId: string };
 }
 
 const DUMMY_HASH = '$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyZm8'; // wyrównanie czasu przy nieistniejącym koncie

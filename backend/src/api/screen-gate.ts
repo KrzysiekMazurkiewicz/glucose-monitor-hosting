@@ -162,6 +162,8 @@ export const SCREEN_ROUTES: Readonly<Record<string, ScreenRoute>> = {
   'POST /v1/me/alerts/telegram/link': { open: RECIPIENTS },
   'POST /v1/me/alerts/recipients': { open: RECIPIENTS },
   'POST /v1/me/alerts/recipients/:id/channels': { open: RECIPIENTS },
+  'POST /v1/me/alerts/recipients/:id/app-pairing': { open: `${RECIPIENTS}; telefon opiekuna to kanał odbiorcy (B8)` },
+  'DELETE /v1/me/alerts/recipients/:id/app-pairing': { open: 'odwołanie kodu parowania: zawsze' },
   'PATCH /v1/me/alerts/recipients/:id/channels/:channelId': { open: RECIPIENTS },
   'DELETE /v1/me/alerts/recipients/:id/channels/:channelId': { open: RECIPIENTS },
   'POST /v1/me/alerts/recipients/:id/channels/:channelId/verify': { open: RECIPIENTS },
@@ -243,6 +245,21 @@ async function assertAccountScreen(db: Queryable, accountId: string, screens: Sc
   )).rows;
   for (const p of people) if (await hasAnyScreen(db, p.id, screens, now)) return;
   if (people[0]) await assertScreenEntitled(db, people[0].id, screens[0], now);
+}
+
+/**
+ * Trasy telefonu opiekuna (/v1/care/*, plan-mobile.md B8): ten sam ekran planu co odpowiadająca trasa właściciela. Opiekun widzi wszystkie osoby konta,
+ * więc jak trasa konta – wystarczy jedna osoba z ekranem. Trasa bez wpisu nie ma bramki: cukier jak ekran Start, alarmy jak odczyt Powiadomień
+ * (GET /v1/me/glucose i /v1/me/alerts są `open`), „kim jestem” i język własnych alarmów to ustawienia samego opiekuna.
+ */
+export const CARE_SCREENS: Record<string, Screens> = { 'GET /v1/care/shifts': ['shifts'] };
+
+/** preHandler zakresu tras opiekuna: decyzja z `CARE_SCREENS` */
+export function careScreenGate(ctx: Ctx) {
+  return async (req: FastifyRequest): Promise<void> => {
+    const screens = CARE_SCREENS[`${req.method === 'HEAD' ? 'GET' : req.method} ${req.routeOptions.url ?? ''}`];
+    if (screens) await assertAccountScreen(ctx.db, principalOf(req).accountId, screens, ctx.clock.now());
+  };
 }
 
 /** preHandler zakresu tras klienta: decyzja z `SCREEN_ROUTES` (HEAD jak GET – Fastify wystawia HEAD dla każdej trasy GET) */

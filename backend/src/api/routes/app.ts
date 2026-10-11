@@ -41,15 +41,17 @@ export async function registerAppRoutes(app: FastifyInstance, ctx: Ctx) {
     await revokeLiveToken(ctx, deviceOf(req));
     return reply.status(204).send();
   });
-  // alarmy na telefonie (B6/B7): alarm testowy tylko na push właściciela i „Zajmuję się” / „Drzemka” / „Cofnij” z ekranu alarmu w aplikacji
+  // alarmy na telefonie (B6/B7): alarm testowy tylko na push odbiorcy tego telefonu i „Zajmuję się” / „Drzemka” / „Cofnij” z ekranu alarmu w aplikacji
   app.post('/v1/app/device/test-alarm', async (req, reply) => {
     const deviceId = deviceOf(req);
     return reply.status(202).send(await sendPhoneTestAlarm(ctx, principalOf(req).accountId, deviceId));
   });
+  // telefon opiekuna (B8): kliknięcie podpisane jego odbiorcą, nie właścicielem
   app.post<{ Params: { id: string } }>('/v1/app/alerts/:id/act', async (req, reply) => {
     deviceOf(req);
     reply.header('cache-control', 'no-store');
-    return actFromApp(ctx, principalOf(req).accountId, req.params.id, appAlertAct.parse(req.body ?? {}).action);
+    const p = principalOf(req);
+    return actFromApp(ctx, p.accountId, req.params.id, appAlertAct.parse(req.body ?? {}).action, p.caregiver?.recipientId ?? null);
   });
 }
 

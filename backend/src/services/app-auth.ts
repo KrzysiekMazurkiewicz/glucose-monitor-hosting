@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import jwt from 'jsonwebtoken';
 import type { Ctx } from '../ctx.js';
 import { withTx, type Queryable } from '../db.js';
-import { ensurePushChannel } from './alert-channels.js';
+import { ensureCaregiverPushChannel, ensurePushChannel } from './alert-channels.js';
 import { audit } from './audit.js';
 import { checkCustomerPassword, type Principal } from './auth.js';
 import { ProblemError } from './errors.js';
@@ -14,12 +14,16 @@ import { ProblemError } from './errors.js';
  * Każde odświeżenie wymienia token odświeżania. Poprzedni działa jeszcze 24 h (zgubiona odpowiedź albo dwa równoległe odświeżenia nie mogą odłączyć
  * telefonu, bo telefon bez sesji nie dostanie alarmu); starszy niż poprzedni = ponowne użycie wykradzionego tokenu → telefon odłączony.
  * Wylogowanie w przeglądarce (token_version) telefonów nie rusza; wylogowanie telefonu rusza tylko ten telefon.
+ * Telefon opiekuna (B8, app-pairing.ts) to ten sam wiersz z rolą `caregiver` i odbiorcą alarmów (`recipient_id`): sesja bez hasła, z kodu od właściciela,
+ * z dłuższym tokenem odświeżania (babcia nie musi otwierać aplikacji co kwartał, żeby alarmy dalej dzwoniły) i bez dostępu do /v1/me* (tylko /v1/app/*, /v1/care/*).
  */
 
 export const APP_ACCESS_PREFIX = 'gha1.';
 export const APP_REFRESH_PREFIX = 'ghr1.';
 export const APP_ACCESS_TTL_SEC = 15 * 60;
 export const APP_REFRESH_TTL_DAYS = 90;
+/** telefon opiekuna: rok od ostatniego użycia (alarmy dzwonią tylko na telefonie z żywą sesją, a opiekun może latami nie otwierać aplikacji) */
+export const APP_CAREGIVER_REFRESH_TTL_DAYS = 365;
 export const APP_REFRESH_GRACE_HOURS = 24;
 /** najwyżej tyle telefonów właściciela naraz; nadmiar to 409, nigdy ciche odłączenie (odłączony telefon nie dostałby alarmu) */
 export const APP_OWNER_DEVICE_LIMIT = 10;
@@ -47,6 +51,8 @@ export interface AppSession {
 export interface AppDeviceView {
   id: string;
   role: 'owner' | 'caregiver';
+  /** telefon opiekuna: odbiorca alarmów, którym jest (null u właściciela) */
+  recipientId: string | null;
   platform: 'android' | 'ios';
   appId: string;
   label: string | null;
@@ -73,6 +79,7 @@ function issueAccess(ctx: Ctx, accountId: string, deviceId: string, role: 'owner
 }
 
 const newRefresh = (deviceId: string) => `${APP_REFRESH_PREFIX}${deviceId}.${randomBytes(32).toString('base64url')}`;
+const refreshTtlMs = (role: 'owner' | 'caregiver') => (role === 'caregiver' ? APP_CAREGIVER_REFRESH_TTL_DAYS : APP_REFRESH_TTL_DAYS) * 86_400_000;
 
 function sessionOf(ctx: Ctx, row: { id: string; account_id: string; role: 'owner' | 'caregiver' }, refresh: string, refreshExpiresAt: Date): AppSession {
   const access = issueAccess(ctx, row.account_id, row.id, row.role);
@@ -89,24 +96,38 @@ export async function appLogin(ctx: Ctx, email: string, password: string, device
   const now = ctx.clock.now();
   return withTx(ctx.db, async (tx) => {
     await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [a.id]); // liczenie telefonów i wstawienie bez wyścigu
-    await tx.query(`UPDATE app_devices SET revoked_at=$2, revoked_reason='replaced', push_token=NULL WHERE install_id=$1 AND revoked_at IS NULL`, [device.installId, now]);
+    await replaceInstall(tx, device.installId, now);
     const live = Number((await tx.query(`SELECT count(*)::int AS n FROM app_devices WHERE account_id=$1 AND role='owner' AND revoked_at IS NULL`, [a.id])).rows[0].n);
     if (live >= APP_OWNER_DEVICE_LIMIT) {
       throw new ProblemError(409, 'device_limit_reached', `At most ${APP_OWNER_DEVICE_LIMIT} phones per account: disconnect one in Settings first`);
     }
-    const id = randomUUID();
-    const refresh = newRefresh(id);
-    const refreshExpiresAt = new Date(now.getTime() + APP_REFRESH_TTL_DAYS * 86_400_000);
-    await tx.query(
-      `INSERT INTO app_devices(id, account_id, role, install_id, platform, app_id, label, app_version, os_version, locale, auth_method, authenticated_at,
-                               refresh_hash, refresh_expires_at, created_at, last_seen_at)
-       VALUES ($1,$2,'owner',$3,$4,$5,$6,$7,$8,$9,'pwd',$10,$11,$12,$10,$10)`,
-      [id, a.id, device.installId, device.platform, device.appId, device.label ?? null, device.appVersion ?? null, device.osVersion ?? null, device.locale ?? null,
-        now, sha(refresh), refreshExpiresAt],
-    );
-    await audit(tx, now, { actorType: 'customer', actorId: a.id, action: 'customer.app_login', entityType: 'app_device', entityId: id, meta: { platform: device.platform } });
-    return sessionOf(ctx, { id, account_id: a.id, role: 'owner' }, refresh, refreshExpiresAt);
+    const session = await insertDevice(ctx, tx, { accountId: a.id, role: 'owner', recipientId: null, authMethod: 'pwd', device, now });
+    await audit(tx, now, { actorType: 'customer', actorId: a.id, action: 'customer.app_login', entityType: 'app_device', entityId: session.deviceId, meta: { platform: device.platform } });
+    return session;
   });
+}
+
+/** ta sama instalacja aplikacji loguje się albo paruje od nowa: jej poprzedni telefon (inne konto, inna rola) zostaje odłączony, zanim powstanie nowy */
+export async function replaceInstall(q: Queryable, installId: string, now: Date): Promise<void> {
+  await q.query(`UPDATE app_devices SET revoked_at=$2, revoked_reason='replaced', push_token=NULL WHERE install_id=$1 AND revoked_at IS NULL`, [installId, now]);
+}
+
+/** nowy telefon z sesją (logowanie hasłem właściciela albo parowanie opiekuna kodem); wołać w transakcji, po replaceInstall i sprawdzeniu limitu */
+export async function insertDevice(ctx: Ctx, q: Queryable, x: {
+  accountId: string; role: 'owner' | 'caregiver'; recipientId: string | null; authMethod: 'pwd' | 'pairing'; device: AppDeviceInput; now: Date;
+}): Promise<AppSession> {
+  const { device, now } = x;
+  const id = randomUUID();
+  const refresh = newRefresh(id);
+  const refreshExpiresAt = new Date(now.getTime() + refreshTtlMs(x.role));
+  await q.query(
+    `INSERT INTO app_devices(id, account_id, role, recipient_id, install_id, platform, app_id, label, app_version, os_version, locale, auth_method, authenticated_at,
+                             refresh_hash, refresh_expires_at, created_at, last_seen_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$13,$13)`,
+    [id, x.accountId, x.role, x.recipientId, device.installId, device.platform, device.appId, device.label ?? null, device.appVersion ?? null, device.osVersion ?? null,
+      device.locale ?? null, x.authMethod, now, sha(refresh), refreshExpiresAt],
+  );
+  return sessionOf(ctx, { id, account_id: x.accountId, role: x.role }, refresh, refreshExpiresAt);
 }
 
 /**
@@ -137,7 +158,7 @@ export async function appRefresh(ctx: Ctx, refreshToken: string): Promise<AppSes
       return { error: new ProblemError(401, 'session_revoked', 'This phone is signed out: sign in again') };
     }
     const refresh = newRefresh(d.id);
-    const refreshExpiresAt = new Date(now.getTime() + APP_REFRESH_TTL_DAYS * 86_400_000);
+    const refreshExpiresAt = new Date(now.getTime() + refreshTtlMs(d.role));
     // bieżący staje się poprzednim (także gdy przyszedł poprzedni: wtedy niewidziany przez telefon „bieżący” dostaje okres przejściowy)
     await tx.query(
       `UPDATE app_devices SET prev_refresh_hash=refresh_hash, prev_valid_until=$2, refresh_hash=$3, refresh_expires_at=$4, last_seen_at=$5 WHERE id=$1`,
@@ -174,6 +195,7 @@ export function appAccessSigned(ctx: { config: Pick<Ctx['config'], 'jwtSecret'>;
 /**
  * Token dostępu aplikacji (`Authorization: Bearer gha1.…`) → Principal. Działa niezależnie od SESSION_BEARER_ENABLED i bez CSRF (przeglądarka sama nie
  * dołączy nagłówka Authorization). Telefon odłączony albo konto usunięte → 401 `session_revoked`; zły albo przeterminowany token → 401 `invalid_token`.
+ * Telefon opiekuna dostaje `caregiver` (odbiorca alarmów, którym jest): zakresy w app.ts wpuszczają go tylko do /v1/app/* i /v1/care/*.
  */
 export async function authenticateApp(ctx: Ctx, token: string): Promise<Principal> {
   let claims: { sub?: unknown; sid?: unknown };
@@ -184,7 +206,7 @@ export async function authenticateApp(ctx: Ctx, token: string): Promise<Principa
   }
   if (typeof claims.sid !== 'string' || typeof claims.sub !== 'string') throw new ProblemError(401, 'invalid_token', 'Invalid or expired token');
   const d = (await ctx.db.query(
-    `SELECT d.id, d.account_id, d.revoked_at, d.last_seen_at, d.auth_method, d.authenticated_at, a.role, a.deleted_at
+    `SELECT d.id, d.account_id, d.revoked_at, d.last_seen_at, d.auth_method, d.authenticated_at, d.role AS device_role, d.recipient_id, a.role, a.deleted_at
        FROM app_devices d JOIN accounts a ON a.id=d.account_id WHERE d.id=$1`,
     [claims.sid],
   )).rows[0];
@@ -199,12 +221,13 @@ export async function authenticateApp(ctx: Ctx, token: string): Promise<Principa
     accountId: d.account_id, role: 'customer', otp: false,
     am: d.auth_method === 'pwd' ? 'pwd' : d.auth_method === 'email' ? 'email' : null,
     authAt: new Date(d.authenticated_at), via: 'app', deviceId: d.id,
+    ...(d.device_role === 'caregiver' && d.recipient_id ? { caregiver: { recipientId: d.recipient_id as string } } : {}),
   };
 }
 
 function view(d: Record<string, any>): AppDeviceView {
   return {
-    id: d.id, role: d.role, platform: d.platform, appId: d.app_id, label: d.label, appVersion: d.app_version, osVersion: d.os_version, locale: d.locale,
+    id: d.id, role: d.role, recipientId: d.recipient_id ?? null, platform: d.platform, appId: d.app_id, label: d.label, appVersion: d.app_version, osVersion: d.os_version, locale: d.locale,
     alarmsEnabled: d.alarms_enabled, pushTokenSet: !!d.push_token,
     createdAt: new Date(d.created_at).toISOString(), lastSeenAt: new Date(d.last_seen_at).toISOString(),
   };
@@ -227,7 +250,7 @@ export interface AppDevicePatch {
   alarmsEnabled?: boolean;
 }
 
-/** PUT /v1/app/device: dane telefonu i zgoda na alarmy (B6: włączenie zakłada kanał push właściciela); pola nieobecne zostają bez zmian */
+/** PUT /v1/app/device: dane telefonu i zgoda na alarmy (B6: włączenie zakłada kanał push właściciela, B8: telefon opiekuna – kanał push jego odbiorcy); pola nieobecne zostają bez zmian */
 export async function updateAppDevice(ctx: Ctx, deviceId: string, p: AppDevicePatch): Promise<AppDeviceView> {
   const sets: string[] = [];
   const vals: unknown[] = [deviceId];
@@ -241,11 +264,13 @@ export async function updateAppDevice(ctx: Ctx, deviceId: string, p: AppDevicePa
   if (sets.length) {
     // token push przenosi się z odłączonego wiersza na nowy (ten sam telefon po ponownym zalogowaniu): stary wiersz go nie trzyma
     if (p.pushToken) await ctx.db.query('UPDATE app_devices SET push_token=NULL WHERE push_token=$1 AND id<>$2', [p.pushToken, deviceId]);
-    const r = await ctx.db.query(`UPDATE app_devices SET ${sets.join(', ')} WHERE id=$1 AND revoked_at IS NULL RETURNING id, account_id, role`, vals);
-    const row = r.rows[0] as { id: string; account_id: string; role: 'owner' | 'caregiver' } | undefined;
+    const r = await ctx.db.query(`UPDATE app_devices SET ${sets.join(', ')} WHERE id=$1 AND revoked_at IS NULL RETURNING id, account_id, role, recipient_id`, vals);
+    const row = r.rows[0] as { id: string; account_id: string; role: 'owner' | 'caregiver'; recipient_id: string | null } | undefined;
     if (!row) throw new ProblemError(401, 'session_revoked', 'This phone is signed out: sign in again');
-    // alarmy na telefonie właściciela idą kanałem push właściciela (B6): włączenie zakłada go albo włącza z powrotem, jak zapis przeglądarki z push
+    // alarmy na telefonie właściciela idą kanałem push właściciela (B6): włączenie zakłada go albo włącza z powrotem, jak zapis przeglądarki z push;
+    // telefon opiekuna – kanałem push swojego odbiorcy (B8)
     if (p.alarmsEnabled && row.role === 'owner') await withTx(ctx.db, (tx) => ensurePushChannel(tx, row.account_id, ctx.clock.now()));
+    if (p.alarmsEnabled && row.role === 'caregiver' && row.recipient_id) await ensureCaregiverPushChannel(ctx.db, row.recipient_id, ctx.clock.now());
   }
   return getAppDevice(ctx, deviceId);
 }

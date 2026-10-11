@@ -159,6 +159,10 @@ export type ProblemCode =
   | 'device_not_found'
   /** 409 POST /v1/me/devices/:id/test: the phone has not registered for push (Firebase) yet – opening the app on it does that */
   | 'push_not_registered'
+  /** 409 POST /v1/me/alerts/recipients/:id/app-pairing: a code for the account owner (the owner signs in to the app with the password) */
+  | 'pairing_owner'
+  /** 409 POST /v1/me/alerts/recipients/:id/app-pairing: the person already has 3 phones with the app – disconnect one first */
+  | 'caregiver_phone_limit'
   | 'telegram_unavailable'
   | 'recipient_not_found'
   /** P15: 20 recipients per account / 6 channels per recipient / unknown channel / the alarm of an action token is gone */
@@ -2912,6 +2916,9 @@ export interface AppDeviceStatusDto {
   label: string | null;
   platform: 'android' | 'ios';
   role: 'owner' | 'caregiver';
+  /** a caregiver's phone (B8): the recipient it rings for and their name on the family list; null for the owner's phones; missing on servers before B8 */
+  recipientId?: string | null;
+  recipientName?: string | null;
   appVersion: string | null;
   osVersion: string | null;
   createdAt: string;
@@ -2938,6 +2945,13 @@ export interface AppDeviceStatusDto {
   widgets: number | null;
   /** the panel's test push: asked for (POST …/test), sent by the server (within ~15 s) */
   test: { requestedAt: string | null; sentAt: string | null };
+}
+/** POST /v1/me/alerts/recipients/:id/app-pairing – a one-time code for a caregiver's phone (second parent, grandmother), valid an hour */
+export interface AppPairingCodeDto {
+  recipientId: string;
+  /** XXXX-XXXX-XX, typed in the app under "I have a code from the family" */
+  code: string;
+  expiresAt: string;
 }
 export interface AppDevicesDto {
   /** the server's clock: the panel counts "how long ago" and the test's wait without the computer's clock error */

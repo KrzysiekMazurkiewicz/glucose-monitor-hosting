@@ -37,6 +37,7 @@ import { startSession } from '../session.js';
 import { enableNoDataAlarm, onboardingBody, onboardingView, updateOnboarding } from '../../services/onboarding.js';
 import { deletePushSubscription, pushSubscriptionBody, pushUnsubscribeBody, savePushSubscription } from '../../services/push.js';
 import { listAppDevices, requestAppDeviceTest, revokeAppDevice } from '../../services/app-devices.js';
+import { cancelPairingCode, issuePairingCode } from '../../services/app-pairing.js';
 
 /** no-store na KAŻDEJ odpowiedzi tras ICE (dane zdrowotne), także 401/403 z preHandlera i 429 z limitera (handler ich nie widzi) */
 const noStore: onSendHookHandler = (_req, reply, payload, done) => {
@@ -349,6 +350,15 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   app.patch<{ Params: { id: string; channelId: string } }>('/v1/me/alerts/recipients/:id/channels/:channelId', async (req) => updateChannel(ctx, principalOf(req).accountId, uuidParam(req.params.id), channelIdParam(req.params.channelId), channelPatch.parse(req.body ?? {})));
   app.delete<{ Params: { id: string; channelId: string } }>('/v1/me/alerts/recipients/:id/channels/:channelId', async (req, reply) => {
     await deleteChannel(ctx, principalOf(req).accountId, uuidParam(req.params.id), channelIdParam(req.params.channelId));
+    return reply.status(204).send();
+  });
+  // telefon opiekuna (plan-mobile.md B8): kod dla odbiorcy, który ten wpisze w aplikacji („Mam kod od rodziny”); kod tylko w tej odpowiedzi, nigdy w logu
+  app.post<{ Params: { id: string } }>('/v1/me/alerts/recipients/:id/app-pairing', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return reply.status(201).send(await issuePairingCode(ctx, principalOf(req).accountId, uuidParam(req.params.id)));
+  });
+  app.delete<{ Params: { id: string } }>('/v1/me/alerts/recipients/:id/app-pairing', async (req, reply) => {
+    await cancelPairingCode(ctx, principalOf(req).accountId, uuidParam(req.params.id));
     return reply.status(204).send();
   });
   // potwierdzenie adresu odbiorcy (AUD-006): kod z SMS-a i ponowne wysłanie linku / kodu; ostry limit per sesja (jak checkout) obok limitów w serwisie

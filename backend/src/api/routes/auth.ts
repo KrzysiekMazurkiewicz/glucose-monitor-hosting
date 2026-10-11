@@ -5,9 +5,10 @@ import {
 } from '../../services/auth.js';
 import { registrationLocale } from '../../i18n/locale-prefs.js';
 import { appLogin, appLogout, appRefresh } from '../../services/app-auth.js';
-import { adminLoginBody, appLoginBody, appRefreshBody, loginBody, magicLinkBody, magicVerifyBody, signupBody, verifyCodeBody } from '../schemas.js';
+import { pairCaregiver, previewPairing } from '../../services/app-pairing.js';
+import { adminLoginBody, appLoginBody, appPairBody, appPairCheckBody, appRefreshBody, loginBody, magicLinkBody, magicVerifyBody, signupBody, verifyCodeBody } from '../schemas.js';
 import { principalOf } from '../app.js';
-import { clearSessionCookies, issueCsrf, peekSessionAccount, startSession } from '../session.js';
+import { clearSessionCookies, issueCsrf, peekSessionAccount, resolvePrincipal, startSession } from '../session.js';
 import { accountLimiter, accountThrottle, bodyEmail } from '../account-throttle.js';
 import { ipKey, keyAddress } from '../rate-budgets.js';
 import { ProblemError } from '../../services/errors.js';
@@ -69,7 +70,9 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, require
     await resendEmailVerification(ctx, principalOf(req).accountId);
     return reply.status(202).send({ accepted: true });
   });
-  app.post('/v1/auth/logout', { preHandler: requireValidSession }, async (req, reply) => {
+  // każda ważna sesja, także telefon opiekuna (B8: requireValidSession go nie wpuszcza, a wylogować się musi móc)
+  const anySession = async (req: FastifyRequest) => { req.principal = await resolvePrincipal(ctx, req); };
+  app.post('/v1/auth/logout', { preHandler: anySession }, async (req, reply) => {
     const p = principalOf(req);
     // token aplikacji mobilnej: tylko ten telefon (B3a); przeglądarka: token_version+1 = wszystkie sesje przeglądarek konta, telefony zostają
     if (p.via === 'app' && p.deviceId) await appLogout(ctx, p.deviceId);
@@ -83,6 +86,17 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, require
     const b = appLoginBody.parse(req.body);
     reply.header('cache-control', 'no-store');
     return appLogin(ctx, b.email, b.password, b.device);
+  });
+  // telefon opiekuna (plan-mobile.md B8): kod od właściciela zamiast hasła – podgląd (czyja rodzina, jako kto) i połączenie; ostry limit per IP jak logowanie
+  // (kod ma 50 bitów i żyje godzinę: zgadywanie nie ma szans), błędny kod zawsze 404 `pairing_code_invalid`
+  app.post('/v1/app/pair/check', { config: strict }, async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return previewPairing(ctx, appPairCheckBody.parse(req.body).code);
+  });
+  app.post('/v1/app/pair', { config: strict }, async (req, reply) => {
+    const b = appPairBody.parse(req.body);
+    reply.header('cache-control', 'no-store');
+    return reply.status(201).send(await pairCaregiver(ctx, b.code, b.device));
   });
   // odświeżanie co ~15 min z każdego telefonu: osobny, wyższy limit per IP (rodzina za jednym NAT-em ma kilka telefonów)
   const refreshLimit = { rateLimit: { max: Math.max(60, rl.authMax), timeWindow: rl.strictWindow, keyGenerator: ipKey } };

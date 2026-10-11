@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { AlertChannelDto, AlertChannelKind, AlertDeliveryDto, AlertEventDto, AlertHistoryDto, AlertPersonDto, AlertRecipientDto, AlertRuleDto, AlertsDto, AppDeviceStatusDto, AppDevicesDto, ProblemDetails } from '@/api/types';
+import type { AlertChannelDto, AlertChannelKind, AlertDeliveryDto, AlertEventDto, AlertHistoryDto, AlertPersonDto, AlertRecipientDto, AlertRuleDto, AlertsDto, AppDeviceStatusDto, AppDevicesDto, AppPairingCodeDto, ProblemDetails } from '@/api/types';
 import { currentPushSubscription, pushSupport, subscribePush, unsubscribePush } from '@/lib/push';
 import { Input } from '@/components/ui/input';
 import { useLive } from '@/components/Live';
@@ -30,7 +30,8 @@ import { fill } from './text';
  * Opieka › Powiadomienia – GET/PUT /v1/me/alerts, POST /v1/me/alerts/test, POST /v1/me/alerts/telegram/link, the recipients
  * (POST /v1/me/alerts/recipients, PATCH/DELETE …/:id) with their channels (POST/PATCH/DELETE …/:id/channels, P15: Telegram, SMS, push,
  * e-mail), push of this device (PUT/DELETE /v1/me/push-subscriptions: the owner's devices are the one push channel), phones with the GlucareHub app
- * (GET /v1/me/devices, POST …/:id/test, DELETE …/:id). Rules of the person (safety rules free and through quiet hours), each with
+ * (GET /v1/me/devices, POST …/:id/test, DELETE …/:id) and a code for the own phone of another person (POST/DELETE …/recipients/:id/app-pairing, B8:
+ * second parent, grandmother – their phone rings for alarms). Rules of the person (safety rules free and through quiet hours), each with
  * its threshold and channels; quiet hours, a test and the history with deliveries per channel. The orchestrator evaluates and sends –
  * an extra to the CGM app alarms. An e-mail or SMS of a recipient gets alarms only once the address is confirmed (AUD-006): the list says what each such channel waits for,
  * sends the request again (…/channels/:id/resend) and takes the code from the confirmation SMS (…/channels/:id/verify).
@@ -494,6 +495,78 @@ function RemoveConfirm({ A, title, body, go, onCancel, onGo }: { A: AlertsText; 
 /* ------------------------------------------------------------------ phones with the app */
 
 /** the list with the server's clock minus the computer's (`offset`), taken when it arrives */
+/**
+ * A code for the own phone of a person on the list (plan-mobile.md B8; owner's request 11.10.2026: second parent, grandmother): the code is created when the
+ * panel opens, typed in the app under "I have a code from the family" and works once, for an hour. While it is open the panel asks every 5 s whether a new phone
+ * of this person connected (GET /v1/me/devices) and then closes itself.
+ */
+function PhonePairing({ A, r, lang, onClose, onJoined }: { A: AlertsText; r: AlertRecipientDto; lang: string; onClose: () => void; onJoined: () => void }) {
+  const P = A.pairPhone;
+  const api = useApi();
+  const { toast } = useLive();
+  const { busy, problem, run } = useRun();
+  // the code is created when the panel opens and again with "New code"; the phones known before it tell the new one apart
+  const pairing = useAsync<{ code: AppPairingCodeDto; known: Set<string> }>(async () => {
+    const before = await api.listAppDevices().catch(() => null);
+    const code = await api.createAppPairing(r.id);
+    return { code, known: new Set((before?.items ?? []).map((d) => d.id)) };
+  }, [api, r.id]);
+  const [now, setNow] = useState(() => Date.now());
+  const open = pairing.status === 'success' ? pairing.data : null;
+  const expired = !!open && Date.parse(open.code.expiresAt) <= now;
+  useEffect(() => {
+    if (!open || expired) return;
+    const id = window.setInterval(() => {
+      setNow(Date.now());
+      void api.listAppDevices().then((list) => {
+        const joined = list.items.find((d) => d.recipientId === r.id && !open.known.has(d.id));
+        if (!joined) return;
+        toast(fill(P.joined, { name: joined.label ?? r.name }));
+        onJoined();
+      }, () => undefined);
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [api, open, expired, r.id, r.name, P.joined, toast, onJoined]);
+  const cancel = () => run(async () => {
+    await api.cancelAppPairing(r.id);
+    onClose();
+  });
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(P.copied);
+    } catch { /* no clipboard: the code is on screen */ }
+  }
+  const time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const live = open && !expired ? open.code : null;
+
+  return (
+    <div className="flex flex-col gap-3 rounded-2xl bg-surface2 p-4" data-testid="alerts-pair">
+      <b className="text-[0.9rem]">{fill(P.h, { name: r.name })}</b>
+      <p className="m-0 text-[0.8rem] text-muted">{P.lead}</p>
+      <ol className="m-0 flex flex-col gap-1 pl-5 text-[0.85rem]">
+        <li>{P.step1}</li>
+        <li>{P.step2}</li>
+        <li>{P.step3}</li>
+      </ol>
+      {live ? (
+        <>
+          <p className="m-0 text-center font-mono text-[1.6rem] font-bold tracking-[0.12em]" data-testid="alerts-pair-code">{live.code}</p>
+          <p className="m-0 text-[0.8rem] text-muted">{fill(P.valid, { time: clockHm(time, live.expiresAt) })}</p>
+          <span className="text-[0.75rem] text-muted" role="status">{P.waiting}</span>
+        </>
+      ) : expired ? <p className="m-0 text-[0.8rem] font-semibold text-warn" role="status" data-testid="alerts-pair-expired">{P.expired}</p> : null}
+      {pairing.status === 'error' ? <ProblemAlert problem={pairing.error} className="mb-0!" /> : problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
+      <div className="flex flex-wrap gap-2">
+        {live ? <button type="button" onClick={() => void copy(live.code)} className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-border bg-surface px-3 text-[0.8rem] font-semibold"><Copy aria-hidden="true" className="h-4 w-4" />{P.copy}</button> : null}
+        <Button size="sm" variant="secondary" disabled={busy || pairing.status === 'loading'} onClick={() => { setNow(Date.now()); pairing.reload(); }} data-testid="alerts-pair-renew">{P.renew}</Button>
+        {live ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => void cancel()} data-testid="alerts-pair-cancel">{P.cancel}</Button> : null}
+        <Button size="sm" variant="ghost" onClick={onClose} data-testid="alerts-pair-close">{P.close}</Button>
+      </div>
+    </div>
+  );
+}
+
 type Phones = AppDevicesDto & { offset: number };
 
 /** what the panel says about the last test of a phone (none when it was not asked for) */
@@ -584,7 +657,7 @@ function AppPhones({ A, lang, appEdit, onChanged }: { A: AlertsText; lang: strin
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
           {data.items.map((d) => {
             const os = `${d.platform === 'ios' ? P.ios : P.android}${d.osVersion ? ` ${d.osVersion}` : ''}`;
-            const meta = [os, d.appVersion ? fill(P.app, { v: d.appVersion }) : null, d.role === 'caregiver' ? P.caregiver : null].filter(Boolean).join(' · ');
+            const meta = [os, d.appVersion ? fill(P.app, { v: d.appVersion }) : null, d.role === 'caregiver' ? (d.recipientName ? fill(P.caregiverOf, { name: d.recipientName }) : P.caregiver) : null].filter(Boolean).join(' · ');
             const link = phoneLink(d, now);
             const t = phoneTest(d, now);
             // a test result is news for an hour, then the rows above tell the story
@@ -765,6 +838,9 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
   const [link, setLink] = useState<{ url: string; before: number; recipientId: string | null; name: string | null } | null>(null);
   const [adding, setAdding] = useState(false);
   const [addingChannelFor, setAddingChannelFor] = useState<string | null>(null);
+  // the person whose phone gets a code (B8); a new phone remounts the phone list so it shows up at once
+  const [pairingFor, setPairingFor] = useState<string | null>(null);
+  const [phonesKey, setPhonesKey] = useState(0);
   // a person or a channel waiting for "Remove" in the question (AUD-153)
   const [removing, setRemoving] = useState<{ r: AlertRecipientDto; c?: AlertChannelDto } | null>(null);
   const tg = d.channels.telegram;
@@ -837,6 +913,9 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
                 {addingChannelFor === r.id ? null : (
                   <button type="button" disabled={busy} onClick={() => { setAddingChannelFor(r.id); setAdding(false); }} aria-label={fill(A.addChannelFor, { name: r.name })} className="inline-flex h-7 items-center gap-1 rounded-full border border-dashed border-border px-2.5 text-[0.72rem] font-semibold text-muted hover:bg-surface2" data-testid="alerts-add-channel-open"><Plus aria-hidden="true" className="h-3 w-3" />{A.addChannel}</button>
                 )}
+                {r.isOwner || pairingFor === r.id ? null : (
+                  <button type="button" disabled={busy} onClick={() => { setPairingFor(r.id); setAddingChannelFor(null); }} aria-label={fill(A.pairPhone.openFor, { name: r.name })} className="inline-flex h-7 items-center gap-1 rounded-full border border-dashed border-border px-2.5 text-[0.72rem] font-semibold text-muted hover:bg-surface2" data-testid="alerts-pair-open"><Smartphone aria-hidden="true" className="h-3 w-3" />{A.pairPhone.open}</button>
+                )}
               </div>
               {r.channels.filter((c) => (c.kind === 'sms' || c.kind === 'email') && c.verifyStatus !== 'verified').map((c) => (
                 <div key={`verify-${c.id}`} className="pl-10"><ChannelVerify A={A} r={r} c={c} lang={lang} onChanged={onChanged} /></div>
@@ -845,6 +924,7 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
                 <div className="pl-10"><p className="m-0 rounded-xl border border-warn bg-warn-bg px-3 py-2 text-[0.8rem]" role="status" data-testid="alerts-push-no-devices">{A.pushNoDevices}</p></div>
               ) : null}
               {addingChannelFor === r.id ? <div className="pl-10"><AddChannel A={A} r={r} channels={d.channels} onDone={() => { setAddingChannelFor(null); toast(A.channelAdded); onChanged(); }} onCancel={() => setAddingChannelFor(null)} onTelegram={() => void newLink(r)} /></div> : null}
+              {pairingFor === r.id ? <div className="pl-10"><PhonePairing A={A} r={r} lang={lang} onClose={() => setPairingFor(null)} onJoined={() => { setPairingFor(null); setPhonesKey((k) => k + 1); onChanged(); }} /></div> : null}
             </li>
           ))}
         </ul>
@@ -869,7 +949,7 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
           {tg.available ? <Button variant="ghost" size="sm" onClick={() => void newLink()} disabled={busy} data-testid="alerts-add-telegram"><MessageCircle aria-hidden="true" className="h-4 w-4 text-[#229ED9]" />{A.addTelegram}</Button> : null}
         </div>
       )}
-      <AppPhones A={A} lang={lang} appEdit={d.appEdit !== false} onChanged={onChanged} />
+      <AppPhones key={phonesKey} A={A} lang={lang} appEdit={d.appEdit !== false} onChanged={onChanged} />
       <PushCard d={d} A={A} onChanged={onChanged} />
       <div className="flex flex-col gap-1 border-t border-border pt-3" data-testid="alerts-sms">
         <span className="flex items-center gap-2 text-[0.9rem] font-bold"><MessageSquare aria-hidden="true" className="h-4 w-4 text-primary" />{A.smsH}</span>

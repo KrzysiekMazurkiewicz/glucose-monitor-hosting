@@ -19,7 +19,8 @@ import { registerAdminRoutes } from './routes/admin.js';
 import { registerAdminBackupRoutes } from './routes/admin-backups.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
 import { registerAppLiveRoutes, registerAppRoutes } from './routes/app.js';
-import { screenGate } from './screen-gate.js';
+import { registerCareRoutes } from './routes/care.js';
+import { careScreenGate, screenGate } from './screen-gate.js';
 import { getMe } from '../services/customer.js';
 import { budgetKey, budgetMax, budgetWindow, RateLimitMetrics, type RateBudgets, type SessionCheck } from './rate-budgets.js';
 
@@ -139,23 +140,36 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
     done(null, body);
   });
 
+  // telefon opiekuna (plan-mobile.md B8) nie jest właścicielem konta: nic z /v1/me* ani z tras konta w /v1/auth/*, tylko /v1/app/* i /v1/care/*
+  const notCaregiver = (req: FastifyRequest) => {
+    if (req.principal?.caregiver) throw new ProblemError(403, 'caregiver_scope', 'A caregiver phone sees only the caregiver screens of the app');
+  };
   const requireUser = async (req: FastifyRequest) => {
     req.principal = await resolvePrincipal(ctx, req);
     if (req.principal.role !== 'customer') throw new ProblemError(403, 'forbidden', 'Customer session required');
+    notCaregiver(req);
   };
   // GET /v1/me: klient LUB admin (z 2FA) – front z tego odczytuje `role`. Reszta /v1/me* nadal tylko dla klienta (requireUser).
   const requireAnySession = async (req: FastifyRequest) => {
     req.principal = await resolvePrincipal(ctx, req);
     if (req.principal.role === 'admin' && !req.principal.otp) throw new ProblemError(403, 'admin_2fa_required', 'Admin session with 2FA required');
+    notCaregiver(req);
   };
-  // POST /v1/auth/logout: dowolna ważna sesja (cookie wymaga CSRF jak każde POST) (klient lub admin, także bez 2FA) – wylogowanie nie wymaga TOTP, unieważnia wszystkie tokeny konta (token_version).
+  // trasy konta w /v1/auth/* (kod potwierdzenia e-maila, ponowny mail): dowolna ważna sesja (cookie wymaga CSRF jak każde POST) (klient lub admin, także bez 2FA),
+  // ale nie telefon opiekuna; POST /v1/auth/logout przyjmuje każdą sesję sam (routes/auth.ts) – telefon opiekuna wylogowuje tam tylko siebie
   const requireValidSession = async (req: FastifyRequest) => {
     req.principal = await resolvePrincipal(ctx, req);
+    notCaregiver(req);
   };
   // trasy telefonu z aplikacją mobilną (plan-mobile.md, B3a): tylko token `gha1.`; sesja przeglądarki dostaje 403
   const requireApp = async (req: FastifyRequest) => {
     req.principal = await resolvePrincipal(ctx, req);
     if (req.principal.via !== 'app') throw new ProblemError(403, 'app_session_required', 'This route is for the mobile app');
+  };
+  // trasy telefonu opiekuna (B8): tylko token `gha1.` telefonu sparowanego kodem; właściciel i przeglądarka dostają 403
+  const requireCaregiver = async (req: FastifyRequest) => {
+    req.principal = await resolvePrincipal(ctx, req);
+    if (req.principal.via !== 'app' || !req.principal.caregiver) throw new ProblemError(403, 'caregiver_session_required', 'This route is for a caregiver phone');
   };
   const requireAdmin = async (req: FastifyRequest) => {
     req.principal = await resolvePrincipal(ctx, req);
@@ -196,6 +210,11 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
   await app.register(async (s) => {
     s.addHook('preHandler', requireApp);
     await registerAppRoutes(s, ctx);
+  });
+  await app.register(async (s) => {
+    s.addHook('preHandler', requireCaregiver);
+    s.addHook('preHandler', careScreenGate(ctx));
+    await registerCareRoutes(s, ctx);
   });
   await app.register(async (s) => {
     s.addHook('preHandler', requireAdmin);

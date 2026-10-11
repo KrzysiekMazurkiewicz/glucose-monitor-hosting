@@ -17,6 +17,9 @@ export interface AppDeviceStatus {
   label: string | null;
   platform: 'android' | 'ios';
   role: 'owner' | 'caregiver';
+  /** telefon opiekuna (B8): odbiorca alarmów, którym jest, i jego imię z listy rodziny; telefon właściciela – null */
+  recipientId: string | null;
+  recipientName: string | null;
   appVersion: string | null;
   osVersion: string | null;
   createdAt: string;
@@ -48,7 +51,8 @@ const iso = (d: Date | null | undefined) => (d ? new Date(d).toISOString() : nul
 function view(d: Record<string, any>): AppDeviceStatus {
   const st = (d.phone_state ?? {}) as { notifications?: unknown; battery?: unknown; pause?: unknown; widgets?: unknown };
   return {
-    id: d.id, label: d.label, platform: d.platform, role: d.role, appVersion: d.app_version, osVersion: d.os_version,
+    id: d.id, label: d.label, platform: d.platform, role: d.role, recipientId: d.recipient_id ?? null, recipientName: d.recipient_name ?? null,
+    appVersion: d.app_version, osVersion: d.os_version,
     createdAt: iso(d.created_at)!, lastSeenAt: iso(d.last_seen_at)!,
     liveView: !!d.live_token_hash, alarms: !!d.alarms_enabled, push: !!d.push_token,
     lastPushAt: iso(d.test_sent_at && (!d.live_pushed_at || d.test_sent_at > d.live_pushed_at) ? d.test_sent_at : d.live_pushed_at),
@@ -62,14 +66,21 @@ function view(d: Record<string, any>): AppDeviceStatus {
   };
 }
 
-/** GET /v1/me/devices: żywe telefony konta, od najstarszego; `serverTime` – panel liczy „ile temu” i czas testu bez błędu zegara komputera */
+/** GET /v1/me/devices: żywe telefony konta (właściciela i opiekunów), od najstarszego; `serverTime` – panel liczy „ile temu” i czas testu bez błędu zegara komputera */
 export async function listAppDevices(ctx: Ctx, accountId: string): Promise<{ serverTime: string; items: AppDeviceStatus[] }> {
-  const rows = (await ctx.db.query('SELECT * FROM app_devices WHERE account_id=$1 AND revoked_at IS NULL ORDER BY created_at, id', [accountId])).rows;
+  const rows = (await ctx.db.query(
+    `SELECT d.*, r.name AS recipient_name FROM app_devices d LEFT JOIN alert_recipients r ON r.id = d.recipient_id
+      WHERE d.account_id=$1 AND d.revoked_at IS NULL ORDER BY d.created_at, d.id`,
+    [accountId],
+  )).rows;
   return { serverTime: ctx.clock.now().toISOString(), items: rows.map(view) };
 }
 
 async function ownLive(ctx: Ctx, accountId: string, deviceId: string): Promise<Record<string, any>> {
-  const d = (await ctx.db.query('SELECT * FROM app_devices WHERE id=$1 AND account_id=$2 AND revoked_at IS NULL', [deviceId, accountId])).rows[0];
+  const d = (await ctx.db.query(
+    `SELECT d.*, r.name AS recipient_name FROM app_devices d LEFT JOIN alert_recipients r ON r.id = d.recipient_id WHERE d.id=$1 AND d.account_id=$2 AND d.revoked_at IS NULL`,
+    [deviceId, accountId],
+  )).rows[0];
   if (!d) throw new ProblemError(404, 'device_not_found', 'No such phone on this account');
   return d;
 }
@@ -86,8 +97,8 @@ export async function requestAppDeviceTest(ctx: Ctx, accountId: string, deviceId
     const left = DEVICE_TEST_EVERY_SEC - Math.floor((now.getTime() - new Date(d.test_requested_at).getTime()) / 1000);
     throw new ProblemError(429, 'test_throttled', 'A test was requested a moment ago', { retryAfterSeconds: left });
   }
-  const r = (await ctx.db.query('UPDATE app_devices SET test_requested_at=$3 WHERE id=$1 AND account_id=$2 RETURNING *', [deviceId, accountId, now])).rows[0];
-  return view(r);
+  await ctx.db.query('UPDATE app_devices SET test_requested_at=$3 WHERE id=$1 AND account_id=$2', [deviceId, accountId, now]);
+  return view(await ownLive(ctx, accountId, deviceId));
 }
 
 /** DELETE /v1/me/devices/:id: odłączenie telefonu z panelu (zgubiony, nieużywany); telefon przestaje pobierać dane i dostawać pushe */

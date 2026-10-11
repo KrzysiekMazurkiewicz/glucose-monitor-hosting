@@ -6,9 +6,9 @@ import { verifiedChannelSql } from '../../src/services/alert-channels.js';
 import { migrationsUpTo, runRollback } from '../helpers/rollback-step.js';
 
 /*
- * AUD-128: kroki ręczne, które 09-rollback.sh wypisuje przy STOP (043 i 056), wykonane DOSŁOWNIE (tekst z wyjścia skryptu, tak jak skopiuje go
- * operator) na bazie ze wszystkimi migracjami. Mają wyłączyć dokładnie tych odbiorców i te kanały, przy których stary kod zachowałby się źle,
- * nie ruszyć nikogo, do kogo alarm dalej dojdzie, a zapytania „po powrocie” mają przywrócić stan sprzed kroków.
+ * AUD-128: kroki ręczne, które 09-rollback.sh wypisuje przy STOP (043, 056 i 074), wykonane DOSŁOWNIE (tekst z wyjścia skryptu, tak jak skopiuje go
+ * operator) na bazie ze wszystkimi migracjami. Mają wyłączyć dokładnie tych odbiorców, te kanały i te telefony, przy których stary kod zachowałby się
+ * źle, nie ruszyć nikogo, do kogo alarm dalej dojdzie, a zapytania „po powrocie” mają przywrócić stan sprzed kroków.
  */
 let adminUrl = '';
 const dbName = `trollback_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -116,5 +116,34 @@ describe('09-rollback.sh: kroki ręczne 043 i 056 na prawdziwym schemacie', () =
     await db.query(withIds(s056.restore, c056));
     expect(await enabledOf('alert_recipients')).toEqual(recipientsBefore);
     expect(await enabledOf('alert_channels')).toEqual(channelsBefore);
+  });
+});
+
+describe('09-rollback.sh: krok ręczny 074 (telefony opiekunów) na prawdziwym schemacie', () => {
+  it('zawiesza tylko żywe telefony opiekunów; po powrocie wracają, chyba że ta instalacja zalogowała się w międzyczasie na nowo', async () => {
+    const s074 = stepsFor(runRollback({ db: migrationsUpTo('074'), api: migrationsUpTo('073') }).out, '074_app_pairing_codes.sql');
+    const account = (await db.query(`INSERT INTO accounts(email, email_verified_at) VALUES ('opiekunowie@example.test', now()) RETURNING id`)).rows[0].id as string;
+    const babcia = (await db.query(`INSERT INTO alert_recipients(account_id, name) VALUES ($1, 'Babcia') RETURNING id`, [account])).rows[0].id as string;
+    const phone = async (role: 'owner' | 'caregiver', o: { revoked?: boolean; install?: string } = {}) => (await db.query(
+      `INSERT INTO app_devices(account_id, role, recipient_id, install_id, platform, app_id, auth_method, authenticated_at, refresh_hash, refresh_expires_at, created_at, last_seen_at, revoked_at)
+       VALUES ($1,$2,$3,$4,'android','com.glucarehub.app',$5,now(),$6,now() + interval '90 days',now(),now(),CASE WHEN $7 THEN now() END) RETURNING id`,
+      [account, role, role === 'caregiver' ? babcia : null, o.install ?? randomUUID(), role === 'caregiver' ? 'pairing' : 'pwd', randomUUID(), o.revoked ?? false],
+    )).rows[0].id as string;
+    const owner = await phone('owner');
+    const live = await phone('caregiver');
+    const reinstalled = randomUUID();
+    const relogged = await phone('caregiver', { install: reinstalled });
+    const gone = await phone('caregiver', { revoked: true });
+
+    const saved = await ids(s074.select);
+    expect(saved).toEqual([live, relogged].sort());
+    await db.query(s074.disable);
+    expect(await ids(`SELECT id FROM app_devices WHERE revoked_at IS NULL AND account_id = '${account}'`)).toEqual([owner]);
+    expect(await ids(`SELECT id FROM app_devices WHERE revoked_reason = 'rollback'`)).toEqual(saved);
+    // w czasie cofnięcia ta sama instalacja zalogowała się starym kodem jako właściciel: jej zawieszony telefon opiekuna nie wraca (jeden żywy install_id)
+    const newOwner = await phone('owner', { install: reinstalled });
+    await db.query(withIds(s074.restore, saved));
+    expect(await ids(`SELECT id FROM app_devices WHERE revoked_at IS NULL AND account_id = '${account}'`)).toEqual([owner, live, newOwner].sort());
+    expect((await db.query('SELECT revoked_reason FROM app_devices WHERE id=$1', [gone])).rows[0].revoked_reason).toBeNull();
   });
 });
