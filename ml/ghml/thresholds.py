@@ -10,6 +10,9 @@
 Etap C (TRENING.md 5.4): warianty 3 (`codziennie_14`: dzień codziennie z ostatnich 14 dni, noc z 90 dni) i 4 (`walidacja_21`:
 dzień z 21-dniowej walidacji wewnętrznej tego samego modelu, noc z 90 dni OOF), kalibracja na `factor` × budżet (0,75) i
 minimum historii wyników poza próbą przed dniem progu (`min_days`: 30 dla dnia, 60 dla nocy; inaczej próg nieokreślony).
+Kierunek szukania (`scan`) i jednostka kosztu (`cost` w `daily_table`): domyślnie jak w etapie 2 (pierwszy w budżecie od
+najczulszego, wyraźnie fałszywe włączenia); od etapu C od strony ostrożnej i z wyraźnie fałszywych powiadomień (TRENING.md
+5.4 po etapie D, PLAN 13.19: `ev.SCAN`, `ev.COST`).
 
 Definicje planu (3.2): wyraźnie fałszywe włączenia sygnału, budżet dzień na dobę i noc na tydzień, progi osobno dla dnia
 i nocy. Tabela dzienna (kandydat × dzień: fałszywe w dzień i w nocy) liczy się raz na politykę; reguły tylko ją sumują.
@@ -61,8 +64,9 @@ def candidates(score: np.ndarray, mask: np.ndarray) -> np.ndarray:
 
 
 def daily_table(ctx: ev.EvalCtx, score: np.ndarray, eval_mask: np.ndarray, v: ev.Variant = ev.MAIN, *, kind: str = "bez",
-                cands: np.ndarray | None = None) -> DailyTable:  # fmt: skip
-    """Kandydat × dzień: wyraźnie fałszywe włączenia w dzień i w nocy przy alarmie z histerezą `kind` (ten sam próg dzień i noc)."""
+                cands: np.ndarray | None = None, cost: str = "wlaczenia") -> DailyTable:  # fmt: skip
+    """Kandydat × dzień: wyraźnie fałszywe w dzień i w nocy przy alarmie z histerezą `kind` (ten sam próg dzień i noc),
+    w jednostkach `cost` (`ev.false_counts`: włączenia albo powiadomienia, każde w dniu i porze swojej chwili)."""
     dates, didx = local_dates(ctx.t)
     cands = candidates(score, eval_mask) if cands is None else np.sort(np.unique(cands[np.isfinite(cands)]))
     nd = dates.size
@@ -72,26 +76,27 @@ def daily_table(ctx: ev.EvalCtx, score: np.ndarray, eval_mask: np.ndarray, v: ev
     hn = np.bincount(didx[ctx.has_data & ctx.night], minlength=nd) * h
     oos = np.bincount(didx[ctx.has_data & np.isfinite(score)], minlength=nd) > 0
     for i, c in enumerate(cands):
-        st, _ = ev.onsets(ev.alarm_mask(score, c, c, ctx.night, kind=kind))
+        st, en = ev.onsets(ev.alarm_mask(score, c, c, ctx.night, kind=kind))
         if not st.size:
             continue
-        st = st[ctx.classify(st, v) == "falszywy"]
-        nt = ctx.night[st]
-        np.add.at(fd[i], didx[st[~nt]], 1)
-        np.add.at(fn[i], didx[st[nt]], 1)
+        xd, xn = ev.false_counts(ctx, st, en, ctx.classify(st, v), cost)
+        np.add.at(fd[i], didx[xd], 1)
+        np.add.at(fn[i], didx[xn], 1)
     return DailyTable(dates, didx, cands, fd, fn, hd, hn, oos)
 
 
-def _pick(tab: DailyTable, sel: np.ndarray, budget_day: float, budget_night: float, factor: float = 1.0) -> tuple[float, float, bool, bool]:
-    """Najczulszy (najniższy) próg z kosztem w `factor` × budżet na dniach `sel`, osobno dla dnia i nocy; bez takiego: najwyższy."""
+def _pick(tab: DailyTable, sel: np.ndarray, budget_day: float, budget_night: float, factor: float = 1.0,
+          scan: str = "od_czulego") -> tuple[float, float, bool, bool]:  # fmt: skip
+    """Najczulszy (najniższy) próg z kosztem w `factor` × budżet na dniach `sel`, osobno dla dnia i nocy, szukany w kierunku
+    `scan` (`ev.scan_pick`); bez takiego: najwyższy."""
     hd, hn = tab.hd[sel].sum(), tab.hn[sel].sum()
     if hd <= 0 or hn <= 0:
         return np.nan, np.nan, True, True
     rd = tab.fd[:, sel].sum(axis=1) / (hd / ev.DAY_H)
     rn = tab.fn[:, sel].sum(axis=1) / (hn / ev.NIGHT_H_WEEK)
-    okd, okn = np.flatnonzero(rd <= factor * budget_day), np.flatnonzero(rn <= factor * budget_night)
-    return (float(tab.cands[okd[0]] if okd.size else tab.cands[-1]), float(tab.cands[okn[0]] if okn.size else tab.cands[-1]),
-            not okd.size, not okn.size)  # fmt: skip
+    i_d, i_n = ev.scan_pick(tab.cands.size, lambda i: (rd[i] <= factor * budget_day, rn[i] <= factor * budget_night), 2, scan)
+    return (float(tab.cands[i_d] if i_d is not None else tab.cands[-1]), float(tab.cands[i_n] if i_n is not None else tab.cands[-1]),
+            i_d is None, i_n is None)  # fmt: skip
 
 
 def fold_dates(tab: DailyTable, month: str) -> np.ndarray:
@@ -99,17 +104,17 @@ def fold_dates(tab: DailyTable, month: str) -> np.ndarray:
 
 
 def thresholds(tab: DailyTable, rule: str, folds: list[str], prev_months: dict[str, list[str]], budget_day: float, budget_night: float, *,
-               factor: float = 1.0, min_days: tuple[int, int] = (0, 0), inner_days: dict | None = None) -> dict:  # fmt: skip
+               factor: float = 1.0, min_days: tuple[int, int] = (0, 0), inner_days: dict | None = None, scan: str = "od_czulego") -> dict:  # fmt: skip
     """{fałd: (próg dzień na datę, próg noc na datę)} jako tablice po wszystkich datach (NaN poza fałdem). `factor`: część
     budżetu, na którą kalibrujemy (TRENING.md 5.4: 0,75). `min_days`: ile dni z wynikami poza próbą musi być przed dniem progu
     (dzień, noc); mniej = próg nieokreślony (NaN, brak alarmu). `inner_days`: {fałd: indeksy dat walidacji wewnętrznej} dla
-    wariantu 4 (`walidacja_21`)."""
+    wariantu 4 (`walidacja_21`). `scan`: kierunek szukania progu (`ev.scan_pick`; od etapu C `ev.SCAN`)."""
     out = {}
     usable = tab.oos
     n_prior = np.concatenate([[0], np.cumsum(usable)[:-1]])  # dni z wynikami poza próbą przed każdą datą
 
     def pick(sel):
-        return _pick(tab, sel, budget_day, budget_night, factor)
+        return _pick(tab, sel, budget_day, budget_night, factor, scan)
 
     def window(before, n):
         return np.flatnonzero(usable & (tab.dates < before))[-n:]

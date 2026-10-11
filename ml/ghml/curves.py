@@ -61,27 +61,31 @@ def frame(ctx: ev.EvalCtx, epf, folds, month: np.ndarray) -> Frame:
 class Decomp:
     """Liczniki na blok dla kolejnych punktów krzywej (wiersze) – tyle wystarczy do bootstrapu."""
 
-    fd: np.ndarray  # wyraźnie fałszywe włączenia w dzień
+    fd: np.ndarray  # wyraźnie fałszywe w dzień (włączenia albo powiadomienia, `decompose(cost=...)`)
     fn: np.ndarray
     wd: np.ndarray  # epizody dnia ostrzeżone ≥ 15 min wcześniej
     wn: np.ndarray
 
 
 def _point(ctx: ev.EvalCtx, fr: Frame, epf, folds, month, on_by_fold: dict, v: ev.Variant, with_b0: bool = True,
-           onsets_by_fold: dict | None = None) -> tuple[np.ndarray, ...]:  # fmt: skip
+           onsets_by_fold: dict | None = None, cost: str = "wlaczenia") -> tuple[np.ndarray, ...]:  # fmt: skip
+    if onsets_by_fold is not None and cost != "wlaczenia":
+        raise ValueError("chwile włączeń bez maski przebiegów: koszt tylko z włączeń")
     nb = fr.n_blocks
     fd, fn, wd, wn = (np.zeros(nb) for _ in range(4))
     fold_of_ep = epf["fald"].to_numpy()
     for f in folds:
         on = on_by_fold[f]
         evm = month == f
-        st = onsets_by_fold[f] if onsets_by_fold is not None else ev.onsets(on & evm)[0]
+        if onsets_by_fold is not None:
+            st = onsets_by_fold[f]
+            en = st + 1
+        else:
+            st, en = ev.onsets(on & evm)
         if st.size:
-            cls = ctx.classify(st, v)
-            false = st[cls == "falszywy"]
-            nf = ctx.night[false]
-            np.add.at(fd, fr.grid_block[false[~nf]], 1)
-            np.add.at(fn, fr.grid_block[false[nf]], 1)
+            xd, xn = ev.false_counts(ctx, st, en, ctx.classify(st, v), cost)
+            np.add.at(fd, fr.grid_block[xd], 1)
+            np.add.at(fn, fr.grid_block[xn], 1)
         sel = np.flatnonzero(fold_of_ep == f)
         if sel.size:
             warned = ev.episode_leads(ctx, [ctx.eps[k] for k in epf["k"].to_numpy()[sel]], on, with_b0=with_b0) > 0
@@ -92,8 +96,9 @@ def _point(ctx: ev.EvalCtx, fr: Frame, epf, folds, month, on_by_fold: dict, v: e
 
 
 def decompose(ctx: ev.EvalCtx, fr: Frame, score: np.ndarray, folds, month, epf, v: ev.Variant = ev.MAIN, *, levels=LEVELS,
-              thresholds=None, kind: str = "bez") -> Decomp:  # fmt: skip
-    """Punkty krzywej dla wyniku `score`: poziomy kwantyla w miesiącu fałdu (`levels`) albo stałe progi (`thresholds`).
+              thresholds=None, kind: str = "bez", cost: str = "wlaczenia") -> Decomp:  # fmt: skip
+    """Punkty krzywej dla wyniku `score`: poziomy kwantyla w miesiącu fałdu (`levels`) albo stałe progi (`thresholds`);
+    koszt na osi x w jednostkach `cost` (`ev.false_counts`; od etapu C `ev.COST`).
     Próg z kwantyla nigdy nie jest równy najmniejszemu wynikowi w miesiącu: przy wynikach z masą w zerze (B4-wierny, B6)
     dałby alarm włączony cały czas, z jednym włączeniem na ciągły odcinek danych."""
     rows = []
@@ -111,7 +116,7 @@ def decompose(ctx: ev.EvalCtx, fr: Frame, score: np.ndarray, folds, month, epf, 
             else:
                 th = p
             on_by_fold[f] = ev.alarm_mask(score, th, th, ctx.night, kind=kind)
-        rows.append(_point(ctx, fr, epf, folds, month, on_by_fold, v))
+        rows.append(_point(ctx, fr, epf, folds, month, on_by_fold, v, cost=cost))
     return Decomp(*(np.array([r[i] for r in rows]) for i in range(4)))
 
 

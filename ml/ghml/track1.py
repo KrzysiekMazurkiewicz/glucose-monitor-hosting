@@ -286,10 +286,13 @@ def episode_frame(ctx: ev.EvalCtx, eps: list, fold_of: dict) -> pd.DataFrame:
 
 def run_policy(ctx: ev.EvalCtx, score: np.ndarray, folds: list[str], cal: dict, cand: np.ndarray, v: ev.Variant, epf: pd.DataFrame,
                epf2: pd.DataFrame, month: np.ndarray, *, kind: str = "bez", factor: float = 1.0, min_days: tuple[int, int] = (0, 0),
-               budgets: tuple[float, float] = (1.0, 2.0), score_on: np.ndarray | None = None) -> dict:  # fmt: skip
+               budgets: tuple[float, float] = (1.0, 2.0), score_on: np.ndarray | None = None, scan: str = "od_czulego",
+               cost: str = "wlaczenia") -> dict:  # fmt: skip
     """Polityka B0-rodzina ∪ sygnał na fałdach: próg z reguły progu (wariant 1, dni kalibracji `cal`), alarm z histerezą `kind`.
-    Domyślne parametry odtwarzają etap 2; etap C: `kind` z BASELINE_KIND, `factor` 0,75, `min_days` (30, 60). `score_on`:
-    wynik do utrzymania alarmu (detektor: p(h0)+p(h1)+p(h2), TRENING.md 3), domyślnie ten sam."""
+    Domyślne parametry odtwarzają etap 2; etap C: `kind` z BASELINE_KIND, `factor` 0,75, `min_days` (30, 60), `scan` `ev.SCAN`
+    i `cost` `ev.COST` (TRENING.md 5.4 po etapie D, PLAN 13.19). `score_on`: wynik do utrzymania alarmu (detektor:
+    p(h0)+p(h1)+p(h2), TRENING.md 3), domyślnie ten sam. Na fałd zapisuje koszt zrealizowany w obu jednostkach (`fd`/`fn`
+    w jednostce `cost`) i część czasu z danymi CGM, w której alarm polityki (B0-rodzina ∪ sygnał) jest włączony."""
     res = {"progi": {}, "leads": np.zeros(len(epf), dtype="int64"), "leads2": np.zeros(len(epf2), dtype="int64"), "klasy": {},
            "f_day_n": 0, "f_night_n": 0, "h_day": 0.0, "h_night": 0.0, "powiadomienia": [], "klasy_fald": {}}  # fmt: skip
     for f in folds:
@@ -299,17 +302,18 @@ def run_policy(ctx: ev.EvalCtx, score: np.ndarray, folds: list[str], cal: dict, 
         else:
             c = cand
         th_d, th_n, info = ev.threshold_rule(ctx, score, cal[f], c, v, budget_day=budgets[0], budget_night=budgets[1], kind=kind,
-                                             factor=factor, min_days=min_days, score_on=score_on)  # fmt: skip
+                                             factor=factor, min_days=min_days, score_on=score_on, scan=scan, cost=cost)  # fmt: skip
         res["progi"][f] = {"dzien": th_d, "noc": th_n, **info}
         on = ev.alarm_mask(score, th_d, th_n, ctx.night, kind=kind, score_on=score_on)
         evm = month == f
-        st, _ = ev.onsets(on & evm)
+        st, en = ev.onsets(on & evm)
         cls = ctx.classify(st, v) if st.size else np.zeros(0, dtype=object)
         for name in ev.CLASSES:
             res["klasy"][name] = res["klasy"].get(name, 0) + int((cls == name).sum())
         res["klasy_fald"][f] = {name: int((cls == name).sum()) for name in ev.CLASSES}
-        nightv = ctx.night[st]
-        fd_n, fn_n = int(((cls == "falszywy") & ~nightv).sum()), int(((cls == "falszywy") & nightv).sum())
+        fc = {c_: [int(x.size) for x in ev.false_counts(ctx, st, en, cls, c_)] for c_ in ev.COSTS}
+        fd_n, fn_n = fc[cost]
+        data = ctx.has_data & evm
         hd = (ctx.has_data & evm & ~ctx.night).sum() * ev.GRID_MS / 3_600_000
         hn = (ctx.has_data & evm & ctx.night).sum() * ev.GRID_MS / 3_600_000
         res["f_day_n"] += fd_n
@@ -324,10 +328,14 @@ def run_policy(ctx: ev.EvalCtx, score: np.ndarray, folds: list[str], cal: dict, 
             res["leads2"][sel2] = ev.episode_leads(ctx, [ctx.eps2[k] for k in epf2.loc[sel2, "k"]], on)
         notif = ev.notifications(ctx, on & evm).tolist()
         res["powiadomienia"] += notif
-        res.setdefault("per_fald", {})[f] = {"fd": fd_n, "fn": fn_n, "hd": float(hd), "hn": float(hn), "powiadomienia": len(notif),
-                                             "powiadomienia_noc": int(sum(_is_night_ms(x) for x in notif))}  # fmt: skip
+        res.setdefault("per_fald", {})[f] = {"fd": fd_n, "fn": fn_n, **{f"{k}_{c_}": fc[c_][j] for c_ in ev.COSTS for j, k in enumerate(("fd", "fn"))},
+                                             "hd": float(hd), "hn": float(hn), "powiadomienia": len(notif),
+                                             "powiadomienia_noc": int(sum(_is_night_ms(x) for x in notif)),
+                                             "czas_wlaczony": float((on | ctx.b0_on)[data].mean()) if data.any() else np.nan,
+                                             "czas_wlaczony_sygnal": float(on[data].mean()) if data.any() else np.nan}  # fmt: skip
         res.setdefault("_on", {})[f] = on
         res.setdefault("_onsets", []).extend([(int(ctx.t[i]), c_) for i, c_ in zip(st.tolist(), cls.tolist())])
+    res["jednostka_kosztu"] = cost
     res["f_day"] = res["f_day_n"] / (res["h_day"] / ev.DAY_H) if res["h_day"] else np.nan
     res["f_night"] = res["f_night_n"] / (res["h_night"] / ev.NIGHT_H_WEEK) if res["h_night"] else np.nan
     return res
@@ -339,14 +347,27 @@ def _is_night_ms(ms: int) -> bool:
 
 
 def cost_on(res: dict, folds) -> dict:
-    """Zrealizowane wyraźnie fałszywe (dzień na dobę, noc na tydzień) i powiadomienia na wybranych fałdach."""
-    pf = [res["per_fald"][f] for f in folds if f in res.get("per_fald", {})]
+    """Na wybranych fałdach: zrealizowane wyraźnie fałszywe (dzień na dobę, noc na tydzień) w jednostce kosztu polityki
+    (`falszywe_*`) i w obu jednostkach osobno, wszystkie powiadomienia sygnału, najdłuższa część czasu z włączonym alarmem
+    polityki i fałdy, w których przekracza `ev.DEGENERATE_SHARE` (polityka zdegenerowana, TRENING.md 5.4)."""
+    names = [f for f in folds if f in res.get("per_fald", {})]
+    pf = [res["per_fald"][f] for f in names]
     hd, hn = sum(x["hd"] for x in pf), sum(x["hn"] for x in pf)
-    fd, fn = sum(x["fd"] for x in pf), sum(x["fn"] for x in pf)
+
+    def per(key_d, key_n):
+        nd_, nn_ = sum(x[key_d] for x in pf), sum(x[key_n] for x in pf)
+        return nd_ / (hd / ev.DAY_H) if hd else np.nan, nn_ / (hn / ev.NIGHT_H_WEEK) if hn else np.nan
+
+    out = dict(zip(("falszywe_dzien_na_dobe", "falszywe_noc_na_tydzien"), per("fd", "fn")))
+    for c_ in ev.COSTS:
+        out |= dict(zip((f"falszywe_{c_}_dzien_na_dobe", f"falszywe_{c_}_noc_na_tydzien"), per(f"fd_{c_}", f"fn_{c_}")))
     nn = sum(x["powiadomienia_noc"] for x in pf)
     nd = sum(x["powiadomienia"] for x in pf) - nn
-    return {"falszywe_dzien_na_dobe": fd / (hd / ev.DAY_H) if hd else np.nan, "falszywe_noc_na_tydzien": fn / (hn / ev.NIGHT_H_WEEK) if hn else np.nan,
-            "powiadomienia_dzien_na_dobe": nd / (hd / ev.DAY_H) if hd else np.nan, "powiadomienia_noc_na_tydzien": nn / (hn / ev.NIGHT_H_WEEK) if hn else np.nan}  # fmt: skip
+    share = [x["czas_wlaczony"] for x in pf]
+    return out | {"jednostka_kosztu": res.get("jednostka_kosztu", "wlaczenia"),
+                  "powiadomienia_dzien_na_dobe": nd / (hd / ev.DAY_H) if hd else np.nan, "powiadomienia_noc_na_tydzien": nn / (hn / ev.NIGHT_H_WEEK) if hn else np.nan,
+                  "czas_wlaczony_max": float(np.nanmax(share)) if share and np.isfinite(share).any() else np.nan,
+                  "zdegenerowane_faldy": [f for f, x in zip(names, share) if x > ev.DEGENERATE_SHARE]}  # fmt: skip
 
 
 def summary(res: dict, epf: pd.DataFrame, mask=None) -> dict:

@@ -5,7 +5,10 @@ i modeli, więc w listopadzie (31 dni) próg nocy jest nieokreślony.
 
 Do tego karta v0 dla B3-ULS na fałdach XI, XII, III, IV w trzech wersjach: (a) jak w etapie 2 (bez histerezy, pełny
 budżet), które musi się zgadzać z `wyniki-v0.json` (progi identyczne, odsetek ostrzeżonych ≥ 15 min ± 2 pp); (b) z samą
-histerezą; (c) z całym etapem C, czyli nowy punkt odniesienia.
+histerezą; (c) z całym etapem C, czyli nowy punkt odniesienia. Od 11.10.2026 (TRENING.md 5.4 po etapie D, PLAN 13.19)
+wersja (c) i wszystkie polityki liczą koszt do budżetu z wyraźnie fałszywych powiadomień (`ev.COST`), szukają progu od
+strony ostrożnej (`ev.SCAN`) i oznaczają politykę z alarmem włączonym dłużej niż 25% czasu w fałdzie jako zdegenerowaną;
+(a) i (b) zostają przy regule z etapu 2.
 
 Wynik w ml/data/<osoba>/wyniki/: etap-c.json, etap-c.md, etap-c-krzywe.png. Tylko podsumowania.
 """
@@ -38,8 +41,9 @@ PANELS = ("b0_prog", "b1", "b3", "b4_wierny", "b4_5min", "b5_min", "b6")
 SHORT = {"b0_prog": "B0-próg", "b0_prog_spadek": "B0-próg-spadek", "b1": "B1: szybki spadek", "b3": "B3: trend liniowy", "b3_uls": "B3-ULS",
          "b4_wierny": "B4-wierny (AR2)", "b4_5min": "B4-5min", "b5_min": "B5: AAPS (minimum)", "b5_uam": "B5: AAPS (UAM)", "b5_zero": "B5-mimo-zera",
          "b6": "B6: carbsReq", "c1": "C1: B5, inaczej B4-5min", "b0_rodzina": "B0-rodzina", "b0_70": "B0-70"}  # fmt: skip
-SETTINGS = {"etap2": {"kind": None, "factor": 1.0, "min_days": (0, 0)}, "histereza": {"factor": 1.0, "min_days": (0, 0)},
-            "etap_c": {"factor": ev.CAL_FACTOR, "min_days": ev.MIN_OOF_DAYS}}  # fmt: skip
+SETTINGS = {"etap2": {"kind": None, "factor": 1.0, "min_days": (0, 0), "scan": "od_czulego", "cost": "wlaczenia"},
+            "histereza": {"factor": 1.0, "min_days": (0, 0), "scan": "od_czulego", "cost": "wlaczenia"},
+            "etap_c": {"factor": ev.CAL_FACTOR, "min_days": ev.MIN_OOF_DAYS, "scan": ev.SCAN, "cost": ev.COST}}  # fmt: skip
 
 
 def setup(person: str, data_root: Path, log=print, ka: dict | None = None) -> dict:
@@ -82,7 +86,7 @@ def policy(S: dict, key: str, setting: str) -> dict:
     kind = "bez" if setting == "etap2" else t1.BASELINE_KIND[key]
     bud = (S["cfg"]["budzety"]["dzien_na_dobe"], S["cfg"]["budzety"]["noc_na_tydzien"])
     return t1.run_policy(S["ctx"], S["scores"][key].to_numpy(), S["folds"], S["cal"], t1.CANDIDATES[key], ev.MAIN, S["epf"], S["epf2"], S["month"],
-                         kind=kind, factor=p["factor"], min_days=p["min_days"], budgets=bud)  # fmt: skip
+                         kind=kind, factor=p["factor"], min_days=p["min_days"], budgets=bud, scan=p["scan"], cost=p["cost"])  # fmt: skip
 
 
 def present_levels(S: dict) -> tuple[str, ...]:
@@ -147,7 +151,7 @@ def curves_for(S: dict, keys, n_boot: int = 1000) -> tuple[dict, np.ndarray, np.
     xs_d, xs_n = np.linspace(0, 3, 121), np.linspace(0, 1, 101)
     out = {}
     for k in keys:
-        d = cv.decompose(S["ctx"], fr, S["scores"][k].to_numpy(), clean, S["month"], epf, kind=t1.BASELINE_KIND[k])
+        d = cv.decompose(S["ctx"], fr, S["scores"][k].to_numpy(), clean, S["month"], epf, kind=t1.BASELINE_KIND[k], cost=ev.COST)
         out[k] = cv.band(cv.rates(fr, d, w), xs_d, xs_n)
     return out, xs_d, xs_n
 
@@ -161,7 +165,8 @@ def chart(curves: dict, points: dict, path: Path, budgets: tuple[float, float]) 
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
 
-    parts = (("dzien", "Dzień 07–22", "fałszywe na dobę", 3.0, budgets[0]), ("noc", "Noc 22–07", "fałszywe na noc", 1.0, budgets[1] / 7))
+    parts = (("dzien", "Dzień 07–22", "fałszywe powiadomienia na dobę", 3.0, budgets[0]),
+             ("noc", "Noc 22–07", "fałszywe powiadomienia na noc", 1.0, budgets[1] / 7))  # fmt: skip
     fig, axes = plt.subplots(2, len(PANELS), figsize=(2.3 * len(PANELS), 5.8), facecolor=SURFACE, sharey=True, squeeze=False)
     for row, (part, label, xlabel, xmax, budget) in enumerate(parts):
         ref = curves["b3_uls"][part]
@@ -186,10 +191,11 @@ def chart(curves: dict, points: dict, path: Path, budgets: tuple[float, float]) 
     handles = [Line2D([], [], color=C1, linewidth=2, label="punkt odniesienia z tytułu (pasmo 95%)"),
                Line2D([], [], color=MUTED, linewidth=1.5, label="B3-ULS (P_darmowa)"),
                Line2D([], [], color=C2, marker="o", linestyle="none", label="punkt pracy: wariant 1, kalibracja na 0,75 budżetu"),
-               Line2D([], [], color=INK2, linewidth=0.8, linestyle=(0, (2, 2)), label="budżet: dzień 1 na dobę, noc 2 na tydzień")]  # fmt: skip
+               Line2D([], [], color=INK2, linewidth=0.8, linestyle=(0, (2, 2)), label="budżet: dzień 1 na dobę, noc 2 na tydzień (powiadomienia)")]  # fmt: skip
     fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.035), ncol=4, fontsize=7.5, frameon=False, labelcolor=INK2)
-    fig.text(0.01, 0.008, "Każda polityka razem z B0-rodzina, z histerezą (TRENING.md 5.4). Fałdy czyste; krzywe: próg dobrany osobno w każdym "
-             "miesiącu, czyli górna granica. Pasma: bootstrap blokowy po dobach.", fontsize=7, color=MUTED)  # fmt: skip
+    fig.text(0.01, 0.008, "Każda polityka razem z B0-rodzina, z histerezą (TRENING.md 5.4). Koszt: wyraźnie fałszywe powiadomienia (włączenie "
+             "i ponowienia co 30 min). Fałdy czyste; krzywe: próg dobrany osobno w każdym miesiącu, czyli górna granica. Pasma: bootstrap "
+             "blokowy po dobach.", fontsize=7, color=MUTED)  # fmt: skip
     fig.tight_layout(rect=(0, 0.1, 1, 1))
     fig.savefig(path, dpi=150, facecolor=SURFACE)
     plt.close(fig)
@@ -205,7 +211,8 @@ def run(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     out: dict = {"osoba": person, "foldy": S["folds"], "poziomy": S["levels"], "epizody": len(S["epf"]),
                  "epizody_poziomy": {lvl: int((S["epf"]["poziom"] == lvl).sum()) for lvl in LEVELS[:3]},
                  "ustawienia": {"wariant_progu": "1 (90 dni)", "kalibracja": ev.CAL_FACTOR, "minimum_dni": list(ev.MIN_OOF_DAYS),
-                                "histereza": t1.BASELINE_KIND, "budzety": S["cfg"]["budzety"]},
+                                "histereza": t1.BASELINE_KIND, "budzety": S["cfg"]["budzety"], "kierunek_szukania": ev.SCAN,
+                                "jednostka_kosztu": ev.COST, "zdegenerowana_powyzej": ev.DEGENERATE_SHARE},
                  "karta_b3_uls": card, "bramka_etapu_2": gate, "polityki": {}}  # fmt: skip
     if not gate["zgodne"]:
         out["STOP"] = "karta v0 dla B3-ULS nie odtwarza etapu 2 (TRENING.md 7, etap C)"
@@ -241,7 +248,10 @@ def write(res: dict, pdir: Path) -> Path:
     w: list[str] = []
     w.append(f"# Etap C: punkty odniesienia na 10 fałdach ({res['osoba']})\n")
     w.append("Reguła progu wariant 1 (ostatnie 90 dni z danymi i wynikami poza próbą, od fałdu wewnętrznego 2025-10), kalibracja na "
-             f"{fnum(ev.CAL_FACTOR, 2)} budżetu, minimum {ev.MIN_OOF_DAYS[0]}/{ev.MIN_OOF_DAYS[1]} dni (dzień/noc), histereza z TRENING.md 5.4 "
+             f"{fnum(ev.CAL_FACTOR, 2)} budżetu, minimum {ev.MIN_OOF_DAYS[0]}/{ev.MIN_OOF_DAYS[1]} dni (dzień/noc), próg szukany od strony ostrożnej "
+             "(najczulszy przed pierwszym przekroczeniem budżetu), koszt do budżetu = wyraźnie fałszywe powiadomienia (włączenie i ponowienia "
+             f"co 30 min; TRENING.md 5.4 po etapie D, PLAN 13.19), polityka z alarmem włączonym dłużej niż {fpct(ev.DEGENERATE_SHARE, 0)} czasu z danymi "
+             "w którymś fałdzie oznaczona jako zdegenerowana (nieważna), histereza z TRENING.md 5.4 "
              "(mg/dL: wyłączenie przy prognozie wyżej niż próg + 5 przez 2 kroki; reguły względne: poniżej 0,8·progu przez 2 kroki). "
              f"Epizody poziomu 1: {res['epizody']} (czyste {res['epizody_poziomy']['czyste']}, strojenia {res['epizody_poziomy']['strojenia']}, "
              f"opisowe {res['epizody_poziomy']['opisowe']}). Każda polityka razem z B0-rodzina.\n")  # fmt: skip
@@ -250,18 +260,24 @@ def write(res: dict, pdir: Path) -> Path:
     w.append(f"Bramka: kod etapu 2 na dataset-v2 kontra wyniki-v0.json: progi identyczne: {'tak' if g['progi_identyczne'] else 'NIE'}, różnica odsetka "
              f"ostrzeżonych {fnum(g['roznica_ostrzezonych_pp'], 2)} pp (tolerancja 2 pp); {'ZGODNE' if g['zgodne'] else 'NIEZGODNE: STOP'}.\n")  # fmt: skip
     rows = []
-    for s, name in (("etap2", "etap 2 (bez histerezy, pełny budżet)"), ("histereza", "z histerezą, pełny budżet"), ("etap_c", "etap C: histereza, 0,75 budżetu, minimum dni")):
+    for s, name in (("etap2", "etap 2 (bez histerezy, pełny budżet, koszt z włączeń)"), ("histereza", "z histerezą, pełny budżet, koszt z włączeń"),
+                    ("etap_c", "etap C: histereza, 0,75 budżetu, minimum dni, koszt z powiadomień, szukanie od ostrożnego")):  # fmt: skip
         c = cards[s]
-        rows.append([name, c["epizody"], fpct(c["ostrzezone"], 1), fnum(c["wyprzedzenie_min"], 1), fnum(c["koszt"]["falszywe_dzien_na_dobe"], 2),
-                     fnum(c["koszt"]["falszywe_noc_na_tydzien"], 2), fnum(c["koszt"]["powiadomienia_dzien_na_dobe"], 2)])  # fmt: skip
-    w.append(md_table(["ustawienia", "epizody", "ostrzeżone ≥ 15 min", "wyprzedzenie (min)", "fałszywe dzień/dobę", "noc/tydzień", "powiadomienia dzień/dobę"], rows))
+        k = c["koszt"]
+        rows.append([name, c["epizody"], fpct(c["ostrzezone"], 1), fnum(c["wyprzedzenie_min"], 1), fnum(k["falszywe_wlaczenia_dzien_na_dobe"], 2),
+                     fnum(k["falszywe_wlaczenia_noc_na_tydzien"], 2), fnum(k["falszywe_powiadomienia_dzien_na_dobe"], 2),
+                     fnum(k["falszywe_powiadomienia_noc_na_tydzien"], 2), fnum(k["powiadomienia_dzien_na_dobe"], 2)])  # fmt: skip
+    w.append(md_table(["ustawienia", "epizody", "ostrzeżone ≥ 15 min", "wyprzedzenie (min)", "fałsz. włączenia dzień/dobę", "noc/tydzień",
+                       "fałsz. powiadomienia dzień/dobę", "noc/tydzień", "wszystkie powiadomienia dzień/dobę"], rows))  # fmt: skip
     rows = []
     for f in CARD_FOLDS:
         a, c = cards["etap2"]["faldy"][f], cards["etap_c"]["faldy"][f]
         rows.append([f, f"{fnum(a['prog_dzien'], 0)} / {fnum(a['prog_noc'], 0)}", f"{fnum(c['prog_dzien'], 0)} / {fnum(c['prog_noc'], 0)}",
-                     f"{fnum(a['falszywe_dzien_na_dobe'], 2)} → {fnum(c['falszywe_dzien_na_dobe'], 2)}",
-                     f"{fnum(a['falszywe_noc_na_tydzien'], 2)} → {fnum(c['falszywe_noc_na_tydzien'], 2)}"])  # fmt: skip
-    w.append(md_table(["fałd", "próg dzień / noc (etap 2)", "próg dzień / noc (etap C)", "fałszywe dzień/dobę", "noc/tydzień"], rows))
+                     f"{fnum(a['falszywe_wlaczenia_dzien_na_dobe'], 2)} → {fnum(c['falszywe_wlaczenia_dzien_na_dobe'], 2)}",
+                     f"{fnum(a['falszywe_wlaczenia_noc_na_tydzien'], 2)} → {fnum(c['falszywe_wlaczenia_noc_na_tydzien'], 2)}",
+                     f"{fnum(c['falszywe_powiadomienia_dzien_na_dobe'], 2)} / {fnum(c['falszywe_powiadomienia_noc_na_tydzien'], 2)}"])  # fmt: skip
+    w.append(md_table(["fałd", "próg dzień / noc (etap 2)", "próg dzień / noc (etap C)", "fałsz. włączenia dzień/dobę", "noc/tydzień",
+                       "etap C: fałsz. powiadomienia dzień / noc"], rows))  # fmt: skip
     w.append("## Punkty odniesienia na 10 fałdach (etap C)\n")
     rows = []
     for k in ("b0_rodzina", "b0_70") + t1.BASELINES:
@@ -269,12 +285,18 @@ def write(res: dict, pdir: Path) -> Path:
         cst = p.get("koszt", {})
         cz = cst.get("czyste", {})
         wsz = cst.get("wszystkie", {})
-        rows.append([SHORT.get(k, k), fpct(p["czyste"]["ostrzezone"], 0), fpct(p["czyste: dzień"]["ostrzezone"], 0), fpct(p["czyste: noc"]["ostrzezone"], 0),
+        bad = sorted(set(cz.get("zdegenerowane_faldy", [])) | set(wsz.get("zdegenerowane_faldy", [])))
+        name = SHORT.get(k, k) + (f" (NIEWAŻNA: alarm > {fpct(ev.DEGENERATE_SHARE, 0)} czasu w {', '.join(bad)})" if bad else "")
+        rows.append([name, fpct(p["czyste"]["ostrzezone"], 0), fpct(p["czyste: dzień"]["ostrzezone"], 0), fpct(p["czyste: noc"]["ostrzezone"], 0),
                      fnum(p["czyste"]["wyprzedzenie_min"], 1), fnum(cz.get("falszywe_dzien_na_dobe"), 2), fnum(cz.get("falszywe_noc_na_tydzien"), 2),
-                     fpct(p["wszystkie"]["ostrzezone"], 0), fnum(wsz.get("falszywe_dzien_na_dobe"), 2), fnum(wsz.get("falszywe_noc_na_tydzien"), 2)])  # fmt: skip
-    w.append("Ostrzeżone ≥ 15 min (fałdy czyste, razem / dzień / noc), średnie wyprzedzenie na epizod (min), wyraźnie fałszywe zrealizowane "
-             "(dzień na dobę, noc na tydzień) na fałdach czystych; obok to samo na wszystkich 10 fałdach. B0-rodzina i B0-70 bez sygnału (koszt nie dotyczy).\n")  # fmt: skip
-    w.append(md_table(["polityka", "czyste", "dzień", "noc", "wyprz. (min)", "fałsz. dzień", "fałsz. noc", "wszystkie", "fałsz. dzień", "fałsz. noc"], rows))
+                     fnum(cz.get("powiadomienia_dzien_na_dobe"), 1), fpct(wsz.get("czas_wlaczony_max"), 0), fpct(p["wszystkie"]["ostrzezone"], 0),
+                     fnum(wsz.get("falszywe_dzien_na_dobe"), 2), fnum(wsz.get("falszywe_noc_na_tydzien"), 2)])  # fmt: skip
+    w.append("Ostrzeżone ≥ 15 min (fałdy czyste, razem / dzień / noc), średnie wyprzedzenie na epizod (min), wyraźnie fałszywe powiadomienia "
+             "zrealizowane (dzień na dobę, noc na tydzień) i wszystkie powiadomienia sygnału w dzień na fałdach czystych, najdłuższa część czasu "
+             "z danymi z włączonym alarmem polityki w jednym fałdzie; obok to samo na wszystkich 10 fałdach. B0-rodzina i B0-70 bez sygnału "
+             "(koszt nie dotyczy).\n")  # fmt: skip
+    w.append(md_table(["polityka", "czyste", "dzień", "noc", "wyprz. (min)", "fałsz. dzień", "fałsz. noc", "powiad. dzień", "alarm wł. (maks.)",
+                       "wszystkie", "fałsz. dzień", "fałsz. noc"], rows))  # fmt: skip
     w.append("## Progi na fałdach (dzień / noc), etap C\n")
     rows = []
     for k in t1.BASELINES:

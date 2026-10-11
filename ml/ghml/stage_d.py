@@ -17,7 +17,9 @@ wierszy uczenia; STOP, gdy przekracza 6 h.
 Ocena (nic nie jest wybierane na miesiącach oceny): PR-AUC wyniku alarmowego względem `y_h1 ∨ y_h2` na wierszach
 `wiersz_treningowy_75` (TRENING.md 6), MAE prognozy 30 i 60 min, liczba włączeń na dobę przy progu dającym 1 wyraźnie
 fałszywy na dobę w miesiącu (5.4), szybka symulacja alarmów przy progu wariantu 1 jak w etapie C (0,75 budżetu, minimum
-30/60 dni, histereza), z rozrzutem ziaren; przedziały: bootstrap blokami dób (południe–południe), 1000 losowań.
+30/60 dni, histereza; po etapie D według TRENING.md 5.4 i PLAN 13.19: koszt do budżetu z wyraźnie fałszywych powiadomień,
+próg szukany od strony ostrożnej, polityka z alarmem włączonym dłużej niż 25% czasu w fałdzie nieważna), z rozrzutem
+ziaren; przedziały: bootstrap blokami dób (południe–południe), 1000 losowań.
 
 Zapis: OOF w ml/data/<osoba>/oof/etap-d/, wyniki w ml/data/<osoba>/wyniki/etap-d.{json,md} (albo etap-d-pomiar.json),
 przebiegi w MLflow (ml/mlruns, eksperyment „etap-D”). Wyniki uczenia każdego zadania (okres, ziarno, wersja) leżą
@@ -437,7 +439,8 @@ def dense_metrics(B: dict, S: dict, res: dict, b3: np.ndarray) -> dict:
 
 def onsets_at_one_false(S: dict, score: np.ndarray, folds, *, kind: str, score_on=None, cand=None) -> dict:
     """Liczba włączeń w dzień na dobę przy progu dającym ≤ 1 wyraźnie fałszywy na dobę w każdym miesiącu (TRENING.md 5.4,
-    miara pomocnicza; próg dobrany na miesiącu, jak krzywe, więc tylko opisowo)."""
+    miara pomocnicza; próg dobrany na miesiącu, jak krzywe, więc tylko opisowo), z kosztem i kierunkiem szukania jak w regule
+    progu (`ev.COST`, `ev.SCAN`); bez progu z ≤ 1: najmniej czuły kandydat."""
     ctx, month = S["ctx"], S["month"]
     n_on = n_false = 0
     hours = 0.0
@@ -448,21 +451,18 @@ def onsets_at_one_false(S: dict, score: np.ndarray, folds, *, kind: str, score_o
         s = score[sl]
         c = np.sort(np.unique(cand if cand is not None else np.quantile(s[np.isfinite(s)], 1 - np.geomspace(0.5, 2e-5, 90))))
         so = None if score_on is None else score_on[sl]
-        best = None
-        for th in c:
+
+        def alarm(th):
             on = np.zeros(score.size, dtype=bool)
             on[sl] = ev.alarm_mask(s, th, th, ctx.night[sl], kind=kind, score_on=so)
-            fd, _fn, _ = ev.false_rates(ctx, on, evm, ev.MAIN)
-            if fd <= 1.0:
-                best = on
-                break
-        if best is None:
-            best = on
-        st, _ = ev.onsets(best & evm)
-        day = st[~ctx.night[st]]
-        cls = ctx.classify(day, ev.MAIN) if day.size else np.zeros(0, dtype=object)
-        n_on += day.size
-        n_false += int((cls == "falszywy").sum())
+            return on
+
+        (i,) = ev.scan_pick(c.size, lambda i: (ev.false_rates(ctx, alarm(c[i]), evm, ev.MAIN, ev.COST)[0] <= 1.0,), 1, ev.SCAN)
+        best = alarm(c[i if i is not None else -1])
+        st, en = ev.onsets(best & evm)
+        cls = ctx.classify(st, ev.MAIN) if st.size else np.zeros(0, dtype=object)
+        n_on += int((~ctx.night[st]).sum())
+        n_false += ev.false_counts(ctx, st, en, cls, ev.COST)[0].size
         hours += (ctx.has_data & evm & ~ctx.night).sum() * ev.GRID_MS / 3_600_000
     return {"wlaczenia_na_dobe": n_on / (hours / ev.DAY_H), "falszywe_na_dobe": n_false / (hours / ev.DAY_H)}
 
@@ -474,7 +474,7 @@ def simulate(B: dict, S: dict, score: np.ndarray, model: str, score_on=None) -> 
     cand = t1.FORECAST if kind == "mgdl" else None
     bud = (S["cfg"]["budzety"]["dzien_na_dobe"], S["cfg"]["budzety"]["noc_na_tydzien"])
     return t1.run_policy(S["ctx"], score, S["folds"], S["cal"], cand, ev.MAIN, S["epf"], S["epf2"], S["month"], kind=kind,
-                         factor=ev.CAL_FACTOR, min_days=ev.MIN_OOF_DAYS, budgets=bud, score_on=score_on)  # fmt: skip
+                         factor=ev.CAL_FACTOR, min_days=ev.MIN_OOF_DAYS, budgets=bud, score_on=score_on, scan=ev.SCAN, cost=ev.COST)  # fmt: skip
 
 
 def policy_summary(S: dict, r: dict, ref: dict) -> dict:
@@ -506,7 +506,8 @@ def spread(rows: list[dict]) -> dict:
 # --- MLflow ----------------------------------------------------------------------------------------------------------
 
 def log_mlflow(B: dict, rdir: Path, st: dict, summary: dict, log=print) -> int:
-    """Przebieg na zadanie (nazwa etap/model-wersja/fałd/ziarno) z parametrami, skrótem danych, wersją kodu i urządzeniem."""
+    """Przebieg na zadanie (nazwa etap/model-wersja/fałd/ziarno) z parametrami, skrótem danych, wersją kodu i urządzeniem,
+    plus przebieg podsumowania oceny. Ponowna ocena tego samego katalogu uczenia dopisuje tylko nowe podsumowanie."""
     os.environ.setdefault("MLFLOW_TRACKING_URI", f"file:{ROOT / 'mlruns'}")
     os.environ["MLFLOW_ALLOW_FILE_STORE"] = "true"
     os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
@@ -514,8 +515,10 @@ def log_mlflow(B: dict, rdir: Path, st: dict, summary: dict, log=print) -> int:
 
     mlflow.set_experiment("etap-D")
     tags = {"etap": "D", "dane_sha": B["data_sha"][:16], "kod": code_version(), "osoba": B["person"], "katalog_uczenia": rdir.name}
+    logged = mlflow.search_runs(experiment_names=["etap-D"], output_format="list",
+                                filter_string=f"tags.katalog_uczenia = '{rdir.name}' AND attributes.run_name LIKE 'D/_-%'")  # fmt: skip
     n = 0
-    for mode in ("zatrzymana", "douczona", "pomocnicza"):
+    for mode in ("zatrzymana", "douczona", "pomocnicza") if not logged else ():
         for i, name in enumerate(B["names"]):
             for s in B["seeds"]:
                 a = np.load(task_path(rdir / "A", mode, name, s))
@@ -544,10 +547,10 @@ def log_mlflow(B: dict, rdir: Path, st: dict, summary: dict, log=print) -> int:
                             mlflow.log_metric("strata_walidacji", v, step=e + 1)
                     mlflow.log_metrics(met)
                 n += 1
-    with mlflow.start_run(run_name="D/podsumowanie", tags=tags):
+    with mlflow.start_run(run_name="D/podsumowanie", tags=tags | {"skan_progu": ev.SCAN, "koszt_progu": ev.COST}):
         mlflow.log_params({"E_gwiazdka": st["E"], **{f"N_gwiazdka_{h}": v for h, v in st["N"].items()}})
         mlflow.log_metrics(summary)
-    log(f"  MLflow: {n + 1} przebiegów (eksperyment etap-D)")
+    log(f"  MLflow: {n + 1} przebiegów (eksperyment etap-D)" + (f"; przebiegi zadań już były ({len(logged)})" if logged else ""))
     return n + 1
 
 
@@ -715,26 +718,34 @@ def write(res: dict, pdir: Path) -> Path:
         w.append("MAE prognozy zmiany cukru (mg/dL); pokrycie przedziału P10–P90 modelu A (czyste): "
                  f"30 min {fpct(o['gesto']['czyste']['pokrycie_p10_p90']['30'], 0)}, 60 min {fpct(o['gesto']['czyste']['pokrycie_p10_p90']['60'], 0)} (cel 80%).\n")  # fmt: skip
         w.append(md_table(["fałdy", "prognoza", "min", "MAE [95%]", "rozrzut ziaren"], rows))
-        rows = []
-        for m in ("A", "B", "K"):
-            p = o["polityki"][m]
-            d = p["roznica_b3_uls"]
-            cz = p["koszt"]["czyste"]
-            zs = o["ziarna"][m]
-            rows.append([MODEL_NAMES[m], fpct(p["czyste"]["ostrzezone"], 0), fpct(p["czyste: dzień"]["ostrzezone"], 0), fpct(p["czyste: noc"]["ostrzezone"], 0),
-                         f"{fnum(d['czyste']['roznica_min'], 1)} [{fnum(d['czyste']['ci'][0], 1)}; {fnum(d['czyste']['ci'][1], 1)}]",
-                         fnum(cz["falszywe_dzien_na_dobe"], 2), fnum(cz["falszywe_noc_na_tydzien"], 2),
-                         f"{fnum(100 * zs['ostrzezone']['sd'], 1)} pp; {fnum(zs['roznica_min']['sd'], 1)} min"])  # fmt: skip
-        b3 = res["b3_uls"]
-        rows.append([MODEL_NAMES["b3_uls"], fpct(b3["czyste"]["ostrzezone"], 0), fpct(b3["czyste: dzień"]["ostrzezone"], 0), fpct(b3["czyste: noc"]["ostrzezone"], 0),
-                     "0", fnum(b3["koszt"]["czyste"]["falszywe_dzien_na_dobe"], 2), fnum(b3["koszt"]["czyste"]["falszywe_noc_na_tydzien"], 2), "–"])  # fmt: skip
-        w.append("Szybka symulacja alarmów przy progu wariantu 1 (jak etap C), fałdy czyste: ostrzeżone ≥ 15 min (razem / dzień / noc), różnica "
-                 "wyprzedzenia wobec B3-ULS na epizod (min, BCa 95%), wyraźnie fałszywe zrealizowane (dzień na dobę, noc na tydzień), rozrzut ziaren "
-                 "(odchylenie standardowe odsetka ostrzeżonych i różnicy wyprzedzenia).\n")  # fmt: skip
-        w.append(md_table(["polityka (z B0-rodzina)", "ostrz.", "dzień", "noc", "różnica (min)", "fałsz. dzień", "fałsz. noc", "rozrzut ziaren"], rows))
+        for g in ("czyste", "strojenia"):
+            rows = []
+            for m in ("A", "B", "K", "b3_uls"):
+                p = res["b3_uls"] if m == "b3_uls" else o["polityki"][m]
+                k = p["koszt"][g]
+                bad = sorted(set(k["zdegenerowane_faldy"]) | set(p["koszt"]["wszystkie"]["zdegenerowane_faldy"]))
+                name = MODEL_NAMES[m] + (f" (NIEWAŻNA: alarm > {fpct(ev.DEGENERATE_SHARE, 0)} czasu w {', '.join(bad)})" if bad else "")
+                if m == "b3_uls":
+                    diff, sd = "0", "–"
+                else:
+                    d, zs = p["roznica_b3_uls"][g], o["ziarna"][m]
+                    diff = f"{fnum(d['roznica_min'], 1)} [{fnum(d['ci'][0], 1)}; {fnum(d['ci'][1], 1)}]"
+                    sd = f"{fnum(100 * zs['ostrzezone']['sd'], 1)} pp; {fnum(zs['roznica_min']['sd'], 1)} min" if g == "czyste" else "–"
+                rows.append([name, fpct(p[g]["ostrzezone"], 0), fpct(p[f"{g}: dzień"]["ostrzezone"], 0), fpct(p[f"{g}: noc"]["ostrzezone"], 0), diff,
+                             fnum(k["falszywe_dzien_na_dobe"], 2), fnum(k["falszywe_noc_na_tydzien"], 2), fnum(k["falszywe_wlaczenia_dzien_na_dobe"], 2),
+                             fnum(k["powiadomienia_dzien_na_dobe"], 1), fnum(k["powiadomienia_noc_na_tydzien"], 1), fpct(k["czas_wlaczony_max"], 0), sd])  # fmt: skip
+            w.append(f"Szybka symulacja alarmów przy progu wariantu 1 (jak etap C), fałdy {g}"
+                     + (" (wynik główny)" if g == "czyste" else " (strojenia, osobno)") + ": ostrzeżone ≥ 15 min (razem / dzień / noc), różnica "
+                     "wyprzedzenia wobec B3-ULS na epizod (min, BCa 95%), wyraźnie fałszywe powiadomienia zrealizowane (dzień na dobę, noc na tydzień; "
+                     "koszt do budżetu), wyraźnie fałszywe włączenia w dzień (dawna jednostka), wszystkie powiadomienia sygnału, najdłuższa część czasu "
+                     "z danymi z włączonym alarmem polityki w jednym fałdzie, rozrzut ziaren (odchylenie standardowe odsetka ostrzeżonych i różnicy "
+                     "wyprzedzenia).\n")  # fmt: skip
+            w.append(md_table(["polityka (z B0-rodzina)", "ostrz.", "dzień", "noc", "różnica (min)", "fałsz. pow. dzień", "fałsz. pow. noc", "fałsz. włącz. dzień",
+                               "pow. dzień", "pow. noc", "alarm wł. (maks.)", "rozrzut ziaren"], rows))  # fmt: skip
         rows = [[MODEL_NAMES[m], *(fnum(o["wlaczenia"][m][g]["wlaczenia_na_dobe"], 2) for g in ("czyste", "strojenia"))] for m in ("A", "B", "K")]
         rows.append([MODEL_NAMES["b3_uls"], *(fnum(res["b3_uls_wlaczenia"][g]["wlaczenia_na_dobe"], 2) for g in ("czyste", "strojenia"))])
-        w.append("Włączenia alarmu w dzień na dobę przy progu dającym 1 wyraźnie fałszywy na dobę w miesiącu (miara pomocnicza; próg dobrany na miesiącu).\n")
+        w.append("Włączenia alarmu w dzień na dobę przy progu dającym 1 wyraźnie fałszywe powiadomienie na dobę w miesiącu (miara pomocnicza; próg "
+                 "dobrany na miesiącu, szukany od strony ostrożnej).\n")  # fmt: skip
         w.append(md_table(["model", "czyste", "strojenia"], rows))
         folds = list(res["poziomy"])
         rows = []

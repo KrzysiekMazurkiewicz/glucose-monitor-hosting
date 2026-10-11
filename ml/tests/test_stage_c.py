@@ -142,3 +142,157 @@ def test_stage2_gate_needs_same_thresholds_and_2_pp():
     assert not sc.stage2_gate({**a, "ostrzezone": 0.43}, ref)["zgodne"]  # 3 pp > 2 pp
     a["faldy"]["2025-11"]["prog_dzien"] = -69.0
     assert not sc.stage2_gate(a, ref)["zgodne"]
+
+
+# --- reguła progu: kierunek szukania (PLAN 13.19) --------------------------------------------------------------------------
+
+def test_scan_pick_from_conservative_side_stops_at_first_breach():
+    day = [True, False, False, True, True]  # kandydat 0 (najczulszy): alarm prawie stale włączony, mało włączeń, koszt w budżecie
+    night = [True, True, True, True, True]
+    seen = []
+
+    def within(i):
+        seen.append(i)
+        return day[i], night[i]
+
+    assert ev.scan_pick(5, within, 2, "od_czulego") == [0, 0]  # etap 2: pierwszy w budżecie od najczulszego
+    seen.clear()
+    assert ev.scan_pick(5, within, 2, "od_ostroznego") == [3, 0]  # dzień: ostatni przed przekroczeniem; noc: wszystkie w budżecie
+    assert seen == [4, 3, 2, 1, 0]
+    assert ev.scan_pick(3, lambda i: ([True, True, False][i],), 1, "od_ostroznego") == [None]  # najmniej czuły już poza budżetem
+    assert ev.scan_pick(3, lambda i: ([True, True, False][i],), 1, "od_czulego") == [0]
+    with pytest.raises(ValueError):
+        ev.scan_pick(3, lambda i: (True,), 1, "od_srodka")
+    assert ev.SCAN == "od_ostroznego" and set(ev.SCANS) == {"od_czulego", "od_ostroznego"}
+
+
+def hourly_spikes(c: ev.EvalCtx) -> np.ndarray:
+    """Wynik 1,0 przez cały czas i 3,0 co godzinę: przy progu 0,5 alarm włączony bez przerwy (1 włączenie na cały okres), przy
+    2,0 włączenie co godzinę, przy 4,0 żadnego."""
+    minute = np.array([dt.datetime.fromtimestamp(int(t) / 1000, TZ).minute for t in c.t])
+    return np.where(minute == 0, 3.0, 1.0)
+
+
+def test_threshold_rule_conservative_scan_rejects_always_on_threshold():
+    c = ctx_flat(40)
+    score, cal, cands = hourly_spikes(c), np.ones(c.t.size, dtype=bool), np.array([0.5, 2.0, 4.0])
+    d, n, info = ev.threshold_rule(c, score, cal, cands, ev.MAIN, kind="wzgledna")
+    assert (d, n) == (0.5, 0.5)  # etap 2: alarm stale włączony mieści się w budżecie
+    d, n, info = ev.threshold_rule(c, score, cal, cands, ev.MAIN, kind="wzgledna", scan="od_ostroznego")
+    assert (d, n) == (4.0, 4.0) and not info["poza_budzetem_dzien"] and not info["poza_budzetem_noc"]
+
+
+def test_conservative_scan_equals_stage2_rule_when_cost_is_monotone():
+    c = ctx_flat(40)
+    hour = np.array([dt.datetime.fromtimestamp(int(t) / 1000, TZ).hour for t in c.t])
+    minute = np.array([dt.datetime.fromtimestamp(int(t) / 1000, TZ).minute for t in c.t])
+    score = np.zeros(c.t.size)
+    score[(minute == 0) & (hour == 10)] = 3.0
+    score[(minute == 0) & (hour == 15) & (np.arange(c.t.size) // 288 % 5 < 4)] = 2.0
+    cal, cands = np.ones(c.t.size, dtype=bool), np.array([1.0, 2.0, 3.0, 4.0])
+    for factor, want in ((1.0, 3.0), (0.75, 4.0)):  # jak test_threshold_rule_factor_and_minimum_days
+        got = [ev.threshold_rule(c, score, cal, cands, ev.MAIN, kind="wzgledna", factor=factor, scan=s)[:2] for s in ev.SCANS]
+        assert got[0] == got[1] and got[0][0] == want
+    tab = table()
+    for factor in (1.0, 0.75):
+        a, b = (thr.thresholds(tab, "90_dni", ["2026-03"], {}, 1.0, 2.0, factor=factor, scan=s)["2026-03"] for s in ev.SCANS)
+        assert np.array_equal(a[0], b[0], equal_nan=True) and np.array_equal(a[1], b[1], equal_nan=True)
+
+
+def test_daily_table_rules_scan_from_conservative_side():
+    tab = table()
+    tab.fd[0], tab.fn[0] = 0.0, 0.0  # kandydat 0: alarm prawie stale włączony, bez fałszywych włączeń
+    i = thr.fold_dates(tab, "2026-03")
+    old = thr.thresholds(tab, "90_dni", ["2026-03"], {}, 1.0, 2.0)["2026-03"]
+    new = thr.thresholds(tab, "90_dni", ["2026-03"], {}, 1.0, 2.0, scan="od_ostroznego")["2026-03"]
+    assert (old[0][i] == 0.0).all() and (new[0][i] == 3.0).all()  # dzień: kandydat 2 ma 7/6 > 1 na dobę, więc 3
+    assert (old[1][i] == 0.0).all() and (new[1][i] == 3.0).all()  # noc: 2 × 7/6 = 2,33 > 2 na tydzień, więc 3
+    assert thr._pick(tab, np.arange(tab.dates.size), -1.0, -1.0, scan="od_ostroznego") == (9.0, 9.0, True, True)
+
+
+def test_stage_c_settings_keep_stage2_rule_only_for_the_stage2_card():
+    from ghml import stage_c as sc
+
+    assert sc.SETTINGS["etap2"]["scan"] == sc.SETTINGS["histereza"]["scan"] == "od_czulego"
+    assert sc.SETTINGS["etap2"]["cost"] == sc.SETTINGS["histereza"]["cost"] == "wlaczenia"
+    assert sc.SETTINGS["etap_c"]["scan"] == ev.SCAN and sc.SETTINGS["etap_c"]["cost"] == ev.COST == "powiadomienia"
+
+
+def test_onsets_at_one_false_scans_from_conservative_side():
+    from ghml import stage_d
+
+    c = ctx_flat(40)
+    month = np.array([dt.datetime.fromtimestamp(int(t) / 1000, TZ).strftime("%Y-%m") for t in c.t])
+    r = stage_d.onsets_at_one_false({"ctx": c, "month": month}, hourly_spikes(c), ["2026-02"], kind="wzgledna", cand=np.array([0.5, 2.0, 4.0]))
+    assert r["wlaczenia_na_dobe"] == 0.0 and r["falszywe_na_dobe"] == 0.0  # próg 4,0, nie 0,5 (alarm stale włączony)
+
+
+# --- koszt do budżetu z powiadomień i polityka zdegenerowana (TRENING.md 5.4 po etapie D) ---------------------------------
+
+def test_notification_cost_counts_repeats_of_false_alarms_at_their_own_time():
+    c = ctx_flat(2)
+    on = np.zeros(c.t.size, dtype=bool)
+    on[156:170] = True  # 21:00–22:10 pierwszego dnia: powiadomienia 21:00, 21:30 (dzień) i 22:00 (noc)
+    st, en = ev.onsets(on)
+    steps, run = ev.notification_steps(c, st, en)
+    assert steps.tolist() == [156, 162, 168] and run.tolist() == [0, 0, 0]
+    assert c.t[steps].tolist() == ev.notifications(c, on).tolist()
+    cls = c.classify(st, ev.MAIN)
+    assert [x.size for x in ev.false_counts(c, st, en, cls, "wlaczenia")] == [1, 0]
+    assert [x.size for x in ev.false_counts(c, st, en, cls, "powiadomienia")] == [2, 1]
+    fd_w, fn_w, _ = ev.false_rates(c, on, np.ones(c.t.size, dtype=bool), ev.MAIN)
+    fd_p, fn_p, _ = ev.false_rates(c, on, np.ones(c.t.size, dtype=bool), ev.MAIN, "powiadomienia")
+    assert fd_p == 2 * fd_w and fn_w == 0 and fn_p > 0
+    with pytest.raises(ValueError):
+        ev.false_counts(c, st, en, cls, "minuty")
+
+
+def test_threshold_rule_with_notification_cost_rejects_always_on_alarm_from_either_side():
+    c = ctx_flat(40)
+    score, cal, cands = hourly_spikes(c), np.ones(c.t.size, dtype=bool), np.array([0.5, 2.0, 4.0])
+    for scan in ev.SCANS:  # przy 0,5 alarm stale włączony: 48 powiadomień na dobę, więc poza budżetem bez względu na kierunek
+        d, n, info = ev.threshold_rule(c, score, cal, cands, ev.MAIN, kind="wzgledna", scan=scan, cost="powiadomienia")
+        assert (d, n) == (4.0, 4.0) and not info["poza_budzetem_dzien"]
+
+
+def _policy_inputs(days: int = 40):
+    import pandas as pd
+
+    c = ctx_flat(days)
+    month = np.array([dt.datetime.fromtimestamp(int(t) / 1000, TZ).strftime("%Y-%m") for t in c.t])
+    empty = pd.DataFrame({"fald": pd.Series([], dtype=object), "k": pd.Series([], dtype="int64"), "start": pd.Series([], dtype="int64"),
+                          "noc": pd.Series([], dtype=bool)})  # fmt: skip
+    return c, month, empty
+
+
+def test_run_policy_flags_degenerate_policy_and_keeps_both_cost_units():
+    from ghml import track1 as t1
+
+    c, month, epf = _policy_inputs()
+    cal = {"2026-03": month == "2026-02"}
+    res = t1.run_policy(c, np.ones(c.t.size), ["2026-03"], cal, np.array([0.5]), ev.MAIN, epf, epf, month, kind="wzgledna",
+                        scan=ev.SCAN, cost=ev.COST)  # fmt: skip
+    k = t1.cost_on(res, ["2026-03"])
+    assert res["progi"]["2026-03"]["poza_budzetem_dzien"]  # jedyny kandydat: alarm stale włączony, poza budżetem powiadomień
+    assert k["zdegenerowane_faldy"] == ["2026-03"] and k["czas_wlaczony_max"] == 1.0 and k["jednostka_kosztu"] == "powiadomienia"
+    assert k["falszywe_dzien_na_dobe"] == k["falszywe_powiadomienia_dzien_na_dobe"] == 30.0  # 15 h dnia × 2 powiadomienia na godzinę
+    assert k["falszywe_wlaczenia_dzien_na_dobe"] < 1.0  # jedno włączenie na cały fałd
+    quiet = t1.run_policy(c, hourly_spikes(c), ["2026-03"], cal, np.array([0.5, 2.0, 4.0]), ev.MAIN, epf, epf, month, kind="wzgledna",
+                          scan=ev.SCAN, cost=ev.COST)  # fmt: skip
+    q = t1.cost_on(quiet, ["2026-03"])
+    assert q["zdegenerowane_faldy"] == [] and q["czas_wlaczony_max"] == 0.0 and q["falszywe_dzien_na_dobe"] == 0.0
+
+
+def test_daily_table_and_curves_count_notifications():
+    from ghml import curves as cv
+
+    c, month, epf = _policy_inputs(3)
+    score = np.ones(c.t.size)  # przy progu 0,5 jeden przebieg alarmu przez 3 doby
+    n_notif = ev.notifications(c, ev.alarm_mask(score, 0.5, 0.5, c.night, kind="wzgledna")).size
+    tab_w = thr.daily_table(c, score, np.ones(c.t.size, dtype=bool), kind="wzgledna", cands=np.array([0.5]))
+    tab_p = thr.daily_table(c, score, np.ones(c.t.size, dtype=bool), kind="wzgledna", cands=np.array([0.5]), cost="powiadomienia")
+    assert tab_w.fd.sum() + tab_w.fn.sum() == 1 and tab_p.fd.sum() + tab_p.fn.sum() == n_notif == 3 * 48
+    fr = cv.frame(c, epf, ["2026-02"], month)
+    d = cv.decompose(c, fr, score, ["2026-02"], month, epf, thresholds=[0.5], kind="wzgledna", cost="powiadomienia")
+    assert d.fd.sum() + d.fn.sum() == n_notif
+    assert cv.decompose(c, fr, score, ["2026-02"], month, epf, thresholds=[0.5], kind="wzgledna").fd.sum() == 1

@@ -1,7 +1,8 @@
 """Etap J1 (TRENING.md 11, PROMPT-AGENT.md J1): druga osoba na miesiącach kalibracji (u osoby 2: 2025-08..2026-03).
 
-1. Punkty odniesienia z regułą progu i histerezą z etapu C (wariant 1, kalibracja na 0,75 budżetu, minimum 30/60 dni) na
-   fałdach kalibracyjnych, każdy razem z B0-rodzina (ustawienia z konfiguracji osoby).
+1. Punkty odniesienia z regułą progu i histerezą z etapu C (wariant 1, kalibracja na 0,75 budżetu, minimum 30/60 dni;
+   po etapie D według TRENING.md 5.4 i PLAN 13.19: koszt z wyraźnie fałszywych powiadomień, próg szukany od strony
+   ostrożnej) na fałdach kalibracyjnych, każdy razem z B0-rodzina (ustawienia z konfiguracji osoby).
 2. Kontrola `known_at` (J0.3): B3-ULS, B3 i B6 policzone dwa razy, z prawdziwym `known_at` osoby i z syntetycznym według
    reguły osoby odniesienia (czas zdarzenia + jej 95. percentyle opóźnień, osobno na kolekcję). Cały ciąg liczy się od
    nowa: cechy, B0-rodzina, próg z reguły. Różnica wyprzedzenia w parach na epizod (przedział BCa z bootstrapu blokami dób
@@ -95,6 +96,7 @@ def run(person: str, ref_person: str = "osoba-testowa-1", data_root: Path = DATA
             "epizody": len(S["epf"]), "epizody_na_fald": {f: int((S["epf"]["fald"] == f).sum()) for f in S["folds"]},
             "dni_kalibracji": {f: int(len(set(pd.to_datetime(S["ctx"].t[S["cal"][f]], unit="ms", utc=True).tz_convert(nz.TZ).date))) for f in S["folds"]},
             "ustawienia": {"wariant_progu": "1 (90 dni)", "kalibracja": ev.CAL_FACTOR, "minimum_dni": list(ev.MIN_OOF_DAYS),
+                           "kierunek_szukania": sc.SETTINGS["etap_c"]["scan"], "jednostka_kosztu": sc.SETTINGS["etap_c"]["cost"],
                            "b0_rodzina": S["cfg"]["b0_rodzina"], "budzety": S["cfg"]["budzety"]},
             "polityki": out_pol, "kontrola_known_at": ctl, "opoznienie_odniesienia_ms": ref_ka["opoznienie_ms"],
             "opoznienia_cgm": delay_table(S["prep"].cgm), "czas_s": round(time.time() - t0)}  # fmt: skip
@@ -108,17 +110,23 @@ def write(res: dict, pdir: Path) -> Path:
     w.append(f"Część rozwojowa do {res['koniec_czesci_rozwojowej'][:10]} (nic później nie jest wczytywane). Fałdy kalibracyjne: "
              + ", ".join(f"{f} ({res['epizody_na_fald'][f]} epizodów, {res['dni_kalibracji'][f]} dni kalibracji)" for f in res["foldy"])
              + f". Ustawienia etapu C: wariant 1, kalibracja na {fnum(res['ustawienia']['kalibracja'], 2)} budżetu, minimum "
-             f"{res['ustawienia']['minimum_dni'][0]}/{res['ustawienia']['minimum_dni'][1]} dni, histereza; B0-rodzina: "
+             f"{res['ustawienia']['minimum_dni'][0]}/{res['ustawienia']['minimum_dni'][1]} dni, histereza, koszt do budżetu = wyraźnie fałszywe "
+             "powiadomienia (włączenie i ponowienia co 30 min), próg szukany od strony ostrożnej (TRENING.md 5.4, PLAN 13.19); B0-rodzina: "
              f"low {res['ustawienia']['b0_rodzina']['low']}, urgent_low {res['ustawienia']['b0_rodzina']['urgent_low']}.\n")  # fmt: skip
     w.append("## Punkty odniesienia na fałdach kalibracyjnych\n")
     rows = []
     for k in ("b0_rodzina", "b0_70") + t1.BASELINES:
         p = res["polityki"][k]
         cst = p.get("koszt", {}).get("wszystkie", {})
-        rows.append([sc.SHORT.get(k, k), fpct(p["wszystkie"]["ostrzezone"], 0), fpct(p["wszystkie: dzień"]["ostrzezone"], 0), fpct(p["wszystkie: noc"]["ostrzezone"], 0),
+        bad = cst.get("zdegenerowane_faldy", [])
+        name = sc.SHORT.get(k, k) + (f" (NIEWAŻNA: alarm > {fpct(ev.DEGENERATE_SHARE, 0)} czasu w {', '.join(bad)})" if bad else "")
+        rows.append([name, fpct(p["wszystkie"]["ostrzezone"], 0), fpct(p["wszystkie: dzień"]["ostrzezone"], 0), fpct(p["wszystkie: noc"]["ostrzezone"], 0),
                      fnum(p["wszystkie"]["wyprzedzenie_min"], 1), fnum(cst.get("falszywe_dzien_na_dobe"), 2), fnum(cst.get("falszywe_noc_na_tydzien"), 2),
-                     fnum(cst.get("powiadomienia_dzien_na_dobe"), 2)])  # fmt: skip
-    w.append(md_table(["polityka", "ostrzeżone ≥ 15 min", "dzień", "noc", "wyprz. (min)", "fałsz. dzień/dobę", "fałsz. noc/tydz.", "powiad. dzień/dobę"], rows))
+                     fnum(cst.get("powiadomienia_dzien_na_dobe"), 2), fpct(cst.get("czas_wlaczony_max"), 0)])  # fmt: skip
+    w.append("Koszt: wyraźnie fałszywe powiadomienia (dzień na dobę, noc na tydzień); obok wszystkie powiadomienia sygnału w dzień i najdłuższa "
+             "część czasu z danymi z włączonym alarmem polityki w jednym fałdzie.\n")  # fmt: skip
+    w.append(md_table(["polityka", "ostrzeżone ≥ 15 min", "dzień", "noc", "wyprz. (min)", "fałsz. pow. dzień/dobę", "fałsz. pow. noc/tydz.", "powiad. dzień/dobę",
+                       "alarm wł. (maks.)"], rows))  # fmt: skip
     w.append("## Kontrola known_at (J0.3)\n")
     w.append("Te same epizody; wersja syntetyczna: każdy dokument „wiadomo od” = czas zdarzenia + 95. percentyl opóźnienia osoby "
              f"odniesienia ({', '.join(f'{c} {fnum(v / 60_000, 2)} min' for c, v in res['opoznienie_odniesienia_ms'].items())}). "
@@ -131,7 +139,7 @@ def write(res: dict, pdir: Path) -> Path:
                      f"{fnum(d['est'], 2)} [{fnum(d['lo'], 2)}; {fnum(d['hi'], 2)}]",
                      f"{fnum(c['koszt_prawdziwe']['falszywe_dzien_na_dobe'], 2)} → {fnum(c['koszt_syntetyczne']['falszywe_dzien_na_dobe'], 2)}",
                      f"{fnum(c['koszt_prawdziwe']['falszywe_noc_na_tydzien'], 2)} → {fnum(c['koszt_syntetyczne']['falszywe_noc_na_tydzien'], 2)}"])  # fmt: skip
-    w.append(md_table(["polityka", "epizody", "ostrzeżone", "wyprzedzenie (min)", "różnica wyprzedzenia (min)", "fałsz. dzień/dobę", "fałsz. noc/tydz."], rows))
+    w.append(md_table(["polityka", "epizody", "ostrzeżone", "wyprzedzenie (min)", "różnica wyprzedzenia (min)", "fałsz. pow. dzień/dobę", "fałsz. pow. noc/tydz."], rows))
     w.append("## Opóźnienia odczytów CGM w miesiącach kalibracji\n")
     w.append(md_table(["miesiąc", "odczyty", "mediana (min)", "p95 (min)", "powyżej 15 min"],
                       [[r["miesiac"], fnum(r["odczyty"]), fnum(r["mediana_min"], 1), fnum(r["p95_min"], 1), fpct(r["ponad_15_min"], 1)] for r in res["opoznienia_cgm"]]))  # fmt: skip

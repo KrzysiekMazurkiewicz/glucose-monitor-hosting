@@ -23,6 +23,13 @@ GRID_MS = 5 * MIN_MS
 DAY_H, NIGHT_H_WEEK = 15.0, 63.0
 CAL_FACTOR = 0.75  # TRENING.md 5.4: próg kalibrujemy na 0,75 budżetu (koszt zrealizowany ma się zmieścić w 1,3 × budżet)
 MIN_OOF_DAYS = (30, 60)  # TRENING.md 5.4: co najmniej 30 dni wyników poza próbą dla progu dnia, 60 dla nocy
+# TRENING.md 5.4 (poprawka po etapie D, 11.10.2026; PLAN 13.19), od etapu C dla wszystkich polityk; domyślne argumenty
+# funkcji zostają przy etapie 2 (karta v0 i bramka etapu C)
+SCANS = ("od_czulego", "od_ostroznego")
+SCAN = "od_ostroznego"  # kierunek szukania progu
+COSTS = ("wlaczenia", "powiadomienia")
+COST = "powiadomienia"  # koszt do budżetu: wyraźnie fałszywe powiadomienia (włączenie i ponowienia co 30 min)
+DEGENERATE_SHARE = 0.25  # alarm polityki włączony dłużej niż ta część czasu z danymi w fałdzie = polityka zdegenerowana
 CLASSES = ("trafny", "spozniony", "prawie", "zapobiezony", "prawdopodobnie_leczony", "falszywy", "nieznany", "w_epizodzie")
 
 
@@ -130,43 +137,93 @@ def alarm_mask(score: np.ndarray, th_day: float, th_night: float, night: np.ndar
     return on
 
 
-def false_rates(ctx: EvalCtx, on: np.ndarray, days_mask: np.ndarray, v: Variant) -> tuple[float, float, dict]:
-    """Wyraźnie fałszywe w dzień (na dobę) i w nocy (na tydzień) na godziny z danymi w `days_mask`; plus liczby klas."""
-    st, _ = onsets(on & days_mask)
+def notification_steps(ctx: EvalCtx, st: np.ndarray, en: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Chwile siatki powiadomień przebiegów alarmu [st, en): włączenie i ponowienia co 30 min, dopóki alarm trwa (te same
+    czasy co `notifications`). Zwraca (indeks siatki powiadomienia, numer przebiegu)."""
+    if not st.size:
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+    t0, t1 = ctx.t[st], ctx.t[en - 1] + GRID_MS
+    n = -(-(t1 - t0) // REPEAT_MS)
+    run = np.repeat(np.arange(st.size), n)
+    k = np.arange(run.size) - np.repeat(np.cumsum(n) - n, n)
+    return np.searchsorted(ctx.t, t0[run] + k * REPEAT_MS, side="right") - 1, run
+
+
+def false_counts(ctx: EvalCtx, st: np.ndarray, en: np.ndarray, cls: np.ndarray, cost: str = "wlaczenia") -> tuple[np.ndarray, np.ndarray]:
+    """Chwile siatki, które liczą się do kosztu przebiegów alarmu [st, en) o klasach `cls` (klasa przebiegu = klasa jego
+    włączenia), osobno dzień i noc: `wlaczenia` (etap 2) = włączenia wyraźnie fałszywe, według pory włączenia;
+    `powiadomienia` (TRENING.md 5.4 po etapie D) = ich powiadomienia, każde według swojej pory."""
+    if cost not in COSTS:
+        raise ValueError(cost)
+    if cost == "wlaczenia":
+        idx = st[cls == "falszywy"]
+    else:
+        steps, run = notification_steps(ctx, st, en)
+        idx = steps[cls[run] == "falszywy"] if steps.size else steps
+    night = ctx.night[idx]
+    return idx[~night], idx[night]
+
+
+def false_rates(ctx: EvalCtx, on: np.ndarray, days_mask: np.ndarray, v: Variant, cost: str = "wlaczenia") -> tuple[float, float, dict]:
+    """Wyraźnie fałszywe w dzień (na dobę) i w nocy (na tydzień) na godziny z danymi w `days_mask`, w jednostkach kosztu
+    `cost` (`false_counts`); plus liczby klas włączeń."""
+    st, en = onsets(on & days_mask)
     cls = ctx.classify(st, v) if st.size else np.zeros(0, dtype=object)
-    night = ctx.night[st]
+    fd, fn = false_counts(ctx, st, en, cls, cost)
     hours_day = (ctx.has_data & days_mask & ~ctx.night).sum() * GRID_MS / 3_600_000
     hours_night = (ctx.has_data & days_mask & ctx.night).sum() * GRID_MS / 3_600_000
-    f_day = ((cls == "falszywy") & ~night).sum() / (hours_day / DAY_H) if hours_day else np.nan
-    f_night = ((cls == "falszywy") & night).sum() / (hours_night / NIGHT_H_WEEK) if hours_night else np.nan
+    f_day = fd.size / (hours_day / DAY_H) if hours_day else np.nan
+    f_night = fn.size / (hours_night / NIGHT_H_WEEK) if hours_night else np.nan
     counts = {c: int((cls == c).sum()) for c in CLASSES}
     return float(f_day), float(f_night), counts
 
 
+def scan_pick(n: int, within, k: int = 2, scan: str = "od_czulego") -> list:
+    """Indeks wybranego kandydata progu osobno dla każdego z `k` kryteriów (dzień, noc); kandydaci rosnąco, 0 = najczulszy.
+    `within(i)` zwraca `k` wartości „koszt kandydata i mieści się w budżecie”. `od_czulego` (etap 2): pierwszy w budżecie,
+    idąc od najczulszego. `od_ostroznego` (PLAN 13.19): idąc od najmniej czułego, ostatni przed pierwszym przekroczeniem
+    budżetu, czyli najczulszy, przy którym mieszczą się też wszystkie mniej czułe. Koszt nie rośnie razem z czułością do
+    końca (alarm włączony prawie bez przerwy ma mało włączeń), więc szukanie od czułego może wybrać alarm stale włączony
+    (etap D: alarm z prognozy, próg 200 mg/dL). None: żaden kandydat."""
+    if scan not in SCANS:
+        raise ValueError(scan)
+    best, done = [None] * k, [False] * k
+    for i in range(n) if scan == "od_czulego" else range(n - 1, -1, -1):
+        for j, ok in enumerate(within(i)):
+            if done[j]:
+                continue
+            if ok:
+                best[j], done[j] = i, scan == "od_czulego"
+            else:
+                done[j] = scan == "od_ostroznego"
+        if all(done):
+            break
+    return best
+
+
 def threshold_rule(ctx: EvalCtx, score: np.ndarray, cal: np.ndarray, candidates: np.ndarray, v: Variant, *,
                    budget_day: float = 1.0, budget_night: float = 2.0, kind: str = "bez", factor: float = 1.0,
-                   min_days: tuple[int, int] = (0, 0), score_on: np.ndarray | None = None) -> tuple[float, float, dict]:  # fmt: skip
+                   min_days: tuple[int, int] = (0, 0), score_on: np.ndarray | None = None, scan: str = "od_czulego",
+                   cost: str = "wlaczenia") -> tuple[float, float, dict]:  # fmt: skip
     """Najczulszy próg (najniższy), przy którym wyraźnie fałszywe w dniach kalibracji mieszczą się w `factor` × budżet, osobno
-    dla dnia i nocy (PLAN 2.6, 3.2 pkt 5; TRENING.md 5.4: factor 0,75). Alarm liczony na całej siatce z histerezą `kind`,
-    potem zawężony do dni kalibracji. Bez progu w budżecie: najwyższy kandydat i znacznik. Gdy dni kalibracji z danymi jest
-    mniej niż `min_days` (dzień, noc), próg jest nieokreślony (NaN = brak alarmu) i oznaczony."""
+    dla dnia i nocy (PLAN 2.6, 3.2 pkt 5; TRENING.md 5.4: factor 0,75), szukany w kierunku `scan` (`scan_pick`), z kosztem
+    w jednostkach `cost` (`false_counts`); od etapu C `SCAN` i `COST`. Alarm liczony na całej siatce z histerezą `kind`,
+    potem zawężony do dni kalibracji. Bez progu w budżecie: najwyższy kandydat i znacznik. Gdy dni kalibracji z danymi
+    jest mniej niż `min_days` (dzień, noc), próg jest nieokreślony (NaN = brak alarmu) i oznaczony."""
     cand = np.sort(np.unique(candidates[np.isfinite(candidates)]))
     cd = ctx.t[cal & ctx.has_data]
     n_days = len(set(pd.to_datetime(cd, unit="ms", utc=True).tz_convert(TZ).date)) if cd.size else 0
-    best_day = best_night = None
-    for th in cand:
-        on = alarm_mask(score, th, th, ctx.night, kind=kind, score_on=score_on) & cal
-        fd, fn, _ = false_rates(ctx, on, cal, v)
-        if best_day is None and fd <= factor * budget_day:
-            best_day = th
-        if best_night is None and fn <= factor * budget_night:
-            best_night = th
-        if best_day is not None and best_night is not None:
-            break
-    info = {"poza_budzetem_dzien": best_day is None, "poza_budzetem_noc": best_night is None, "dni_kalibracji": n_days,
+
+    def within(i):
+        on = alarm_mask(score, cand[i], cand[i], ctx.night, kind=kind, score_on=score_on) & cal
+        fd, fn, _ = false_rates(ctx, on, cal, v, cost)
+        return fd <= factor * budget_day, fn <= factor * budget_night
+
+    i_d, i_n = scan_pick(cand.size, within, 2, scan)
+    info = {"poza_budzetem_dzien": i_d is None, "poza_budzetem_noc": i_n is None, "dni_kalibracji": n_days,
             "okno_niepelne_dzien": n_days < min_days[0], "okno_niepelne_noc": n_days < min_days[1]}  # fmt: skip
-    th_d = float(best_day if best_day is not None else cand[-1])
-    th_n = float(best_night if best_night is not None else cand[-1])
+    th_d = float(cand[i_d] if i_d is not None else cand[-1])
+    th_n = float(cand[i_n] if i_n is not None else cand[-1])
     return (np.nan if info["okno_niepelne_dzien"] else th_d, np.nan if info["okno_niepelne_noc"] else th_n, info)
 
 
