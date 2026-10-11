@@ -64,7 +64,7 @@ def candidates(score: np.ndarray, mask: np.ndarray) -> np.ndarray:
 
 
 def daily_table(ctx: ev.EvalCtx, score: np.ndarray, eval_mask: np.ndarray, v: ev.Variant = ev.MAIN, *, kind: str = "bez",
-                cands: np.ndarray | None = None, cost: str = "wlaczenia") -> DailyTable:  # fmt: skip
+                cands: np.ndarray | None = None, cost: str = "wlaczenia", score_on: np.ndarray | None = None) -> DailyTable:  # fmt: skip
     """Kandydat × dzień: wyraźnie fałszywe w dzień i w nocy przy alarmie z histerezą `kind` (ten sam próg dzień i noc),
     w jednostkach `cost` (`ev.false_counts`: włączenia albo powiadomienia, każde w dniu i porze swojej chwili)."""
     dates, didx = local_dates(ctx.t)
@@ -76,7 +76,7 @@ def daily_table(ctx: ev.EvalCtx, score: np.ndarray, eval_mask: np.ndarray, v: ev
     hn = np.bincount(didx[ctx.has_data & ctx.night], minlength=nd) * h
     oos = np.bincount(didx[ctx.has_data & np.isfinite(score)], minlength=nd) > 0
     for i, c in enumerate(cands):
-        st, en = ev.onsets(ev.alarm_mask(score, c, c, ctx.night, kind=kind))
+        st, en = ev.onsets(ev.alarm_mask(score, c, c, ctx.night, kind=kind, score_on=score_on))
         if not st.size:
             continue
         xd, xn = ev.false_counts(ctx, st, en, ctx.classify(st, v), cost)
@@ -104,17 +104,20 @@ def fold_dates(tab: DailyTable, month: str) -> np.ndarray:
 
 
 def thresholds(tab: DailyTable, rule: str, folds: list[str], prev_months: dict[str, list[str]], budget_day: float, budget_night: float, *,
-               factor: float = 1.0, min_days: tuple[int, int] = (0, 0), inner_days: dict | None = None, scan: str = "od_czulego") -> dict:  # fmt: skip
+               factor: float = 1.0, min_days: tuple[int, int] = (0, 0), inner_days: dict | None = None, scan: str = "od_czulego",
+               inner_tabs: dict | None = None) -> dict:  # fmt: skip
     """{fałd: (próg dzień na datę, próg noc na datę)} jako tablice po wszystkich datach (NaN poza fałdem). `factor`: część
     budżetu, na którą kalibrujemy (TRENING.md 5.4: 0,75). `min_days`: ile dni z wynikami poza próbą musi być przed dniem progu
     (dzień, noc); mniej = próg nieokreślony (NaN, brak alarmu). `inner_days`: {fałd: indeksy dat walidacji wewnętrznej} dla
-    wariantu 4 (`walidacja_21`). `scan`: kierunek szukania progu (`ev.scan_pick`; od etapu C `ev.SCAN`)."""
+    wariantu 4 (`walidacja_21`); `inner_tabs`: {fałd: tabela dzienna z wyników modelu tego fałdu na jego walidacji wewnętrznej}
+    (bez niej wariant 4 bierze dni walidacji z `tab`, co dla reguł bez modelu, np. B3-ULS, jest tym samym). `scan`: kierunek
+    szukania progu (`ev.scan_pick`; od etapu C `ev.SCAN`)."""
     out = {}
     usable = tab.oos
     n_prior = np.concatenate([[0], np.cumsum(usable)[:-1]])  # dni z wynikami poza próbą przed każdą datą
 
-    def pick(sel):
-        return _pick(tab, sel, budget_day, budget_night, factor, scan)
+    def pick(sel, table=tab):
+        return _pick(table, sel, budget_day, budget_night, factor, scan)
 
     def window(before, n):
         return np.flatnonzero(usable & (tab.dates < before))[-n:]
@@ -138,7 +141,7 @@ def thresholds(tab: DailyTable, rule: str, folds: list[str], prev_months: dict[s
         elif rule == "walidacja_21":
             if inner_days is None or f not in inner_days:
                 raise ValueError("wariant 4 wymaga dni walidacji wewnętrznej (inner_days)")
-            thd[fd_idx] = pick(np.asarray(inner_days[f], dtype=int))[0]
+            thd[fd_idx] = pick(np.asarray(inner_days[f], dtype=int), (inner_tabs or {}).get(f, tab))[0]
             thn[fd_idx] = pick(window(start, 90))[1]
         elif rule == "wyzszy_z_dwoch":
             picks = []
@@ -176,21 +179,29 @@ def grid_threshold(tab: DailyTable, th: tuple[np.ndarray, np.ndarray], night: np
 
 
 def evaluate_rule(ctx: ev.EvalCtx, tab: DailyTable, score: np.ndarray, th_by_fold: dict, month: np.ndarray, epf, budget_day: float,
-                  budget_night: float, v: ev.Variant = ev.MAIN, *, kind: str = "bez") -> dict:  # fmt: skip
+                  budget_night: float, v: ev.Variant = ev.MAIN, *, kind: str = "bez", cost: str = "wlaczenia",
+                  score_on: np.ndarray | None = None) -> dict:  # fmt: skip
+    """Alarm z progami `th_by_fold` (histereza `kind`, wynik utrzymania `score_on`) na fałdach: koszt zrealizowany w jednostce
+    `cost` (od etapu C: powiadomienia), wyprzedzenie epizodów (B0-rodzina ∪ sygnał), powiadomienia i część czasu z danymi
+    z włączonym alarmem polityki (polityka zdegenerowana powyżej `ev.DEGENERATE_SHARE`)."""
     folds, rows = list(th_by_fold), []
     leads = np.zeros(len(epf), dtype="int64")
     fold_of_ep = epf["fald"].to_numpy()
     tot = {"fd": 0, "fn": 0, "hd": 0.0, "hn": 0.0}
     for f in folds:
         thg = grid_threshold(tab, th_by_fold[f], ctx.night)
-        on = ev.alarm_state(score, thg, kind=kind)
+        on = ev.alarm_state(score, thg, kind=kind, score_on=score_on)
         evm = month == f
-        f_day, f_night, _ = ev.false_rates(ctx, on, evm, v)
-        st, _ = ev.onsets(on & evm)
+        st, en = ev.onsets(on & evm)
         c = ctx.classify(st, v) if st.size else np.zeros(0, dtype=object)
-        nfd, nfn = int(((c == "falszywy") & ~ctx.night[st]).sum()), int(((c == "falszywy") & ctx.night[st]).sum())
+        xd, xn = ev.false_counts(ctx, st, en, c, cost)
+        nfd, nfn = int(xd.size), int(xn.size)
         hd = (ctx.has_data & evm & ~ctx.night).sum() * ev.GRID_MS / 3_600_000
         hn = (ctx.has_data & evm & ctx.night).sum() * ev.GRID_MS / 3_600_000
+        f_day = nfd / (hd / ev.DAY_H) if hd else np.nan
+        f_night = nfn / (hn / ev.NIGHT_H_WEEK) if hn else np.nan
+        notif = ev.notifications(ctx, on & evm)
+        data = ctx.has_data & evm
         tot["fd"] += nfd
         tot["fn"] += nfn
         tot["hd"] += hd
@@ -199,11 +210,14 @@ def evaluate_rule(ctx: ev.EvalCtx, tab: DailyTable, score: np.ndarray, th_by_fol
         if sel.size:
             leads[sel] = ev.episode_leads(ctx, [ctx.eps[k] for k in epf["k"].to_numpy()[sel]], on)
         thd, thn = th_by_fold[f]
+        fdi = fold_dates(tab, f)  # dni fałdu: próg NaN = okno niepełne (za mało dni wyników poza próbą), brak alarmu
         rows.append({"fald": f, "prog_dzien": float(np.nanmedian(thd)) if np.isfinite(thd).any() else None,
                      "prog_noc": float(np.nanmedian(thn)) if np.isfinite(thn).any() else None, "falszywe_dzien_na_dobe": f_day,
                      "falszywe_noc_na_tydzien": f_night, "ostrzezone": float((leads[sel] > 0).mean()) if sel.size else None, "epizody": int(sel.size),
                      "n_falszywe_dzien": nfd, "n_falszywe_noc": nfn, "h_dzien": float(hd), "h_noc": float(hn), "n_ostrzezone": int((leads[sel] > 0).sum()),
-                     "suma_wyprzedzenia_min": float(leads[sel].sum() / 60_000)})  # fmt: skip
+                     "suma_wyprzedzenia_min": float(leads[sel].sum() / 60_000), "n_powiadomienia": int(notif.size),
+                     "czas_wlaczony": float((on | ctx.b0_on)[data].mean()) if data.any() else None,
+                     "prog_nieokreslony": bool(fdi.size and (np.isnan(thd[fdi]).any() or np.isnan(thn[fdi]).any()))})  # fmt: skip
     f_day = tot["fd"] / (tot["hd"] / ev.DAY_H) if tot["hd"] else np.nan
     f_night = tot["fn"] / (tot["hn"] / ev.NIGHT_H_WEEK) if tot["hn"] else np.nan
     fdays = np.array([r["falszywe_dzien_na_dobe"] for r in rows], dtype=float)
