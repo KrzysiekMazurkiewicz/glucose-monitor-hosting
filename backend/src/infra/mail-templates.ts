@@ -74,6 +74,21 @@ const TEMPLATES: Record<string, Builder> = {
       t(l, 'Jeśli to Ty albo osoba, której przekazano link i PIN, odblokuj link w panelu. Jeśli nie rozpoznajesz tych prób, odwołaj link i utwórz nowy z nowym PIN-em.', 'If it was you or the person you gave the link and PIN to, unlock the link in the panel. If you do not recognise these attempts, revoke the link and create a new one with a new PIN.')],
     link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Otwórz Udostępnianie', 'Open Sharing') } : undefined,
   }),
+  // plan-mobile.md B8: nowy telefon opiekuna połączony kodem od właściciela – kto (imię odbiorcy z listy rodziny) i jaki telefon; bez cukru i bez danych osoby.
+  // Jedyna obrona przed kodem, który trafił w złe ręce, więc zawsze z drogą do odłączenia
+  app_phone_paired: (p, l, brand) => {
+    const who = str(p.recipient).slice(0, 60);
+    const phone = str(p.phone).slice(0, 80);
+    return {
+      subject: t(l, `${brand}: nowy telefon opiekuna dostaje alarmy`, `${brand}: a new caregiver phone gets alarms`),
+      lines: [
+        t(l, `Telefon${phone ? ` „${phone}”` : ''} połączył się z Twoją rodziną kodem, który utworzono w ${brand}${who ? ` dla: ${who}` : ''}. Widzi cukier i alarmy osób z konta, a po włączeniu alarmów w aplikacji dzwoni przy alarmach.`,
+          `A phone${phone ? ` “${phone}”` : ''} joined your family with a code created in ${brand}${who ? ` for: ${who}` : ''}. It sees the glucose and alarms of the people on your account and, once alarms are on in the app, rings for alarms.`),
+        t(l, 'Jeśli nie dawałeś nikomu kodu, odłącz ten telefon w panelu (Powiadomienia › Telefony z aplikacją).', 'If you did not give anyone a code, disconnect this phone in the panel (Notifications › Phones with the app).'),
+      ],
+      link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Otwórz Powiadomienia', 'Open Notifications') } : undefined,
+    };
+  },
   magic_link: (p, l, brand) => ({
     subject: t(l, `Twój link do logowania w ${brand}`, `Your ${brand} sign-in link`),
     lines: [t(l, `Kliknij, aby się zalogować. Link jest ważny ${str(p.expiresInMinutes) || '15'} min i działa jednorazowo.`, `Click to sign in. The link is valid for ${str(p.expiresInMinutes) || '15'} minutes and works once.`),

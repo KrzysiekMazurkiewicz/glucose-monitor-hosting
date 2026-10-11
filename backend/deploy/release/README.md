@@ -318,6 +318,13 @@ Nową migrację dopisz tu i do `ZGODNOSC_MIGRACJI` w `09-rollback.sh` w tym samy
 - `071_app_device_status.sql` – zgodna: kolumny `app_devices.live_fetched_at`, `phone_state`, `push_received_at`, `test_requested_at`, `test_sent_at` (NULL). Kod sprzed tej zmiany ich nie czyta i nie zna `/v1/me/devices`, więc w czasie cofnięcia panel nie pokazuje sekcji „Telefony z aplikacją” (nowy front dostaje 404 i ją ukrywa), a test na telefon nie działa. Telefony działają dalej; po powrocie nic nie trzeba poprawiać.
 - `072_alert_mute_app_edit.sql` – zgodna: szerszy CHECK akcji w `alert_followups` (dochodzi `mute`; `alert_events.action` nie ma CHECK-a od migracji 043) i kolumna `accounts.app_alerts_edit` (domyślnie true). Kod sprzed tej zmiany nie zna akcji „Wycisz ten alarm”: epizod wyciszony przed cofnięciem traktuje jak drzemkę do końca epizodu (to samo zachowanie), a wpis `mute` w historii panelu wygląda jak drzemka; przełącznika zmian alarmów z aplikacji nie czyta. Po powrocie nic nie trzeba poprawiać.
 - `073_sms_fallback.sql` – zgodna: kolumny `accounts.sms_fallback_min` (domyślnie 3) i `alert_deliveries.due_at` (NULL) oraz status doręczenia `waiting`. Kod sprzed tej zmiany nie zna SMS-a zapasowego: SMS-y czekające (`waiting`) w czasie cofnięcia nie wychodzą (alarm doszedł na telefon odbiorcy), a panel pokazuje je bez opisu. Po powrocie nowy kod wysyła te, których alarm nadal trwa i nikt nie zareagował.
+- `074_app_pairing_codes.sql` – niezgodna: tabela kodów parowania telefonów opiekunów (B8). Problem nie leży w tabeli, tylko w telefonach, które z jej pomocą powstały (`app_devices.role = 'caregiver'`). Kod sprzed B8 nie zna tej roli: sesja telefonu babci albo drugiego rodzica dostałaby u niego całe `/v1/me*` jak właściciel (ustawienia, płatności, numery rodziny). Alarmów na te telefony stary kod i tak nie wysyła (SMS, Telegram i e-mail tych osób działają dalej).
+  - Przed cofnięciem zawieś telefony opiekunów i zapisz wypisane id:
+    `SELECT d.id FROM app_devices d WHERE d.role = 'caregiver' AND d.revoked_at IS NULL;`
+    `UPDATE app_devices d SET revoked_at = now(), revoked_reason = 'rollback' WHERE d.role = 'caregiver' AND d.revoked_at IS NULL;`
+  - Po powrocie na nowy kod przywróć zapisane:
+    `UPDATE app_devices d SET revoked_at = NULL, revoked_reason = NULL WHERE d.id IN (<zapisane id>) AND NOT EXISTS (SELECT 1 FROM app_devices x WHERE x.install_id = d.install_id AND x.revoked_at IS NULL);`
+  - Aplikacja opiekuna, która w czasie cofnięcia zapytała serwer, wylogowała się i potrzebuje nowego kodu z panelu (Powiadomienia › odbiorca › „Dodaj telefon”). Pozostałe telefony wracają same.
 
 ## Wdrożenie 8.10.2026 (naprawione)
 

@@ -66,6 +66,10 @@ export const appDeviceInput = z.object({
 }).strict();
 export const appLoginBody = z.object({ email, password: z.string().min(1).max(200), device: appDeviceInput }).strict();
 export const appRefreshBody = z.object({ refreshToken: z.string().min(1).max(200) }).strict();
+/** telefon opiekuna (plan-mobile.md B8): kod od właściciela tak, jak go wpisano (kreski i spacje dozwolone; zły format = 404 jak zły kod) */
+const pairCode = z.string().trim().min(1).max(32);
+export const appPairCheckBody = z.object({ code: pairCode }).strict();
+export const appPairBody = z.object({ code: pairCode, device: appDeviceInput }).strict();
 export const appDevicePatch = z.object({
   label: z.string().trim().min(1).max(80).optional(),
   appVersion: z.string().trim().min(1).max(32).optional(),

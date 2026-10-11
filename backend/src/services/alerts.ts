@@ -14,7 +14,7 @@ import { applyModeToRules, closeStaleActivations, DEFAULT_SNOOZE_MIN, loadActive
 import { TelegramApiError, type TelegramButton, type TelegramUpdate } from '../ports.js';
 import {
   actBody, actionToken, CHANNEL_KINDS, channelBody, channelPatch, confirmDelivery, countAlarmPhones, dropPushDevice, ensurePushChannel, loadRecipients, monthStart, nextCreatedAt,
-  normalizeAddress, parseActionToken, pushCanSend, PUSH_DEVICES_ADDRESS, alarmPhoneSql, recipientBody, recordDelivery, SMS_OUTSIDE_LIMIT, smsAvailable, smsRepliesWork, smsSenderFor, smsSenderTakesReplies,
+  normalizeAddress, ownerRecipient, parseActionToken, pushCanSend, PUSH_DEVICES_ADDRESS, ringingPhoneSql, recipientBody, recordDelivery, SMS_OUTSIDE_LIMIT, smsAvailable, smsRepliesWork, smsSenderFor, smsSenderTakesReplies,
   smsUsage, targetsOf, unsubscribeToken, updateDeliveryByProvider, liveChannelSql,
   type AppPhone, type ChannelKind, type ChannelRow, type RecipientRow, type Target, type Units,
 } from './alert-channels.js';
@@ -772,14 +772,20 @@ export async function updateChannel(ctx: Ctx, accountId: string, recipientId: st
 /**
  * DELETE /v1/me/alerts/recipients/:id/channels/:channelId. Kanał push właściciela to jego urządzenia (push_subscriptions), więc jego
  * usunięcie wyrejestrowuje też wszystkie urządzenia konta (inaczej panel i przeglądarki twierdziłyby, że push działa, a alarm nie dojdzie).
+ * Kanał push innego odbiorcy to jego telefony opiekuna (B8): zostają sparowane (cukier, dyżury), ale z wyłączonymi alarmami – aplikacja to pokazuje,
+ * a ponowne włączenie alarmów w niej zakłada kanał od nowa. Przeglądarek właściciela nie rusza.
  */
 export async function deleteChannel(ctx: Ctx, accountId: string, recipientId: string, channelId: string) {
   await recipientOf(ctx, accountId, recipientId);
   await withTx(ctx.db, async (tx) => {
-    const r = await tx.query('DELETE FROM alert_channels WHERE id=$1 AND recipient_id=$2 RETURNING kind, address', [channelId, recipientId]);
+    const r = await tx.query(
+      'DELETE FROM alert_channels c USING alert_recipients r WHERE c.id=$1 AND c.recipient_id=$2 AND r.id = c.recipient_id RETURNING c.kind, c.address, r.is_owner',
+      [channelId, recipientId],
+    );
     if (!r.rowCount) throw new ProblemError(404, 'channel_not_found', 'No such channel');
-    const { kind, address } = r.rows[0] as { kind: ChannelKind; address: string };
-    if (kind === 'push') await tx.query('DELETE FROM push_subscriptions WHERE account_id=$1', [accountId]);
+    const { kind, address, is_owner } = r.rows[0] as { kind: ChannelKind; address: string; is_owner: boolean };
+    if (kind === 'push' && is_owner) await tx.query('DELETE FROM push_subscriptions WHERE account_id=$1', [accountId]);
+    if (kind === 'push' && !is_owner) await tx.query(`UPDATE app_devices SET alarms_enabled=false WHERE recipient_id=$1 AND role='caregiver'`, [recipientId]);
     // `alert_recipients.chat_id` zostaje na odbiorcy dla zgodności ze starymi zapytaniami, a syncLegacyChats odtwarza z niego kanał Telegram przy następnej wysyłce:
     // usunięty w panelu kanał wracałby, a były członek rodziny dostawałby alarmy dalej (QA Q2). Zerujemy go tak samo jak /stop.
     if (kind === 'telegram') await tx.query('UPDATE alert_recipients SET chat_id=NULL WHERE id=$1 AND chat_id=$2', [recipientId, address]);
@@ -792,9 +798,10 @@ export async function deleteChannel(ctx: Ctx, accountId: string, recipientId: st
  */
 /**
  * POST /v1/me/alerts/test – alarm testowy na wszystkie kanały osoby; `pushOnly` (POST /v1/app/device/test-alarm, „Wyślij alarm testowy” w aplikacji) – tylko push,
- * czyli telefony i przeglądarki właściciela, bez Telegrama, SMS-a i e-maili rodziny. Te same limity (raz na minutę na osobę, `testsPerDay` na konto).
+ * bez Telegrama, SMS-a i e-maili rodziny, a z `onlyRecipient` tylko do urządzeń tego odbiorcy (telefon właściciela: jego telefony i przeglądarki; telefon
+ * opiekuna: telefony tego opiekuna – test z babcinego telefonu nie dzwoni u rodziców). Te same limity (raz na minutę na osobę, `testsPerDay` na konto).
  */
-export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: string | undefined, opts: { pushOnly?: boolean } = {}) {
+export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: string | undefined, opts: { pushOnly?: boolean; onlyRecipient?: string } = {}) {
   const p = await onePerson(ctx, accountId, subscriptionId);
   const all = !opts.pushOnly;
   const now = ctx.clock.now();
@@ -811,8 +818,10 @@ export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: stri
       throw new ProblemError(429, 'test_daily_limit', `At most ${ctx.config.alertLimits.testsPerDay} tests a day`, { retryAfterSeconds: Math.max(1, Math.ceil(wait / 1000)) });
     }
     return (await tx.query(
-      `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, sms, push, status) VALUES ($1,'test',$2,NULL,$3,$3,$3,true,'queued') RETURNING id`,
-      [p.instance_id, now, all],
+      `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, sms, push, status, only_recipient)
+       VALUES ($1,'test',$2,NULL,$3,$3,$3,true,'queued',(SELECT id FROM alert_recipients WHERE id = $4::uuid))
+       RETURNING id`,
+      [p.instance_id, now, all, opts.onlyRecipient ?? null],
     )).rows[0] as { id: string };
   });
   // Wysyła orchestrator: tylko on ma bota, Twilio i klucz VAPID (runtime.ts). Proces bez żadnego nadawcy (API) zostawia test w kolejce do najbliższego
@@ -1175,7 +1184,9 @@ export function pushPayload(ctx: Ctx, r: { id: string | number; rule: ClaimedRow
   const msg = r.rule === 'resolved'
     ? { title: `✅ ${base.person} · ${T(loc, 'koniec alarmu', 'alarm over')}: ${ruleLabel(r.of_rule ?? 'low', loc)}`, detail: base.last ? `${T(loc, 'Teraz', 'Now')} ${fmtG(base.last[1], base.units, loc)}` : '' }
     : alertMessage(r.rule, base);
-  const body = [msg.detail, r.escalated ? T(loc, '⏫ Bez reakcji dyżuru – alarm idzie do wszystkich.', '⏫ No answer from on-call – the alarm goes to everyone.') : r.only_recipient ? T(loc, '🩺 Masz dyżur.', '🩺 You are on call.') : ''].filter(Boolean).join('\n');
+  // test z telefonu idzie tylko do urządzeń tego odbiorcy (`only_recipient`), ale to nie dyżur
+  const onCall = !!r.only_recipient && r.rule !== 'test';
+  const body = [msg.detail, r.escalated ? T(loc, '⏫ Bez reakcji dyżuru – alarm idzie do wszystkich.', '⏫ No answer from on-call – the alarm goes to everyone.') : onCall ? T(loc, '🩺 Masz dyżur.', '🩺 You are on call.') : ''].filter(Boolean).join('\n');
   const panel = ctx.config.appUrl.replace(/\/$/, '');
   return {
     v: 1, kind: 'alert', id: String(r.id), rule: r.rule, tag: `alert-${r.id}`, title: msg.title, body, locale: loc, at: now.toISOString(),
@@ -2599,55 +2610,88 @@ export async function appReceipt(ctx: Ctx, b: z.infer<typeof appReceiptBody>): P
   );
 }
 
-/** kanał push właściciela konta (zakładany, gdy go nie ma – bez włączania wyłączonego): przez niego idą akcje z aplikacji, jak przycisk push */
-async function ownerPushChannel(ctx: Ctx, accountId: string, now: Date): Promise<string> {
+/**
+ * Kanał push odbiorcy, którym jest telefon (zakładany, gdy go nie ma – bez włączania wyłączonego): przez niego idą akcje z aplikacji, jak przycisk push.
+ * Telefon właściciela – kanał właściciela; telefon opiekuna (B8) – kanał jego odbiorcy, więc „Zajmuję się” podpisuje imię opiekuna.
+ */
+async function phonePushChannel(ctx: Ctx, accountId: string, recipientId: string | null, now: Date): Promise<string> {
   const find = async () => (await ctx.db.query(
-    `SELECT c.id FROM alert_channels c JOIN alert_recipients r ON r.id = c.recipient_id WHERE r.account_id=$1 AND r.is_owner AND c.kind='push' AND c.address=$2 LIMIT 1`,
-    [accountId, PUSH_DEVICES_ADDRESS],
+    `SELECT c.id FROM alert_channels c JOIN alert_recipients r ON r.id = c.recipient_id
+      WHERE r.account_id=$1 AND ($3::uuid IS NULL AND r.is_owner OR r.id = $3::uuid) AND c.kind='push' AND c.address=$2 LIMIT 1`,
+    [accountId, PUSH_DEVICES_ADDRESS, recipientId],
   )).rows[0] as { id: string } | undefined;
   const have = await find();
   if (have) return have.id;
-  await withTx(ctx.db, (tx) => ensurePushChannel(tx, accountId, now));
+  if (recipientId) {
+    await ctx.db.query(
+      `INSERT INTO alert_channels(recipient_id, kind, address, priority, enabled, verified_at, created_at) VALUES ($1,'push',$2,5,false,$3,$3)
+       ON CONFLICT (recipient_id, kind, address) DO NOTHING`,
+      [recipientId, PUSH_DEVICES_ADDRESS, now],
+    );
+  } else {
+    await withTx(ctx.db, (tx) => ensurePushChannel(tx, accountId, now));
+  }
   return (await find())!.id;
 }
 
 /**
- * POST /v1/app/alerts/{id}/act – „Zajmuję się” / „Drzemka” / „Cofnij” z ekranu alarmu w aplikacji (sesja telefonu właściciela). Ten sam rdzeń co przycisk push
- * (`via` = push, potwierdza doręczenie push, notka „X zajmuje się” do reszty rodziny); kto kliknął = odbiorca-właściciel. Alarm innego konta = 404.
+ * POST /v1/app/alerts/{id}/act – „Zajmuję się” / „Drzemka” / „Cofnij” z ekranu alarmu w aplikacji. Ten sam rdzeń co przycisk push (`via` = push, potwierdza
+ * doręczenie push, notka „X zajmuje się” do reszty rodziny); kto kliknął = odbiorca tego telefonu: właściciel albo opiekun (`recipientId`, B8). Alarm innego
+ * konta = 404. Telefon opiekuna bez kanału push (alarmy wyłączone) dostaje kanał wyłączony – tylko do podpisu kliknięcia, bez alarmów.
  */
-export async function actFromApp(ctx: Ctx, accountId: string, alertId: string, action: AlarmAct) {
+export async function actFromApp(ctx: Ctx, accountId: string, alertId: string, action: AlarmAct, recipientId: string | null = null) {
   const now = ctx.clock.now();
   const own = /^\d{1,18}$/.test(alertId)
     ? (await ctx.db.query('SELECT 1 FROM alert_log l JOIN instances i ON i.id = l.instance_id WHERE l.id=$1 AND i.account_id=$2', [alertId, accountId])).rowCount
     : 0;
   if (!own) throw new ProblemError(404, 'alert_not_found', 'No such alarm');
-  const r = await actOnAlert(ctx, { alertId, channelId: await ownerPushChannel(ctx, accountId, now), action });
+  const r = await actOnAlert(ctx, { alertId, channelId: await phonePushChannel(ctx, accountId, recipientId, now), action });
   return { ok: r.result === 'ok', reason: r.reason, message: r.toast };
 }
 
 /**
- * POST /v1/app/device/test-alarm – „Wyślij alarm testowy” w aplikacji: test tylko kanałem push właściciela (jego telefony i przeglądarki), bez Telegrama, SMS-a
- * i e-maili rodziny. Telefon, który prosi, musi mieć włączone alarmy i token Firebase – inaczej 409 `phone_alarms_off` (test nie miałby gdzie zadzwonić).
+ * Telefon z żywą sesją: czy dzwoni i odbiorca, któremu dzwoni – opiekun: jego odbiorca, właściciel: odbiorca-właściciel (`create` zakłada go przy pierwszej
+ * potrzebie, odczyt bez `create` zwraca null, gdy go jeszcze nie ma).
  */
-export async function sendPhoneTestAlarm(ctx: Ctx, accountId: string, deviceId: string) {
-  const now = ctx.clock.now();
-  const ready = (await ctx.db.query(`SELECT 1 FROM app_devices d WHERE d.id=$1 AND d.account_id=$2 AND ${alarmPhoneSql('d', '$3')}`, [deviceId, accountId, now])).rowCount;
-  if (!ready) throw new ProblemError(409, 'phone_alarms_off', 'Turn on alarms on this phone first (and let the app register for push)');
-  return sendTest(ctx, accountId, undefined, { pushOnly: true });
+async function phoneRecipient(ctx: Ctx, accountId: string, deviceId: string, now: Date, create: boolean): Promise<{ recipientId: string | null; ringing: boolean }> {
+  const d = (await ctx.db.query(
+    `SELECT d.role, d.recipient_id, ${ringingPhoneSql('d', '$3')} AS ringing FROM app_devices d WHERE d.id=$1 AND d.account_id=$2 AND d.revoked_at IS NULL`,
+    [deviceId, accountId, now],
+  )).rows[0] as { role: 'owner' | 'caregiver'; recipient_id: string | null; ringing: boolean } | undefined;
+  if (!d) throw new ProblemError(401, 'session_revoked', 'This phone is signed out: sign in again');
+  if (d.role === 'caregiver' && d.recipient_id) return { recipientId: d.recipient_id, ringing: d.ringing };
+  const owner = create
+    ? (await ownerRecipient(ctx.db, accountId, now)).id
+    : ((await ctx.db.query('SELECT id FROM alert_recipients WHERE account_id=$1 AND is_owner ORDER BY created_at LIMIT 1', [accountId])).rows[0]?.id as string | undefined) ?? null;
+  return { recipientId: owner, ringing: d.ringing };
 }
 
 /**
- * Ostatni alarm testowy konta widziany z tego telefonu (GET /v1/app/device → `lastTest`, ekran „Ten telefon”; właściciel 10.10.2026: wynik testu ma tam zostać).
+ * POST /v1/app/device/test-alarm – „Wyślij alarm testowy” w aplikacji: test tylko kanałem push odbiorcy tego telefonu (właściciel: jego telefony i przeglądarki,
+ * opiekun: jego telefony), bez Telegrama, SMS-a i e-maili rodziny. Telefon, który prosi, musi mieć włączone alarmy i token Firebase – inaczej
+ * 409 `phone_alarms_off` (test nie miałby gdzie zadzwonić).
+ */
+export async function sendPhoneTestAlarm(ctx: Ctx, accountId: string, deviceId: string) {
+  const now = ctx.clock.now();
+  const phone = await phoneRecipient(ctx, accountId, deviceId, now, true);
+  if (!phone.ringing) throw new ProblemError(409, 'phone_alarms_off', 'Turn on alarms on this phone first (and let the app register for push)');
+  return sendTest(ctx, accountId, undefined, { pushOnly: true, onlyRecipient: phone.recipientId ?? undefined });
+}
+
+/**
+ * Ostatni alarm testowy, który mógł dojść do tego telefonu (GET /v1/app/device → `lastTest`, ekran „Ten telefon”; właściciel 10.10.2026: wynik testu ma tam
+ * zostać): test z panelu (do wszystkich) albo z telefonu tego samego odbiorcy – test z telefonu babci nie jest „pominięty” u rodziców.
  * `queued` – czeka na wysyłkę (pętla co 15 s), `sent` – Firebase go przyjął, `delivered` – telefon potwierdził odbiór, `confirmed` – odpowiedź z kanału push
  * („Zajmuję się”), `failed` / `skipped` – nieudana wysyłka do tego telefonu, `missed` – wysyłka skończona bez tego telefonu (np. alarmy były w nim wyłączone).
  */
 export async function lastPhoneTest(ctx: Ctx, accountId: string, deviceId: string) {
+  const { recipientId } = await phoneRecipient(ctx, accountId, deviceId, ctx.clock.now(), false);
   const r = (await ctx.db.query(
     `SELECT l.id, l.at, l.status AS log_status, d.status, d.updated_at
        FROM alert_log l JOIN instances i ON i.id = l.instance_id
        LEFT JOIN LATERAL (SELECT status, updated_at FROM alert_deliveries WHERE alert_id = l.id AND kind = 'push' AND provider_ref = $2 ORDER BY id DESC LIMIT 1) d ON true
-      WHERE i.account_id = $1 AND l.rule = 'test' ORDER BY l.at DESC, l.id DESC LIMIT 1`,
-    [accountId, appDeliveryRef(deviceId)],
+      WHERE i.account_id = $1 AND l.rule = 'test' AND (l.only_recipient IS NULL OR l.only_recipient = $3) ORDER BY l.at DESC, l.id DESC LIMIT 1`,
+    [accountId, appDeliveryRef(deviceId), recipientId],
   )).rows[0] as { id: string; at: Date; log_status: string; status: string | null; updated_at: Date | null } | undefined;
   if (!r) return null;
   return {

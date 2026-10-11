@@ -139,7 +139,7 @@ async function expireUnverifiedAccounts(ctx: Ctx, cutoff: Date, now: Date): Prom
  *  - alert_log (godzina i wartość alarmu – dane zdrowotne) starszy niż ALERT_LOG_RETENTION_DAYS, poza `queued`,
  *    i zakończone aktywacje trybów (alert_mode_activations) starsze niż ALERT_LOG_RETENTION_DAYS,
  *  - audit_log starszy niż AUDIT_LOG_RETENTION_DAYS (payments nie są ruszane),
- *  - zużyte / wygasłe linki logowania i kody Telegrama,
+ *  - zużyte / wygasłe linki logowania, kody Telegrama i kody parowania telefonów opiekunów (B8: doba po terminie),
  *  - odpowiedzi SMS (numer nadawcy i treść „1” / „2”) starsze niż 30 dni (dedupe webhooków Twilio potrzebuje godzin; P15),
  *  - wygasłe linki Udostępniania (30 dni po expires_at; GET /v1/me/share ich nie kasuje),
  *  - konta z niepotwierdzonym adresem i bez osób starsze niż UNVERIFIED_ACCOUNT_TTL_DAYS (z mailami na ten adres; AUD-001),
@@ -170,6 +170,8 @@ export async function runRetention(ctx: Ctx): Promise<RetentionReport> {
     `SELECT token_hash FROM magic_links WHERE expires_at < $1 LIMIT $2`, before(now, LINK_KEEP_DAYS));
   rep.telegramCodes = await deleteBatched(ctx, 'telegram_link_codes', 'code',
     `SELECT code FROM telegram_link_codes WHERE expires_at < $1 LIMIT $2`, before(now, 1));
+  // kody parowania telefonów opiekunów (B8): ważne godzinę; po dobie od terminu (zużyte i niezużyte) nic już po nich nie trzeba (bez raportu – liczba nic nie mówi)
+  await ctx.db.query('DELETE FROM app_pairing_codes WHERE expires_at < $1', [before(now, 1)]);
   // numery telefonów odbiorców alarmów: sms_inbound nie ma konta, więc nie znika razem z nim – tylko z wiekiem (bez raportu: to nie jest dana księgowa)
   await ctx.db.query('DELETE FROM sms_inbound WHERE at < $1', [before(now, SMS_INBOUND_KEEP_DAYS)]);
   // prośby o potwierdzenie adresów odbiorców (AUD-006): limity liczą dobę, skrót adresu nie zostaje dłużej (także po usuniętym kanale)

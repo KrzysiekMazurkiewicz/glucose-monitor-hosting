@@ -41,6 +41,7 @@ ZGODNOSC_MIGRACJI='
 071_app_device_status.sql zgodna kolumny NULL; stary kod ich nie czyta i nie zna GET /v1/me/devices, więc w czasie cofnięcia panel nie pokazuje telefonów, a test na telefon nie działa; po powrocie wszystko wraca bez zmian w danych
 072_alert_mute_app_edit.sql zgodna szerszy CHECK następstw i kolumna z domyślnym true; stary kod nie zna akcji mute (wyciszony epizod traktuje jak drzemkę do końca epizodu, w historii panelu wpis mute wygląda jak drzemka) i nie czyta app_alerts_edit; po powrocie wszystko działa bez zmian w danych
 073_sms_fallback.sql zgodna kolumny z domyślnymi wartościami i szerszy CHECK; stary kod nie zna SMS-a zapasowego, więc SMS-y czekające (waiting) w czasie cofnięcia nie wychodzą (alarm doszedł na telefon), a panel pokazuje je bez opisu; po powrocie nowy kod wysyła te, których alarm nadal trwa
+074_app_pairing_codes.sql niezgodna stary kod nie zna roli telefonu opiekuna: sesja telefonu sparowanego kodem dostałaby u niego całe /v1/me* jak właściciel (ustawienia, płatności, numery rodziny), a alarmów na telefony opiekunów i tak nie wysyła
 '
 
 # Kroki ręczne przed cofnięciem: ten sam warunek w SELECT (zapisz id) i w UPDATE; po powrocie na nowy kod włączasz dokładnie zapisane id.
@@ -50,6 +51,8 @@ ZGODNOSC_MIGRACJI='
 W043="r.enabled AND (r.chat_id IS NULL OR EXISTS (SELECT 1 FROM alert_channels c WHERE c.recipient_id = r.id AND c.kind = 'telegram' AND c.address = r.chat_id AND (NOT c.enabled OR c.failed_at IS NOT NULL)))"
 # 056: włączony kanał e-mail albo SMS, na który nowy kod nie wysyła (alert-channels.ts verifiedChannelSql): niepotwierdzony i poza ważnym okresem przejściowym.
 W056="c.enabled AND c.kind IN ('sms', 'email') AND c.verified_at IS NULL AND NOT (c.verify_grace AND (c.verify_deadline IS NULL OR c.verify_deadline > now()))"
+# 074: żywy telefon opiekuna (B8); po powrocie wraca tylko ten, którego instalacja nie zalogowała się w międzyczasie na nowo (indeks żywych install_id)
+W074="d.role = 'caregiver' AND d.revoked_at IS NULL"
 
 say() { printf '%s\n' "$*"; }
 # klasa migracji z tabeli: zgodna | niezgodna | pusto (brak wpisu); powód = reszta linii
@@ -81,6 +84,17 @@ kroki() {
       say "    UPDATE alert_channels c SET enabled = false WHERE $W056;"
       say "  Po powrocie na nowy kod:"
       say "    UPDATE alert_channels SET enabled = true WHERE id IN (<zapisane id>);"
+      ;;
+    074_app_pairing_codes.sql)
+      say "  Stary kod nie zna roli telefonu opiekuna (B8): sesja telefonu babci albo drugiego rodzica sparowanego kodem dostałaby u niego całe /v1/me*"
+      say "  jak właściciel (ustawienia, płatności, numery rodziny). Alarmów na telefony opiekunów stary kod i tak nie wysyła (SMS, Telegram i e-mail"
+      say "  tych osób działają dalej). Przed cofnięciem telefony opiekunów zostają zawieszone; aplikacja, która w czasie cofnięcia zapyta serwer, wyloguje się"
+      say "  i po powrocie potrzebuje nowego kodu z panelu, pozostałe wracają same."
+      say "  Przed cofnięciem (zapisz wypisane id):"
+      say "    SELECT d.id FROM app_devices d WHERE $W074;"
+      say "    UPDATE app_devices d SET revoked_at = now(), revoked_reason = 'rollback' WHERE $W074;"
+      say "  Po powrocie na nowy kod:"
+      say "    UPDATE app_devices d SET revoked_at = NULL, revoked_reason = NULL WHERE d.id IN (<zapisane id>) AND NOT EXISTS (SELECT 1 FROM app_devices x WHERE x.install_id = d.install_id AND x.revoked_at IS NULL);"
       ;;
     058_provider_cancellations.sql)
       say "  Stary kod nie wykonuje kolejki provider_cancellations (anulowanie, wstrzymanie i wznowienie pobierania u Stripe, PR-14). Otwarte zlecenia"

@@ -118,6 +118,13 @@ Założenie: plan klienta ma ekrany Raporty i Leki i pomiary. Domyślnie mają j
 - **Cel:** sesja aplikacji; cukier na ekranie blokady i widżet (telefon pobiera skrót: wartość, trend, wykres 3 h, trwający alarm, `GET /v1/app/live`); sygnał push „są nowe dane”; sekcja „Telefony z aplikacją” w panelu (właściciel widzi, czy telefon działa, wysyła test, odłącza telefon).
 - **Kto dostaje:** Google (Firebase Cloud Messaging): token Firebase telefonu, sygnał „są nowe dane” bez wartości glikemii (`backend/src/services/app-live-push.ts`, test `dataFlows.test.ts`) i – gdy właściciel włączy alarmy na telefonie – treść alarmu: etykieta osoby, wartość glikemii, trend, etykiety przycisków i token akcji (`appAlarmData` w `backend/src/services/alerts.ts`; decyzja właściciela 10.10.2026: aplikacja zastępuje SMS). Dane do podglądu na blokadzie telefon pobiera bezpośrednio z serwera; treść alarmów i cukier są widoczne na ekranie blokady (ukrycie treści: ustawienie systemowe telefonu).
 - **Retencja:** wylogowanie albo odłączenie w panelu kończy sesję (wiersz zostaje z datą i powodem odłączenia, bez tokenu Firebase); usunięcie konta kasuje wiersze (`eraseAccount` w `backend/src/services/retention.ts`). Kasowania odłączonych wierszy po czasie kod jeszcze nie ma (plan aplikacji, krok B9).
+- **Telefony opiekunów (od 11.10.2026, plan aplikacji B8):**
+  - Właściciel konta daje odbiorcy alarmów (np. drugiemu rodzicowi albo babci) jednorazowy kod. Opiekun łączy nim swój telefon w aplikacji.
+  - Telefon to ten sam wiersz `app_devices` z rolą `caregiver` i odbiorcą, któremu dzwoni.
+  - Kod jest ważny godzinę. W bazie jest tylko jego skrót SHA-256 (`app_pairing_codes`, migracja 074), a znika dobę po terminie.
+  - Telefon opiekuna widzi cukier, alarmy i dyżury wszystkich osób konta (odbiorcy są na całe konto). Nie widzi profilu terapii, ustawień, płatności ani numerów i adresów rodziny.
+  - Po włączeniu alarmów dostaje przez Firebase treść alarmu z wartością glikemii, jak telefon właściciela.
+  - Właściciel dostaje e-mail o każdym nowym telefonie opiekuna (Resend, szablon `app_phone_paired`: imię odbiorcy i nazwa telefonu, bez glikemii) i odłącza telefon w panelu.
 
 ## 4. Przepływ alarmu o niskim cukrze
 

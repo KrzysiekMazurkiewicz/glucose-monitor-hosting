@@ -83,6 +83,7 @@ import type {
   PushSubscriptionsDto,
   AppDeviceStatusDto,
   AppDevicesDto,
+  AppPairingCodeDto,
 
   IceCardDto,
   IcePublicCardDto,
@@ -581,6 +582,8 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     listAppDevices: (o) => get<AppDevicesDto>('/me/devices', o),
     testAppDevice: (id: string) => request<AppDeviceStatusDto>('POST', `/me/devices/${encodeURIComponent(id)}/test`, {}),
     revokeAppDevice: async (id: string) => { await request<void>('DELETE', `/me/devices/${encodeURIComponent(id)}`); },
+    createAppPairing: (recipientId: string) => request<AppPairingCodeDto>('POST', `/me/alerts/recipients/${encodeURIComponent(recipientId)}/app-pairing`, {}),
+    cancelAppPairing: async (recipientId: string) => { await request<void>('DELETE', `/me/alerts/recipients/${encodeURIComponent(recipientId)}/app-pairing`); },
     setAlertsAppEdit: (enabled: boolean) => request<{ appEdit: boolean }>('PUT', '/me/alerts/app-edit', { body: { enabled } }),
     setSmsFallback: (minutes: number) => request<{ smsFallbackMin: number }>('PUT', '/me/alerts/sms-fallback', { body: { minutes } }),
     listGear: (o) => get<GearListDto>('/me/gear', o),

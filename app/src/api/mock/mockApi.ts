@@ -138,6 +138,7 @@ import type {
   PushSubscriptionsDto,
   AppDeviceStatusDto,
   AppDevicesDto,
+  AppPairingCodeDto,
   PromoCodeCreate,
   PromoCodeDto,
   PromoQuoteDto,
@@ -2838,6 +2839,7 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     this.requireSession();
     const now = Date.now();
+    this.pairDemoPhone(now);
     for (const d of this.db.appDevices ?? []) this.phoneAnswers(d, now);
     this.persist(this.db);
     return { serverTime: new Date(now).toISOString(), items: (this.db.appDevices ?? []).map(phoneView) };
@@ -2876,6 +2878,45 @@ export class MockApi implements GlucoApi {
     a.appEdit = enabled;
     this.persist(this.db);
     return { appEdit: enabled };
+  }
+
+  /** the demo: a code for a person; their phone "connects" ten seconds later (the next GET /v1/me/devices after that adds it) */
+  async createAppPairing(recipientId: string): Promise<AppPairingCodeDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const r = this.alertsDb().recipients.find((x) => x.id === recipientId);
+    if (!r) fail('recipient_not_found', 404, 'No such recipient');
+    if (r.isOwner) fail('pairing_owner', 409, 'The account owner signs in to the app with the password, not with a code');
+    if ((this.db.appDevices ?? []).filter((d) => d.recipientId === recipientId).length >= 3) fail('caregiver_phone_limit', 409, 'At most 3 phones per recipient');
+    const abc = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+    const raw = Array.from({ length: 10 }, () => abc[Math.floor(Math.random() * abc.length)]).join('');
+    const now = Date.now();
+    this.mockPairing = { recipientId, name: r.name, at: now };
+    return { recipientId, code: `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8)}`, expiresAt: new Date(now + 60 * 60_000).toISOString() };
+  }
+
+  async cancelAppPairing(recipientId: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    if (!this.alertsDb().recipients.some((x) => x.id === recipientId)) fail('recipient_not_found', 404, 'No such recipient');
+    if (this.mockPairing?.recipientId === recipientId) this.mockPairing = null;
+  }
+
+  private mockPairing: { recipientId: string; name: string; at: number } | null = null;
+
+  /** the demo phone of the person with an open code connects ten seconds after the code */
+  private pairDemoPhone(now: number): void {
+    const p = this.mockPairing;
+    if (!p || now - p.at < 10_000) return;
+    this.mockPairing = null;
+    const at = new Date(now).toISOString();
+    (this.db.appDevices ??= []).push({
+      id: `phone-${Math.random().toString(36).slice(2, 8)}`, label: 'Galaxy A15', platform: 'android', role: 'caregiver', recipientId: p.recipientId, recipientName: p.name,
+      appVersion: '0.5.0', osVersion: '14', createdAt: at, lastSeenAt: at, liveView: false, alarms: true, push: true, lastPushAt: null, lastFetchAt: null,
+      lastPushReceivedAt: null, notifications: true, batteryUnrestricted: null, pauseWhenUnused: null, widgets: null, test: { requestedAt: null, sentAt: null },
+    });
   }
 
   async revokeAppDevice(id: string): Promise<void> {

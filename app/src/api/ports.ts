@@ -135,6 +135,7 @@ import type {
   PushSubscriptionsDto,
   AppDeviceStatusDto,
   AppDevicesDto,
+  AppPairingCodeDto,
   PaymentDto,
   PlansCatalogDto,
   RenewRequest,
@@ -606,6 +607,10 @@ export interface GlucoApi {
   testAppDevice(id: string): Promise<AppDeviceStatusDto>;
   /** DELETE /v1/me/devices/:id – disconnects the phone: it stops getting data and pushes until someone signs in on it again; 404 device_not_found */
   revokeAppDevice(id: string): Promise<void>;
+  /** POST /v1/me/alerts/recipients/:id/app-pairing – a code for the person's own phone with the app (B8); a new code replaces the unused one; 409 pairing_owner, caregiver_phone_limit; 404 recipient_not_found */
+  createAppPairing(recipientId: string): Promise<AppPairingCodeDto>;
+  /** DELETE /v1/me/alerts/recipients/:id/app-pairing – the unused code stops working (connected phones stay) */
+  cancelAppPairing(recipientId: string): Promise<void>;
   /** PUT /v1/me/alerts/app-edit – may phones with the app change rules, thresholds and quiet hours (alarm actions and the test always work) */
   setAlertsAppEdit(enabled: boolean): Promise<{ appEdit: boolean }>;
   /** PUT /v1/me/alerts/sms-fallback – minutes the SMS waits for a phone with the app to confirm the alarm: 0, 2, 3, 5, 10 or 15 (422 otherwise) */

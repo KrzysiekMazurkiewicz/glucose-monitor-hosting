@@ -1,7 +1,7 @@
 # CONTRACT-DIFF – rozbieżności backend ↔ front
 
 **Stan na 2026-10-05.** Porównanie z `app/src/api/CONTRACT.md` (istnieje; §10 to zgłoszenia UI/UX po smoke teście, `/workspace/smoke/SMOKE.md`) oraz z warstwą typów frontu `app/src/api/{types,ports,problem,http}.ts` i `UX-PLAN.md`.
-Źródło prawdy po stronie backendu: `openapi.yaml` (**169 ścieżek, 199 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Podgląd zmiany funkcji planu: `POST /v1/admin/plans/{id}/features/preview`. Komórka `GET /v1/plans` → `prices[interval][currency]` ma `purchasable` (boolean). Checkout i upgrade niekupowalnej komórki: 422 `price_not_purchasable`. Stripe w `stripe-provider.ts` nie wymaga `stripe_price_id` (recurring i płatność jednorazowa używają `price_data`), więc na prawdziwym Stripe i na atrapie `purchasable` jest true także bez id. Fałszywy dostawca zawsze true. `CF-IPCountry` `XX` i `T1` są jak brak kraju. Access-log `GET /v1/plans` nie zapisuje `ip`. `GET /v1/version` (publiczne, bez sesji i bez CSRF, ten sam globalny limit co `GET /v1/status`) → `{version, commit, builtAt, env}`. `GET /readyz` (publiczne, bez sesji, sonda gotowości) → 200 `{ok, checks}` albo 503 `not_ready` (Postgres `SELECT 1`, Redis `PING`). Pakiet szkolny (#42): `GET /v1/school/{token}` (widok nauczycielki bez logowania), `GET`/`PUT /v1/me/school`, `POST`/`DELETE /v1/me/school/link`. Dyżury: `GET`/`PUT /v1/me/shifts`, `PUT /v1/me/shifts/override`. Udostępnianie: `GET`/`POST /v1/me/share`, `DELETE /v1/me/share/{id}`, `GET /v1/share/{token}` (bez logowania, PIN w `X-Share-Pin`). Konsola admina: `GET /v1/admin/aaps/builds/{id}` – szczegóły błędu buildu (kod, komunikat, powód techniczny, dziennik, do 60 linii logu hosta; migracja 024 `aaps_builds.admin_diag`). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
+Źródło prawdy po stronie backendu: `openapi.yaml` (**176 ścieżek, 208 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Podgląd zmiany funkcji planu: `POST /v1/admin/plans/{id}/features/preview`. Komórka `GET /v1/plans` → `prices[interval][currency]` ma `purchasable` (boolean). Checkout i upgrade niekupowalnej komórki: 422 `price_not_purchasable`. Stripe w `stripe-provider.ts` nie wymaga `stripe_price_id` (recurring i płatność jednorazowa używają `price_data`), więc na prawdziwym Stripe i na atrapie `purchasable` jest true także bez id. Fałszywy dostawca zawsze true. `CF-IPCountry` `XX` i `T1` są jak brak kraju. Access-log `GET /v1/plans` nie zapisuje `ip`. `GET /v1/version` (publiczne, bez sesji i bez CSRF, ten sam globalny limit co `GET /v1/status`) → `{version, commit, builtAt, env}`. `GET /readyz` (publiczne, bez sesji, sonda gotowości) → 200 `{ok, checks}` albo 503 `not_ready` (Postgres `SELECT 1`, Redis `PING`). Pakiet szkolny (#42): `GET /v1/school/{token}` (widok nauczycielki bez logowania), `GET`/`PUT /v1/me/school`, `POST`/`DELETE /v1/me/school/link`. Dyżury: `GET`/`PUT /v1/me/shifts`, `PUT /v1/me/shifts/override`. Udostępnianie: `GET`/`POST /v1/me/share`, `DELETE /v1/me/share/{id}`, `GET /v1/share/{token}` (bez logowania, PIN w `X-Share-Pin`). Konsola admina: `GET /v1/admin/aaps/builds/{id}` – szczegóły błędu buildu (kod, komunikat, powód techniczny, dziennik, do 60 linii logu hosta; migracja 024 `aaps_builds.admin_diag`). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
 
 Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backendu.
 
@@ -859,3 +859,38 @@ Migracja 073 (`accounts.sms_fallback_min` domyślnie 3, `alert_deliveries.due_at
 - **Kiedy wychodzi:** orchestrator (pętla `live` co 15 s i tick opieki) wysyła go po `dueAt`, gdy telefon odbiorcy nie potwierdził odbioru, nikt nie kliknął „Zajmuję się” / „Drzemka” / „Wycisz”, alarm trwa, a kanał działa; inaczej `skipped` z `phone_confirmed`, `handled`, `over`, `channel_off` (także `no_sender`, `sms_limit` jak dotąd). Treść i limity jak zwykły SMS alarmu; chwilowy błąd Twilio – kolejna próba co minutę, do 30 min od alarmu.
 - **Bez czekania, jak dotąd:** ustawienie 0, odbiorca bez telefonu z alarmami, nieudany push na telefon.
 - **Ustawienie:** `PUT /v1/me/alerts/sms-fallback {minutes}` – 0, 2, 3, 5, 10, 15 (inaczej 422); z telefonu tylko przy dozwolonej zmianie alarmów (403 `app_edit_disabled`). Audyt `alerts.sms_fallback`.
+
+### 6.77 Telefony opiekunów (plan-mobile.md B8; polecenie właściciela 11.10.2026)
+Migracja 074: tabela `app_pairing_codes` i indeks telefonów opiekuna odbiorcy. Siedem nowych ścieżek, dziewięć operacji:
+- `POST`/`DELETE /v1/me/alerts/recipients/{id}/app-pairing`;
+- `POST /v1/app/pair/check`, `POST /v1/app/pair`;
+- `GET`/`PATCH /v1/care/me`, `GET /v1/care/glucose`, `GET /v1/care/alerts`, `GET /v1/care/shifts`.
+
+Nowe pola: `recipientId` w `AppDevice`, `recipientId` i `recipientName` w `GET /v1/me/devices`. Szablon maila `app_phone_paired`. Testy: `test/integration/caregiver-phones.test.ts`, `test/integration/migration-074.test.ts`.
+- **Kod:** właściciel (panel albo jego telefon) daje odbiorcy, który nie jest właścicielem, kod `XXXX-XXXX-XX`.
+  - Kod ma 10 znaków Crockford base32, jest ważny 1 h i działa raz. Nowy kod zastępuje poprzedni niewykorzystany.
+  - W bazie jest tylko SHA-256 kodu. Audyt `alerts.pairing_code`.
+  - Błędy: odbiorca-właściciel → 409 `pairing_owner`; 3 telefony odbiorcy → 409 `caregiver_phone_limit`.
+- **Połączenie:** w aplikacji („Mam kod od rodziny”) najpierw podgląd (`/v1/app/pair/check`), potem `/v1/app/pair`.
+  - Podgląd pokazuje imię właściciela z listy odbiorców (bez e-maila), imię odbiorcy i osoby konta.
+  - Zły, zużyty albo przeterminowany kod → 404 `pairing_code_invalid`.
+  - Wynik to sesja telefonu (`AppSession`, rola `caregiver`) z tokenem odświeżania na 365 dni.
+  - Ostry limit per IP, jak przy logowaniu. Audyt `customer.app_paired`.
+  - E-mail `app_phone_paired` do właściciela (potwierdzony adres): kto i jaki telefon, z drogą do odłączenia.
+- **Zakres sesji opiekuna:** `/v1/app/*` i `/v1/care/*`.
+  - `/v1/me*` oraz `POST /v1/auth/verify-email/code` i `/resend` → 403 `caregiver_scope`. `POST /v1/auth/logout` wylogowuje ten telefon.
+  - `/v1/care/*` z inną sesją → 403 `caregiver_session_required`.
+  - Widoki mają ten sam kształt co u właściciela, z różnicami:
+    - `glucose`: bez profilu terapii (`basal` null, `events` puste);
+    - `alerts`: bez odbiorców z kanałami i bez ustawień konta;
+    - `shifts`: z bramką ekranu Dyżurów.
+  - `PATCH /v1/care/me` zmienia tylko język i jednostkę własnych alarmów.
+- **Alarmy:** telefon opiekuna z włączonymi alarmami i tokenem Firebase jest urządzeniem kanału push swojego odbiorcy.
+  - `PUT /v1/app/device {alarmsEnabled: true}` zakłada albo włącza ten kanał.
+  - Dzięki temu działają: dyżur (pilny kanał osoby na dyżurze), eskalacja, SMS zapasowy (6.76) i notki „X zajmuje się”.
+  - „Zajmuję się” z aplikacji opiekuna (`POST /v1/app/alerts/{id}/act`) jest podpisane jego imieniem.
+  - Alarm testowy z telefonu (`POST /v1/app/device/test-alarm`) idzie tylko do urządzeń odbiorcy tego telefonu (`only_recipient`). Wcześniej trafiał na wszystkie urządzenia push właściciela, a teraz nie dzwoni u opiekunów. `lastTest` pomija testy innych odbiorców.
+- **Lista odbiorców:** `noDevices` liczony per odbiorca.
+  - `liveChannelSql` (Pierwsze kroki, kafelek kanałów) liczy kanał push właściciela także z samym telefonem z alarmami (dotąd tylko z przeglądarką).
+  - Usunięcie kanału push opiekuna (`DELETE …/channels/{channelId}`) wyłącza alarmy na jego telefonach i nie rusza przeglądarek właściciela.
+- **Odłączenie:** `DELETE /v1/me/devices/{id}`, usunięcie odbiorcy (telefon znika kaskadowo) albo wylogowanie w aplikacji. Kody parowania znikają dobę po terminie (retencja).

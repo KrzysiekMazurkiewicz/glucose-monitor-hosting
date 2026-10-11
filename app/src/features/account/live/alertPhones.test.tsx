@@ -219,6 +219,83 @@ describe('Powiadomienia: phones with the app', () => {
     expect(within(history).getByText(/Anna · SMS · czeka \(SMS zapasowy o \d\d:\d\d\)/)).toBeInTheDocument();
   });
 
+  it('caregivers (B8): a code for the own phone of another person, not the owner; the phone shows up with the person when it connects', async () => {
+    const created = new Date().toISOString();
+    const { api } = await open((db) => {
+      db.appDevices = [phone()];
+      db.alerts = {
+        rules: {}, quiet: {}, history: [],
+        recipients: [
+          { id: 'r-owner', name: 'Anna', enabled: true, createdAt: created, isOwner: true, channels: [] },
+          { id: 'r-babcia', name: 'Babcia Ela', enabled: true, createdAt: created, channels: [] },
+        ],
+      };
+    });
+    const user = userEvent.setup();
+    const rows = await screen.findAllByTestId('alerts-recipient');
+    const owner = rows.find((r) => r.getAttribute('data-recipient-id') === 'r-owner')!;
+    const babcia = rows.find((r) => r.getAttribute('data-recipient-id') === 'r-babcia')!;
+    expect(within(owner).queryByTestId('alerts-pair-open')).not.toBeInTheDocument();
+    const create = vi.spyOn(api, 'createAppPairing').mockResolvedValue({ recipientId: 'r-babcia', code: 'K7XR-48PD-Q2', expiresAt: new Date(Date.now() + 60 * MIN).toISOString() });
+    await user.click(within(babcia).getByRole('button', { name: 'Telefon z aplikacją: Babcia Ela' }));
+    const panel = await within(babcia).findByTestId('alerts-pair');
+    expect(await within(panel).findByTestId('alerts-pair-code')).toHaveTextContent('K7XR-48PD-Q2');
+    expect(panel).toHaveTextContent('Telefon z aplikacją dla: Babcia Ela');
+    expect(panel).toHaveTextContent('Wybierz „Mam kod od rodziny”.');
+    expect(panel).toHaveTextContent(/Kod działa raz, do \d\d:\d\d\. Gdy telefon się połączy, dostaniesz e-mail\./);
+    expect(create).toHaveBeenCalledWith('r-babcia');
+
+    // the phone connects: the list shows it with the person, the panel closes
+    const list = api.listAppDevices.bind(api);
+    vi.spyOn(api, 'listAppDevices').mockImplementation(async (o) => {
+      const r = await list(o);
+      return { ...r, items: [...r.items, phone({ id: 'd-babcia', label: 'Galaxy A15', role: 'caregiver', recipientId: 'r-babcia', recipientName: 'Babcia Ela' })] };
+    });
+    await waitFor(() => expect(screen.queryByTestId('alerts-pair')).not.toBeInTheDocument(), { timeout: 8000 });
+    const card = await screen.findByTestId('alerts-phones');
+    await waitFor(() => expect(within(card).getAllByTestId('alerts-phone')).toHaveLength(2));
+    expect(within(card).getAllByTestId('alerts-phone')[1]).toHaveTextContent('Galaxy A15');
+    expect(within(card).getAllByTestId('alerts-phone')[1]).toHaveTextContent('telefon osoby: Babcia Ela');
+  }, 15_000);
+
+  it('says where push goes: any person can have their own phone with the app; a new channel hints the owner’s devices or the code from “Telefon z aplikacją”', async () => {
+    const created = new Date().toISOString();
+    await open((db) => {
+      db.appDevices = [phone()];
+      db.alerts = {
+        rules: {}, quiet: {}, history: [],
+        recipients: [
+          { id: 'r-owner', name: 'Anna', enabled: true, createdAt: created, isOwner: true, channels: [] },
+          { id: 'r-babcia', name: 'Babcia Ela', enabled: true, createdAt: created, channels: [] },
+        ],
+      };
+    });
+    const user = userEvent.setup();
+    const ch = screen.getByTestId('alerts-channels');
+    expect(ch).toHaveTextContent('Każda osoba może mieć kilka kanałów: Telegram, SMS, e-mail i push na własny telefon z aplikacją GlucareHub.');
+    const rows = within(ch).getAllByTestId('alerts-recipient');
+    const owner = rows.find((r) => r.getAttribute('data-recipient-id') === 'r-owner')!;
+    const babcia = rows.find((r) => r.getAttribute('data-recipient-id') === 'r-babcia')!;
+    await user.click(within(babcia).getByTestId('alerts-add-channel-open'));
+    expect(screen.getByTestId('alerts-add-channel')).toHaveTextContent('Push na telefon tej osoby: przycisk „Telefon z aplikacją” przy jej imieniu daje kod');
+    await user.click(within(owner).getByTestId('alerts-add-channel-open'));
+    const form = screen.getByTestId('alerts-add-channel');
+    expect(form).toHaveTextContent('Push to urządzenia właściciela konta: telefon z aplikacją GlucareHub (po zalogowaniu) i przeglądarka');
+    expect(form).not.toHaveTextContent('Push na telefon tej osoby');
+  });
+
+  it('a code for a person with 3 phones says what to do', async () => {
+    const created = new Date().toISOString();
+    const { api } = await open((db) => {
+      db.alerts = { rules: {}, quiet: {}, history: [], recipients: [{ id: 'r-babcia', name: 'Babcia Ela', enabled: true, createdAt: created, channels: [] }] };
+    });
+    vi.spyOn(api, 'createAppPairing').mockRejectedValue(new ApiError(makeProblem('caregiver_phone_limit', 409, 'At most 3 phones per recipient')));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Telefon z aplikacją: Babcia Ela' }));
+    expect(await screen.findByText(/Ta osoba ma już 3 telefony z aplikacją/)).toBeInTheDocument();
+    expect(screen.queryByTestId('alerts-pair-code')).not.toBeInTheDocument();
+  });
+
   it('a server without the route (404, e.g. during a rollback) shows no card; the rest of the page works', async () => {
     await setupI18n('pl');
     const api = makeApi((db) => seedCustomer(db));

@@ -85,9 +85,16 @@ settings, marked `noDevices` (AUD-026: the panel warns, an alarm records a `skip
 again); deleting the channel in the panel (after a confirmation, AUD-153) unregisters every device. When an alarm is sent, `targetsOf` expands the channel into one target per device (`Target.device`), so each device
 gets its own send, its own result in `delivery.ch` (`<channelId>:<deviceId>`) and its own `alert_deliveries` row; one transient failure retries
 only that device. The push service answering 404 / 410 deletes that device from `push_subscriptions`; after the last one the channel gets
-`failed_at` and a recipient without another working channel is muted until a device subscribes again. A person without an account has no device,
-so push belongs to the owner only; the rest of the family uses Telegram, SMS and e-mail. The service worker `public/sw.js` is registered lazily,
-when the owner turns notifications on (`src/lib/push.ts`), never at app start.
+`failed_at` and a recipient without another working channel is muted until a device subscribes again. The service worker `public/sw.js` is
+registered lazily, when the owner turns notifications on (`src/lib/push.ts`), never at app start.
+
+Phones with the mobile app (`app_devices`, plan-mobile.md B6 and B8) are push devices as well:
+- **The owner's phones** (signed in with the password) belong to the owner's push channel, next to the browsers.
+- **A caregiver's phone** (role `caregiver`, `recipient_id`) is paired with a one-time code. The owner creates the code for a recipient who is not the owner (second parent, grandmother): `POST /v1/me/alerts/recipients/{id}/app-pairing` → `POST /v1/app/pair`.
+  - It belongs to that recipient's own push channel. The channel is created when the phone turns alarms on.
+  - So on-call, escalation, the backup SMS and "X is on it" work for that person as for any channel.
+  - Deleting that channel turns alarms off on the caregiver's phones and leaves the owner's browsers alone.
+  - The caregiver's session has only `/v1/app/*` and `/v1/care/*`.
 
 **Phones with the mobile app (plan-mobile.md B6/B7, 10.10.2026).** The owner's phones that turned alarms on in the app (`app_devices`: `alarms_enabled`,
 a Firebase token, a live session – `alarmPhoneSql`) are devices of the same owner's push channel: `targetsOf` expands it into one target per phone
