@@ -1,5 +1,6 @@
 import type { AlertPersonDto, AlertRuleDto, IceCardDto, ReportDto, SchoolCardDto } from '@/api/dto';
 import type { Direction, Reading } from '@/domain/glucose';
+import { ICE_DEFAULT_PUBLIC, icePublicOf } from '@/domain/ice';
 import type { ActiveAlarm, AlarmHistoryItem, Person, PhoneDevice, Recipient } from '@/domain/people';
 
 /*
@@ -160,12 +161,8 @@ export function sampleAlertPeople(people: Person[]): AlertPersonDto[] {
 
 /** the sample ICE card (Zosia only: Kuba's is not filled in) */
 export function sampleIce(people: Person[]): IceCardDto[] {
-  return people.map((p, i) => ({
-    subscriptionId: p.id,
-    subdomain: p.name.toLowerCase(),
-    saved: i === 0,
-    link: i === 0 ? { url: 'https://app.glucarehub.com/i/demo-zosia', createdAt: null, lastViewedAt: null, viewCount: 2, active: true } : null,
-    card: {
+  return people.map((p, i) => {
+    const card: IceCardDto['card'] = {
       fullName: i === 0 ? 'Zosia Kowalska' : p.name,
       birthDate: i === 0 ? '2016-04-12' : null,
       diabetesType: i === 0 ? 'type1' : 'unspecified',
@@ -178,8 +175,17 @@ export function sampleIce(people: Person[]): IceCardDto[] {
       contacts: i === 0 ? [{ name: 'Anna', relation: 'mama', phone: '+48600100200' }, { name: 'Tomek', relation: 'tata', phone: '+48600100300' }] : [],
       notes: '',
       lang: 'pl',
-    },
-  }));
+      publicFields: { ...ICE_DEFAULT_PUBLIC },
+    };
+    return {
+      subscriptionId: p.id,
+      subdomain: p.name.toLowerCase(),
+      saved: i === 0,
+      link: i === 0 ? { url: 'https://app.glucarehub.com/i/demo-zosia', createdAt: null, lastViewedAt: null, viewCount: 2, active: true } : null,
+      card,
+      preview: i === 0 ? icePublicOf(card, '2026-10-01T08:00:00.000Z') : null,
+    };
+  });
 }
 
 /** the sample school package (Zosia, class 3b, link valid for 3 months) */
