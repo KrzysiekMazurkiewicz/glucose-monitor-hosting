@@ -282,7 +282,7 @@
     "legendFallback": "not confirmed → Telegram and SMS",
     "delivery": "{{channel}} → {{who}}",
     "failed": "Failed",
-    "notificationsOff": "The phone got the alarm, but the app's notifications are off on it. Telegram and SMS went at once.",
+    "notificationsOff": "The phone got the alarm, but the app's notifications are off on it, so the backup (Telegram, SMS) went at once.",
     "legendFailed": "could not be sent",
     "startNoValue": "Alarm started",
     "state": {
@@ -298,7 +298,7 @@
     "fallback": {
       "title": "Backup: {{channel}} → {{who}}",
       "waiting": "Goes at {{time}} if the phone does not confirm it and nobody responds.",
-      "sent": "Sent: the phone did not confirm the alarm.",
+      "sent": "Sent: the phone did not confirm it showed the alarm.",
       "pill": "Waiting",
       "skipped": {
         "phone_confirmed": "Not needed: the phone confirmed it.",

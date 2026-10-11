@@ -282,7 +282,7 @@
     "legendFallback": "bez potwierdzenia → Telegram i SMS",
     "delivery": "{{channel}} → {{who}}",
     "failed": "Błąd",
-    "notificationsOff": "Telefon dostał alarm, ale ma wyłączone powiadomienia aplikacji. Telegram i SMS poszły od razu.",
+    "notificationsOff": "Telefon dostał alarm, ale ma wyłączone powiadomienia aplikacji, więc zapas (Telegram, SMS) poszedł od razu.",
     "legendFailed": "nie udało się wysłać",
     "startNoValue": "Start alarmu",
     "state": {
@@ -298,7 +298,7 @@
     "fallback": {
       "title": "Zapas: {{channel}} → {{who}}",
       "waiting": "Wyjdzie o {{time}}, jeśli telefon nie potwierdzi odbioru i nikt nie zareaguje.",
-      "sent": "Wysłany: telefon nie potwierdził odbioru alarmu.",
+      "sent": "Wysłany: telefon nie potwierdził, że pokazał alarm.",
       "pill": "Czeka",
       "skipped": {
         "phone_confirmed": "Niepotrzebny: telefon potwierdził odbiór.",
