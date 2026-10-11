@@ -919,5 +919,28 @@
     "ownerAlarms": "Die Texte der Alarme (Benachrichtigungen, SMS, Telegram) erstellt der Server in der Sprache des Kontos – für Personen auf der Empfängerliste in der Sprache, die im Web-Panel für sie eingestellt ist.",
     "caregiverAlarms": "Die Alarme dieses Handys, SMS und Telegram kommen in derselben Sprache.",
     "alarmsNotSaved": "Die Sprache der App ist geändert, aber der Server hat die Sprache der Alarme nicht gespeichert ({{code}}). Versuche es erneut."
+  },
+  "mlPreview": {
+    "title": "KI-Prognose",
+    "badge": "Experiment",
+    "switch": "KI-Prognose für diese Person",
+    "switchHint": "Alle 5 Min. berechnet der Server den erwarteten Zucker in 30 und 60 Min.",
+    "in30": "In 30 Min.",
+    "in60": "In 60 Min.",
+    "range": "({{lo}}–{{hi}})",
+    "rowLabel": "{{when}}: etwa {{v}} {{unit}}, Bereich {{lo}} bis {{hi}}",
+    "base": "Aus dem Wert {{v}} {{unit}} um {{time}}",
+    "warn": "Das Modell würde jetzt warnen: In 30 Min. kann der Zucker unter {{v}} {{unit}} liegen.",
+    "noWarn": "Keine Warnung vom Modell: In 30 Min. sollte der Zucker nicht unter {{v}} {{unit}} fallen.",
+    "pending": "Die erste Prognose erscheint in wenigen Minuten.",
+    "none": "Keine Prognose: {{reason}}.",
+    "reasonNoCgm": "kein aktueller Sensorwert",
+    "reasonNightscout": "der Server kann Nightscout nicht lesen",
+    "reasonModel": "der Modelldienst antwortet nicht",
+    "reasonOther": "unbekannter Fehler",
+    "stale": "Letzte Prognose {{ago}}. Der Server aktualisiert sie gerade nicht.",
+    "legend": "Die große Zahl ist der wahrscheinlichste Zucker, in Klammern der Bereich, in dem er in 8 von 10 Fällen liegt.",
+    "disclaimer": "Experiment: Das Modell wurde mit den Daten einer Person trainiert. Es ersetzt keine Alarme und ist nicht für Therapieentscheidungen gedacht.",
+    "toggleFailed": "Die Einstellung konnte nicht geändert werden ({{code}})."
   }
 }

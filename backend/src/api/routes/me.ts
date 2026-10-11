@@ -38,6 +38,7 @@ import { enableNoDataAlarm, onboardingBody, onboardingView, updateOnboarding } f
 import { deletePushSubscription, pushSubscriptionBody, pushUnsubscribeBody, savePushSubscription } from '../../services/push.js';
 import { listAppDevices, requestAppDeviceTest, revokeAppDevice } from '../../services/app-devices.js';
 import { cancelPairingCode, issuePairingCode } from '../../services/app-pairing.js';
+import { getMlPreview, setMlPreview } from '../../services/ml-preview.js';
 
 /** no-store na KAŻDEJ odpowiedzi tras ICE (dane zdrowotne), także 401/403 z preHandlera i 429 z limitera (handler ich nie widzi) */
 const noStore: onSendHookHandler = (_req, reply, payload, done) => {
@@ -62,6 +63,13 @@ const channelIdParam = (id: string) => {
   return id;
 };
 const telegramLinkBody = z.object({ recipientId: z.string().uuid().optional() }).strict();
+/** id osoby (subskrypcji) z URL: nie-UUID = 404 jak nieznana */
+const subscriptionIdParam = (id: string) => {
+  if (!UUID.test(id)) throw new ProblemError(404, 'not_found', 'No such person on this account');
+  return id;
+};
+/** podgląd prognozy AI (eksperyment): włącz albo wyłącz dla osoby */
+const mlPreviewBody = z.object({ enabled: z.boolean() }).strict();
 
 /** Wszystkie trasy: account_id pochodzi WYŁĄCZNIE z sesji (nigdy z URL/body) – brak IDOR. */
 export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
@@ -418,4 +426,8 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     await deletePushSubscription(ctx, principalOf(req).accountId, pushUnsubscribeBody.parse(req.body ?? {}).endpoint);
     return reply.status(204).send();
   });
+  // podgląd prognozy AI (eksperyment, services/ml-preview.ts): tylko właściciel konta (telefony opiekunów nie mają /v1/me*), bez alarmów
+  app.get('/v1/me/ml-preview', async (req) => getMlPreview(ctx, principalOf(req).accountId));
+  app.put<{ Params: { id: string } }>('/v1/me/ml-preview/:id', async (req) =>
+    setMlPreview(ctx, principalOf(req).accountId, subscriptionIdParam(req.params.id), mlPreviewBody.parse(req.body ?? {}).enabled));
 }

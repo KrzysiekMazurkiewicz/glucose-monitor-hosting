@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/api/client';
-import type { AccountPhoneDto, AlertPersonDto, AlertsDto, AppDeviceDto, CaregiverMeDto, GlucoseItemDto, ShiftsDto } from '@/api/dto';
+import type { AccountPhoneDto, AlertPersonDto, AlertsDto, AppDeviceDto, CaregiverMeDto, GlucoseItemDto, MlPreviewsDto, ShiftsDto } from '@/api/dto';
 import { activeAlarmFrom, historyFrom, personFromGlucose, shiftsFrom } from '@/api/map';
 import type { PhoneDevice, Recipient, ShiftsView } from '@/domain/people';
 import { currentShifts } from '@/domain/shifts';
@@ -215,4 +215,21 @@ export function useAccountPhones() {
 export function useThisDevice() {
   const live = useLive();
   return useQuery({ queryKey: ['live', 'app-device'], queryFn: () => api<AppDeviceDto>('GET', '/v1/app/device'), enabled: live, staleTime: 30_000 });
+}
+
+/**
+ * AI forecast preview (experiment, GET /v1/me/ml-preview): live owner only, every minute like the glucose (the server computes a forecast every ~5 min).
+ * A server without the route or an account off the server's list = no card.
+ */
+export function useMlPreview() {
+  const live = useLive();
+  const owner = useSession().mode === 'owner';
+  return useQuery({
+    queryKey: ['live', 'ml-preview'],
+    queryFn: () => api<MlPreviewsDto>('GET', '/v1/me/ml-preview'),
+    enabled: live && owner,
+    refetchInterval: LIVE_REFRESH_MS,
+    staleTime: 30_000,
+    retry: false,
+  });
 }

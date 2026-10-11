@@ -919,5 +919,28 @@
     "ownerAlarms": "Alarm texts (notifications, SMS, Telegram) come from the server in the account language – or, for people on the recipient list, in the language set for them in the web panel.",
     "caregiverAlarms": "Alarms on this phone, SMS and Telegram come in the same language.",
     "alarmsNotSaved": "The app language changed, but the server didn’t save the alarm language ({{code}}). Try again."
+  },
+  "mlPreview": {
+    "title": "AI forecast",
+    "badge": "experiment",
+    "switch": "AI forecast for this person",
+    "switchHint": "Every 5 min the server computes the expected glucose in 30 and 60 min.",
+    "in30": "In 30 min",
+    "in60": "In 60 min",
+    "range": "({{lo}}–{{hi}})",
+    "rowLabel": "{{when}}: about {{v}} {{unit}}, range {{lo}} to {{hi}}",
+    "base": "From the reading {{v}} {{unit}} at {{time}}",
+    "warn": "The model would warn now: in 30 min glucose may be below {{v}} {{unit}}.",
+    "noWarn": "No warning from the model: in 30 min glucose should not drop below {{v}} {{unit}}.",
+    "pending": "The first forecast will appear within a few minutes.",
+    "none": "No forecast: {{reason}}.",
+    "reasonNoCgm": "no recent sensor reading",
+    "reasonNightscout": "the server cannot read Nightscout",
+    "reasonModel": "the model service does not respond",
+    "reasonOther": "unknown error",
+    "stale": "Last forecast {{ago}}. The server is not refreshing it now.",
+    "legend": "The large number is the most likely glucose; in brackets, the range it stays within in 8 out of 10 cases.",
+    "disclaimer": "Experiment: the model was trained on one person's data. It does not replace alarms and is not for treatment decisions.",
+    "toggleFailed": "Could not change the setting ({{code}})."
   }
 }

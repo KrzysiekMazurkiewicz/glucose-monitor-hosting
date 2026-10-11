@@ -42,6 +42,7 @@ ZGODNOSC_MIGRACJI='
 072_alert_mute_app_edit.sql zgodna szerszy CHECK następstw i kolumna z domyślnym true; stary kod nie zna akcji mute (wyciszony epizod traktuje jak drzemkę do końca epizodu, w historii panelu wpis mute wygląda jak drzemka) i nie czyta app_alerts_edit; po powrocie wszystko działa bez zmian w danych
 073_sms_fallback.sql zgodna kolumny z domyślnymi wartościami i szerszy CHECK; stary kod nie zna SMS-a zapasowego, więc SMS-y czekające (waiting) w czasie cofnięcia nie wychodzą (alarm doszedł na telefon), a panel pokazuje je bez opisu; po powrocie nowy kod wysyła te, których alarm nadal trwa
 074_app_pairing_codes.sql niezgodna stary kod nie zna roli telefonu opiekuna: sesja telefonu sparowanego kodem dostałaby u niego całe /v1/me* jak właściciel (ustawienia, płatności, numery rodziny), a alarmów na telefony opiekunów i tak nie wysyła
+075_ml_preview.sql zgodna kolumny NULL; stary kod ich nie czyta, nie liczy podglądu prognozy AI i nie zna /v1/me/ml-preview, więc w czasie cofnięcia karta prognozy w aplikacji znika; ustawienie mlPreview w instances.settings zostaje i po powrocie podgląd wraca sam
 '
 
 # Kroki ręczne przed cofnięciem: ten sam warunek w SELECT (zapisz id) i w UPDATE; po powrocie na nowy kod włączasz dokładnie zapisane id.

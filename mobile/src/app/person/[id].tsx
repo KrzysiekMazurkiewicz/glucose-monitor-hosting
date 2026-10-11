@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { useNow, usePerson } from '@/data/hooks';
 import { deltaPer5, fmtDelta } from '@/domain/glucose';
+import { MlPreviewCard } from '@/features/MlPreviewCard';
 import { useFormat } from '@/i18n/format';
 import { useSession } from '@/state/session';
 import { GlucoseChart, LevelChip, MedicalNotice, useReadingView } from '@/ui/glucose';
@@ -13,7 +14,7 @@ import type { Person } from '@/domain/people';
 
 type Hours = 3 | 6 | 12 | 24;
 
-/** E06 Osoba: wartość, wykres 3/6/12/24 h; właściciel widzi też pętlę, sprzęt i 14 dni */
+/** E06 Osoba: wartość, wykres 3/6/12/24 h; właściciel widzi też pętlę, prognozę AI (eksperyment, konta z listy serwera), sprzęt i 14 dni */
 export default function PersonScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const person = usePerson(id).data;
@@ -97,6 +98,8 @@ function PersonBody({ person, now }: { person: Person; now: number }) {
           ) : null}
         </Card>
       ) : null}
+
+      {owner ? <MlPreviewCard person={person} now={now} /> : null}
 
       {owner && person.device ? (
         <Card style={{ flexDirection: 'row', flexWrap: 'wrap', rowGap: 12 }}>
