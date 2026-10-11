@@ -513,7 +513,7 @@ def log_mlflow(B: dict, rdir: Path, st: dict, summary: dict, log=print) -> int:
     import mlflow
 
     mlflow.set_experiment("etap-D")
-    tags = {"etap": "D", "dane_sha": B["data_sha"][:16], "kod": code_version(), "osoba": B["person"]}
+    tags = {"etap": "D", "dane_sha": B["data_sha"][:16], "kod": code_version(), "osoba": B["person"], "katalog_uczenia": rdir.name}
     n = 0
     for mode in ("zatrzymana", "douczona", "pomocnicza"):
         for i, name in enumerate(B["names"]):
@@ -527,7 +527,8 @@ def log_mlflow(B: dict, rdir: Path, st: dict, summary: dict, log=print) -> int:
                         continue
                     with mlflow.start_run(run_name=f"D/{model}-{mode}/{name}/{s}", tags=tags | {"urzadzenie": "cpu"}):
                         mlflow.log_params({"model": model, "wersja": mode, "okres": name, "ziarno": s, "watki": int(a["threads"]),
-                                           **{f"lgb_{k}": v for k, v in forecast.BASE.items()}, "monotonicznosc": json.dumps(forecast.MONOTONE),
+                                           **{f"lgb_{k}": v for k, v in forecast.BASE.items()},
+                                           "monotonicznosc": json.dumps(forecast.MONOTONE if model == "K" else {}),  # cel kwantylowy: bez
                                            "wyjscia": ",".join(hs), **({"N_gwiazdka": json.dumps({h: st["N"][h] for h in hs})} if mode != "zatrzymana" else {})})  # fmt: skip
                         mlflow.log_metrics({**{f"sekundy_{h}": float(a[f"sec_{h}"]) for h in hs}, **{f"wiersze_{h}": float(a[f"n_{h}"]) for h in hs},
                                             **({f"drzewa_{h}": float(a[f"best_{h}"]) for h in hs} if mode == "zatrzymana" else {})})  # fmt: skip
