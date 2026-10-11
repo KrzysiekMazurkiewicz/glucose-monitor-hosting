@@ -183,10 +183,25 @@ def evaluate_loss(model: Detector, data: Data, idx: np.ndarray, class_w: torch.T
     return combine(*tot, cfg["w"])
 
 
+def evaluate_ce(model: Detector, data: Data, idx: np.ndarray) -> float:
+    """Średnia entropia krzyżowa głowicy softmax bez wag klas na wierszach z maską klasy: cel strojenia (TRENING.md 6.3),
+    porównywalny między próbami o różnych wagach klas `p` i wadze `w`."""
+    model.eval()
+    s, n = 0.0, 0.0
+    with torch.no_grad():
+        for i in range(0, idx.size, 8192):
+            x, _yr, _mr, yc, mc = data.batch(idx[i:i + 8192])
+            ce = F.cross_entropy(model(x)[1], yc, reduction="none")
+            s += float((ce * mc).sum())
+            n += float(mc.sum())
+    return s / max(n, 1e-9)
+
+
 def train(data: Data, tr: np.ndarray, va: np.ndarray | None, seed: int, epochs: int, *, cfg: dict = CFG, cgm_scale: float = 50.0,
-          log=None) -> tuple[Detector, int, list[float]]:  # fmt: skip
-    """Uczy przez `epochs` epok. Z `va`: po każdej epoce strata walidacyjna i na końcu wagi z najlepszej epoki (zwracana,
-    liczona od 1). Bez `va`: wagi po ostatniej epoce."""
+          log=None, select: str = "strata") -> tuple[Detector, int, list[float]]:  # fmt: skip
+    """Uczy przez `epochs` epok. Z `va`: po każdej epoce miara walidacyjna (`select`: `strata` = Huber + w·CE z wagami
+    klas, TRENING.md 5.2; `ce` = CE bez wag, cel strojenia 6.3) i na końcu wagi z najlepszej epoki (zwracana, liczona od 1).
+    Bez `va`: wagi po ostatniej epoce."""
     _seed_all(seed, data.device)
     rng = np.random.default_rng(seed)
     gen = torch.Generator().manual_seed(seed)
@@ -216,7 +231,7 @@ def train(data: Data, tr: np.ndarray, va: np.ndarray | None, seed: int, epochs: 
             opt.step()
             step += 1
         if va is not None and va.size:
-            vl = evaluate_loss(model, data, va, class_w, cfg)
+            vl = evaluate_loss(model, data, va, class_w, cfg) if select == "strata" else evaluate_ce(model, data, va)
             losses.append(vl)
             if vl < best:
                 best, best_ep = vl, ep + 1

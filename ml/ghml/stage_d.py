@@ -124,6 +124,7 @@ def base(person: str, data_root: Path, log=print) -> dict:
     u = cfg["uczenie"]
     lab = labels(ds)
     assert lab["jedna_klasa_poza_wt75"] == 0, "wiersz treningowy 75 bez dokładnie jednej klasy y_h*"
+    ds["y_h12"] = lab["y_low"].astype(float)  # cel K w wariancie y_h1 ∨ y_h2 (etap E), uczony na `wiersz_treningowy_75`
     return {"person": person, "cfg": cfg, "split": split, "pdir": pdir, "ds": ds, "per": per, "names": names,
             "masks": period_masks(split, ds, per), "lab": lab, "X": ds[list(forecast.FEATURES)].to_numpy(np.float32),
             "seeds": [int(s) for s in u["ziarna"]], "threads": int(u["watki"]),
@@ -160,14 +161,16 @@ def windows(B: dict, prep_fn, log=print) -> Path:
     return path
 
 
-def run_dir(B: dict, win_path: Path) -> Path:
-    """Katalog wyników uczenia: klucz ze skrótu zbioru, okien, masek okresów, ziaren i kodu modeli."""
+def run_dir(B: dict, win_path: Path, prefix: str = "etap-d", conf: dict | None = None) -> Path:
+    """Katalog wyników uczenia: klucz ze skrótu zbioru, okien, masek okresów, ziaren, kodu modeli i konfiguracji `conf`
+    (etap E). Zmiana kodu modeli daje nowy klucz; ocenę gotowego uczenia daje `--katalog`."""
     mdir = Path(forecast.__file__).parent
     src = b"".join((mdir / f).read_bytes() for f in ("forecast.py", "detector.py", "tcn_run.py", "platt.py"))
     m = B["masks"]
+    cf = b"" if conf is None else json.dumps(conf, sort_keys=True, default=list).encode()
     key = hashlib.sha256(B["data_sha"].encode() + win_path.name.encode() + src + json.dumps([B["seeds"], B["threads"], tcn_run.DEVICE]).encode()
-                         + b"".join(np.ascontiguousarray(m[k]).tobytes() for k in ("train", "val", "full", "pred"))).hexdigest()[:12]  # fmt: skip
-    return B["pdir"] / "cache" / f"etap-d-{key}"
+                         + b"".join(np.ascontiguousarray(m[k]).tobytes() for k in ("train", "val", "full", "pred")) + cf).hexdigest()[:12]  # fmt: skip
+    return B["pdir"] / "cache" / f"{prefix}-{key}"
 
 
 def task_path(d: Path, mode: str, name: str, seed: int) -> Path:
@@ -176,10 +179,17 @@ def task_path(d: Path, mode: str, name: str, seed: int) -> Path:
 
 # --- uczenie --------------------------------------------------------------------------------------------------------
 
-def lgbm_tasks(B: dict, tasks: list[tuple[int, int, str]], out: Path, nstar: dict | None = None, log=print) -> None:
-    """A i K na procesorze, zadania (okres, ziarno, wersja); `pomocnicza` tylko dla K (mapa Platta douczonej)."""
+def k_target(conf: dict | None) -> tuple[str, str]:
+    """(kolumna celu, maska wierszy) K: `y_z1` na `wiersz_treningowy_45` albo (etap E) `y_h12` = y_h1 ∨ y_h2 na `_75`."""
+    return ("y_h12", "wiersz_treningowy_75") if (conf or {}).get("K_cel") == "y_h12" else forecast.CLASSIFIER[1:]
+
+
+def lgbm_tasks(B: dict, tasks: list[tuple[int, int, str]], out: Path, nstar: dict | None = None, log=print, conf: dict | None = None) -> None:
+    """A i K na procesorze, zadania (okres, ziarno, wersja); `pomocnicza` tylko dla K (mapa Platta douczonej). `conf`
+    (etap E): parametry LightGBM `A` (wszystkie wyjścia A) i `K`, cel K `K_cel`."""
     out.mkdir(parents=True, exist_ok=True)
     ds, X, M = B["ds"], B["X"], B["masks"]
+    conf = conf or {}
     for i, seed, mode in tasks:
         path = task_path(out, mode, B["names"][i], seed)
         if path.exists():
@@ -190,18 +200,22 @@ def lgbm_tasks(B: dict, tasks: list[tuple[int, int, str]], out: Path, nstar: dic
         for j, (head, target, mask) in enumerate(forecast.heads()):
             if mode == "pomocnicza" and head != forecast.CLASSIFIER[0]:
                 continue
+            is_k = head == forecast.CLASSIFIER[0]
+            if is_k:
+                target, mask = k_target(conf)
+            ov = conf.get("K" if is_k else "A")
             y = ds[target].to_numpy(float)
             ok = ds[mask].to_numpy(bool) & np.isfinite(y)
             va = np.flatnonzero(M["val"][i] & ok)
             if mode == "zatrzymana":
-                m, best, secs = forecast.fit_stopped(X, y, np.flatnonzero(M["train"][i] & ok), va, head, seed, B["threads"])
+                m, best, secs = forecast.fit_stopped(X, y, np.flatnonzero(M["train"][i] & ok), va, head, seed, B["threads"], ov)
                 res[f"best_{head}"], rows = best, int((M["train"][i] & ok).sum())
                 pred[:, j] = forecast.predict(m, X, pm, best)
                 if head == forecast.CLASSIFIER[0]:
                     res["val_idx"], res["val_pred"] = va, forecast.predict(m, X, va, best)
             else:
                 rows_m = M["full"][i] if mode == "douczona" else M["train"][i]
-                m, secs = forecast.fit_rounds(X, y, np.flatnonzero(rows_m & ok), head, seed, B["threads"], nstar[head])
+                m, secs = forecast.fit_rounds(X, y, np.flatnonzero(rows_m & ok), head, seed, B["threads"], nstar[head], ov)
                 rows = int((rows_m & ok).sum())
                 if mode == "douczona":
                     pred[:, j] = forecast.predict(m, X, pm)
@@ -217,13 +231,19 @@ def lgbm_tasks(B: dict, tasks: list[tuple[int, int, str]], out: Path, nstar: dic
         log(f"    LightGBM {mode} {B['names'][i]} ziarno {seed}: {secs_all:.0f} s" + (f" (drzewa: {trees})" if trees else ""))
 
 
-def detector_start(B: dict, win_path: Path, tasks: list[dict], out: Path, workdir: Path):
+def detector_inputs(B: dict) -> dict:
     lab, M = B["lab"], B["masks"]
     ok = lab["ok"]
-    inputs = {"Yr": lab["Yr"], "Mr": lab["Mr"], "Yc": lab["Yc"], "Mc": lab["Mc"], "train_masks": M["train"] & ok, "val_masks": M["val"] & ok,
-              "full_masks": M["full"] & ok, "pred_masks": M["pred"]}  # fmt: skip
+    return {"Yr": lab["Yr"], "Mr": lab["Mr"], "Yc": lab["Yc"], "Mc": lab["Mc"], "train_masks": M["train"] & ok, "val_masks": M["val"] & ok,
+            "full_masks": M["full"] & ok, "pred_masks": M["pred"]}  # fmt: skip
+
+
+def detector_start(B: dict, win_path: Path, tasks: list[dict], out: Path, workdir: Path, cfg: dict | None = None):
+    """Zadania detektora w osobnym procesie; `cfg` (etap E) zastępuje część konfiguracji detector.CFG."""
     extra = {"zadania": tasks, "okna": str(win_path), "wyjscie": str(out), "watki": B["threads"], "skala_cgm": B["scale"]["cgm"][1]}
-    return tcn_run.start("detektor", inputs, B["per"], workdir, extra=extra)
+    if cfg:
+        extra["konfiguracja"] = {k: list(v) if isinstance(v, tuple) else v for k, v in cfg.items()}
+    return tcn_run.start("detektor", detector_inputs(B), B["per"], workdir, extra=extra)
 
 
 def stars(B: dict, rdir: Path) -> dict:
@@ -239,20 +259,22 @@ def stars(B: dict, rdir: Path) -> dict:
     return out
 
 
-def train_all(B: dict, win_path: Path, rdir: Path, log=print) -> dict:
-    """Faza 1: wersje zatrzymane (B na MPS w tle, A i K na procesorze). Faza 2: E*, N*, potem douczone i pomocnicze."""
+def train_all(B: dict, win_path: Path, rdir: Path, log=print, conf: dict | None = None, stopped_epochs: int = STOPPED_EPOCHS) -> dict:
+    """Faza 1: wersje zatrzymane (B na MPS w tle, A i K na procesorze). Faza 2: E*, N*, potem douczone i pomocnicze.
+    `conf` (etap E): parametry A i K, cel K, konfiguracja B (`B`); `stopped_epochs`: najwyżej tyle epok wersji zatrzymanej."""
     idx = range(len(B["names"]))
     t0 = time.time()
-    proc = detector_start(B, win_path, [{"okres": i, "ziarno": s, "tryb": "zatrzymana", "epoki": STOPPED_EPOCHS} for i in idx for s in B["seeds"]],
-                          rdir / "B", rdir / "praca-1")  # fmt: skip
-    lgbm_tasks(B, [(i, s, "zatrzymana") for i in idx for s in B["seeds"]], rdir / "A", log=log)
+    cfg_b = (conf or {}).get("B")
+    proc = detector_start(B, win_path, [{"okres": i, "ziarno": s, "tryb": "zatrzymana", "epoki": stopped_epochs} for i in idx for s in B["seeds"]],
+                          rdir / "B", rdir / "praca-1", cfg_b)  # fmt: skip
+    lgbm_tasks(B, [(i, s, "zatrzymana") for i in idx for s in B["seeds"]], rdir / "A", log=log, conf=conf)
     tcn_run.finish(proc, rdir / "praca-1", "detektor")
     t1_ = time.time()
     st = stars(B, rdir)
     log(f"  faza 1 (zatrzymane): {(t1_ - t0) / 60:.0f} min; E* = {st['E']}, N* = {st['N']}")
     tasks_b = [{"okres": i, "ziarno": s, "tryb": m, "epoki": st["E"]} for m in ("douczona", "pomocnicza") for i in idx for s in B["seeds"]]
-    proc = detector_start(B, win_path, tasks_b, rdir / "B", rdir / "praca-2")
-    lgbm_tasks(B, [(i, s, m) for m in ("douczona", "pomocnicza") for i in idx for s in B["seeds"]], rdir / "A", nstar=st["N"], log=log)
+    proc = detector_start(B, win_path, tasks_b, rdir / "B", rdir / "praca-2", cfg_b)
+    lgbm_tasks(B, [(i, s, m) for m in ("douczona", "pomocnicza") for i in idx for s in B["seeds"]], rdir / "A", nstar=st["N"], log=log, conf=conf)
     tcn_run.finish(proc, rdir / "praca-2", "detektor")
     log(f"  faza 2 (douczone i pomocnicze): {(time.time() - t1_) / 60:.0f} min")
     return st | {"czas_fazy_min": [(t1_ - t0) / 60, (time.time() - t1_) / 60]}
@@ -272,9 +294,11 @@ def detector_scores(logits: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return p[..., 1] + p[..., 2], p[..., 0] + p[..., 1] + p[..., 2]
 
 
-def assemble(B: dict, rdir: Path, mode: str) -> dict:
-    """OOF wersji `mode` po ziarnach i zespół, z mapami Platta dla B i K (douczona: mapa z modelu pomocniczego)."""
+def assemble(B: dict, rdir: Path, mode: str, conf: dict | None = None) -> dict:
+    """OOF wersji `mode` po ziarnach i zespół, z mapami Platta dla B i K (douczona: mapa z modelu pomocniczego); mapa K
+    na celu, na którym K się uczył (`k_target`)."""
     names, seeds, M, lab = B["names"], B["seeds"], B["masks"], B["lab"]
+    k_y = lab["y_low"].astype(float) if k_target(conf)[0] == "y_h12" else lab["y_z1"]
     n, S = len(B["ds"]), len(seeds)
     A = np.full((S, n, len(A_HEADS)), np.nan)
     K = np.full((S, n), np.nan)
@@ -305,7 +329,7 @@ def assemble(B: dict, rdir: Path, mode: str) -> dict:
                 assert all(np.array_equal(x[0], ki) for x in kv) and all(np.array_equal(x[0], bi) for x in bv)
                 kp, bl = np.mean([x[1] for x in kv], axis=0), np.mean([x[1] for x in bv], axis=0)
                 k_out, l_out = K[:, pm].mean(axis=0), L[:, pm].mean(axis=0)
-            ka_, kb2 = platt.fit(kp, lab["y_z1"][ki])
+            ka_, kb2 = platt.fit(kp, k_y[ki])
             Kc[si, pm] = platt.apply(k_out, ka_, kb2)
             use = lab["Mc"][bi] > 0
             s_val, _ = detector_scores(bl[use])
@@ -505,18 +529,21 @@ def spread(rows: list[dict]) -> dict:
 
 # --- MLflow ----------------------------------------------------------------------------------------------------------
 
-def log_mlflow(B: dict, rdir: Path, st: dict, summary: dict, log=print) -> int:
+def log_mlflow(B: dict, rdir: Path, st: dict, summary: dict, log=print, conf: dict | None = None, stage: str = "D") -> int:
     """Przebieg na zadanie (nazwa etap/model-wersja/fałd/ziarno) z parametrami, skrótem danych, wersją kodu i urządzeniem,
-    plus przebieg podsumowania oceny. Ponowna ocena tego samego katalogu uczenia dopisuje tylko nowe podsumowanie."""
+    plus przebieg podsumowania oceny. Ponowna ocena tego samego katalogu uczenia dopisuje tylko nowe podsumowanie.
+    `conf`/`stage`: etap E (parametry ze strojenia, eksperyment etap-E)."""
     os.environ.setdefault("MLFLOW_TRACKING_URI", f"file:{ROOT / 'mlruns'}")
     os.environ["MLFLOW_ALLOW_FILE_STORE"] = "true"
     os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
     import mlflow
 
-    mlflow.set_experiment("etap-D")
-    tags = {"etap": "D", "dane_sha": B["data_sha"][:16], "kod": code_version(), "osoba": B["person"], "katalog_uczenia": rdir.name}
-    logged = mlflow.search_runs(experiment_names=["etap-D"], output_format="list",
-                                filter_string=f"tags.katalog_uczenia = '{rdir.name}' AND attributes.run_name LIKE 'D/_-%'")  # fmt: skip
+    conf = conf or {}
+    exp = f"etap-{stage}"
+    mlflow.set_experiment(exp)
+    tags = {"etap": stage, "dane_sha": B["data_sha"][:16], "kod": code_version(), "osoba": B["person"], "katalog_uczenia": rdir.name}
+    logged = mlflow.search_runs(experiment_names=[exp], output_format="list",
+                                filter_string=f"tags.katalog_uczenia = '{rdir.name}' AND attributes.run_name LIKE '{stage}/_-%'")  # fmt: skip
     n = 0
     for mode in ("zatrzymana", "douczona", "pomocnicza") if not logged else ():
         for i, name in enumerate(B["names"]):
@@ -528,16 +555,17 @@ def log_mlflow(B: dict, rdir: Path, st: dict, summary: dict, log=print) -> int:
                 for model, hs in groups:
                     if not hs:
                         continue
-                    with mlflow.start_run(run_name=f"D/{model}-{mode}/{name}/{s}", tags=tags | {"urzadzenie": "cpu"}):
+                    with mlflow.start_run(run_name=f"{stage}/{model}-{mode}/{name}/{s}", tags=tags | {"urzadzenie": "cpu"}):
                         mlflow.log_params({"model": model, "wersja": mode, "okres": name, "ziarno": s, "watki": int(a["threads"]),
-                                           **{f"lgb_{k}": v for k, v in forecast.BASE.items()},
+                                           **{f"lgb_{k}": v for k, v in dict(forecast.BASE, **(conf.get(model) or {})).items()},
+                                           **({"cel": k_target(conf)[0]} if model == "K" else {}),
                                            "monotonicznosc": json.dumps(forecast.MONOTONE if model == "K" else {}),  # cel kwantylowy: bez
                                            "wyjscia": ",".join(hs), **({"N_gwiazdka": json.dumps({h: st["N"][h] for h in hs})} if mode != "zatrzymana" else {})})  # fmt: skip
                         mlflow.log_metrics({**{f"sekundy_{h}": float(a[f"sec_{h}"]) for h in hs}, **{f"wiersze_{h}": float(a[f"n_{h}"]) for h in hs},
                                             **({f"drzewa_{h}": float(a[f"best_{h}"]) for h in hs} if mode == "zatrzymana" else {})})  # fmt: skip
                     n += 1
                 cfg = json.loads(str(b["cfg"])) if "cfg" in b.files else {}
-                with mlflow.start_run(run_name=f"D/B-{mode}/{name}/{s}", tags=tags | {"urzadzenie": str(b["device"])}):
+                with mlflow.start_run(run_name=f"{stage}/B-{mode}/{name}/{s}", tags=tags | {"urzadzenie": str(b["device"])}):
                     mlflow.log_params({"model": "B", "wersja": mode, "okres": name, "ziarno": s, "urzadzenie": str(b["device"]), "epoki": int(b["epochs"]),
                                        **{f"tcn_{k}": v for k, v in cfg.items()}})  # fmt: skip
                     met = {"sekundy": float(b["seconds"]), "wiersze_uczenia": float(b["n_train"])}
@@ -547,10 +575,10 @@ def log_mlflow(B: dict, rdir: Path, st: dict, summary: dict, log=print) -> int:
                             mlflow.log_metric("strata_walidacji", v, step=e + 1)
                     mlflow.log_metrics(met)
                 n += 1
-    with mlflow.start_run(run_name="D/podsumowanie", tags=tags | {"skan_progu": ev.SCAN, "koszt_progu": ev.COST}):
+    with mlflow.start_run(run_name=f"{stage}/podsumowanie", tags=tags | {"skan_progu": ev.SCAN, "koszt_progu": ev.COST}):
         mlflow.log_params({"E_gwiazdka": st["E"], **{f"N_gwiazdka_{h}": v for h, v in st["N"].items()}})
         mlflow.log_metrics(summary)
-    log(f"  MLflow: {n + 1} przebiegów (eksperyment etap-D)" + (f"; przebiegi zadań już były ({len(logged)})" if logged else ""))
+    log(f"  MLflow: {n + 1} przebiegów (eksperyment {exp})" + (f"; przebiegi zadań już były ({len(logged)})" if logged else ""))
     return n + 1
 
 
@@ -621,30 +649,41 @@ def train_only(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
     return st
 
 
-def run(person: str, data_root: Path = DATA_ROOT, log=print) -> dict:
+def run(person: str, data_root: Path = DATA_ROOT, log=print, existing: str | None = None) -> dict:
+    """Uczenie (wznawialne) i ocena. `existing`: nazwa gotowego katalogu uczenia w cache/ (sama ocena, bez uczenia; po zmianie
+    kodu modeli klucz katalogu jest inny, a zadania z etapu D zostają ważne)."""
     t_start = time.time()
     S = sc.setup(person, data_root, log)
     B = base(person, data_root, log)
     assert np.array_equal(S["ds"]["t"].to_numpy(), B["ds"]["t"].to_numpy())
     win = windows(B, lambda: S["prep"], log)
+    if existing:
+        rdir = B["pdir"] / "cache" / existing
+        if not (rdir / "A").is_dir() or not (rdir / "B").is_dir():
+            raise FileNotFoundError(f"brak katalogu uczenia {existing}")
+        st = stars(B, rdir) | {"czas_fazy_min": [0.0, 0.0]}
+        return evaluate(B, S, rdir, st, B["pdir"] / "oof" / "etap-d", log=log, t_start=t_start, t_train=0.0)
     rdir = run_dir(B, win)
     st = train_all(B, win, rdir, log)
     return evaluate(B, S, rdir, st, B["pdir"] / "oof" / "etap-d", log=log, t_start=t_start, t_train=time.time() - t_start)
 
 
-def evaluate(B: dict, S: dict, rdir: Path, st: dict, oof_dir: Path, *, log=print, t_start: float, t_train: float, mlflow_log: bool = True) -> dict:
-    """OOF, mapy Platta, miary gęste, symulacja alarmów, czasy i MLflow dla gotowych zadań w `rdir`."""
+def evaluate(B: dict, S: dict, rdir: Path, st: dict, oof_dir: Path, *, log=print, t_start: float, t_train: float, mlflow_log: bool = True,
+             conf: dict | None = None, stage: str = "D") -> dict:  # fmt: skip
+    """OOF, mapy Platta, miary gęste, symulacja alarmów, czasy i MLflow dla gotowych zadań w `rdir` (`conf`, `stage`:
+    etap E)."""
     person = B["person"]
     b3 = S["scores"]["b3_uls"].to_numpy()
     ref = sc.policy(S, "b3_uls", "etap_c")
     out: dict = {"osoba": person, "ziarna": B["seeds"], "watki": B["threads"], "urzadzenie": tcn_run.DEVICE, "E_gwiazdka": st["E"],
                  "N_gwiazdka": st["N"], "najlepsze_epoki_strojenia": st["najlepsze_epoki"], "najlepsze_drzewa_strojenia": st["najlepsze_drzewa"],
                  "poziomy": S["levels"], "epizody": len(S["epf"]), "epizody_poziomy": {g: int((S["epf"]["poziom"] == g).sum()) for g in ("czyste", "strojenia", "opisowe")},
-                 "wersje": {}, "b3_uls": policy_summary(S, ref, ref), "dane_sha": B["data_sha"], "kod": code_version()}  # fmt: skip
+                 "wersje": {}, "b3_uls": policy_summary(S, ref, ref), "dane_sha": B["data_sha"], "kod": code_version(), "katalog_uczenia": rdir.name,
+                 "konfiguracja": conf}  # fmt: skip
     out["b3_uls_wlaczenia"] = {g: onsets_at_one_false(S, b3, [f for f in S["folds"] if g == "wszystkie" or S["levels"][f] == g], kind="mgdl", cand=t1.FORECAST)
                                for g in GROUPS}  # fmt: skip
     for mode in MODES:
-        res = assemble(B, rdir, mode)
+        res = assemble(B, rdir, mode, conf)
         paths = write_oof(B, res, mode, oof_dir)
         o: dict = {"oof": [str(p.relative_to(B["pdir"]) if p.is_relative_to(B["pdir"]) else p.name) for p in paths], "gesto": dense_metrics(B, S, res, b3), "polityki": {}, "ziarna": {},
                    "wlaczenia": {}, "platt": {m: {k: {s: list(v) for s, v in d.items()} for k, d in mp.items()} for m, mp in res["platt"].items()}}  # fmt: skip
@@ -677,7 +716,7 @@ def evaluate(B: dict, S: dict, rdir: Path, st: dict, oof_dir: Path, *, log=print
     c = out["wersje"]["douczona"]
     summary = {f"pr_auc_czyste_{m}": c["gesto"]["czyste"]["pr_auc"][m]["est"] for m in ("A", "B", "K", "b3_uls")}
     summary |= {f"ostrzezone_czyste_{m}": c["polityki"][m]["czyste"]["ostrzezone"] for m in ("A", "B", "K")}
-    out["mlflow_przebiegi"] = log_mlflow(B, rdir, st, summary, log) if mlflow_log else 0
+    out["mlflow_przebiegi"] = log_mlflow(B, rdir, st, summary, log, conf, stage) if mlflow_log else 0
     out["czasy"]["razem_min"] = (time.time() - t_start) / 60
     return out
 
@@ -691,8 +730,15 @@ def write(res: dict, pdir: Path) -> Path:
     wdir = pdir / "wyniki"
     wdir.mkdir(exist_ok=True)
     (wdir / "etap-d.json").write_text(json.dumps(res, ensure_ascii=False, indent=1, default=float) + "\n", encoding="utf-8")
-    w: list[str] = [f"# Etap D: modele bazowe ({res['osoba']})\n"]
-    w.append(f"Ustawienia startowe z TRENING.md 6.1 i 6.2, ziarna {', '.join(map(str, res['ziarna']))}, sieć na {res['urzadzenie']}, LightGBM na "
+    w = [f"# Etap D: modele bazowe ({res['osoba']})\n"] + report_lines(res, "Ustawienia startowe z TRENING.md 6.1 i 6.2")
+    (wdir / "etap-d.md").write_text("\n".join(w) + "\n", encoding="utf-8")
+    return wdir / "etap-d.md"
+
+
+def report_lines(res: dict, settings: str) -> list[str]:
+    """Treść raportu oceny (wersje, miary gęste, symulacja, progi, mapy Platta, czasy); `settings`: skąd ustawienia."""
+    w: list[str] = []
+    w.append(f"{settings}, ziarna {', '.join(map(str, res['ziarna']))}, sieć na {res['urzadzenie']}, LightGBM na "
              f"{res['watki']} wątkach. E* = {res['E_gwiazdka']} epok (najlepsze epoki na fałdach strojenia: {', '.join(map(str, res['najlepsze_epoki_strojenia']))}); "
              f"N* = {', '.join(f'{h} {v}' for h, v in res['N_gwiazdka'].items())}. Epizody: {res['epizody']} (czyste {res['epizody_poziomy']['czyste']}, "
              f"strojenia {res['epizody_poziomy']['strojenia']}, opisowe {res['epizody_poziomy']['opisowe']}).\n")  # fmt: skip
@@ -772,8 +818,7 @@ def write(res: dict, pdir: Path) -> Path:
                       [[k, fnum(v["mediana_s"], 0), fnum(v["max_s"], 0), fnum(v["razem_min"], 0)] for k, v in t.items() if isinstance(v, dict)]))  # fmt: skip
     w.append(f"Uczenie razem {fnum(t['uczenie_min'], 0)} min (faza zatrzymanych {fnum(t['fazy_min'][0], 0)} min, douczonych i pomocniczych "
              f"{fnum(t['fazy_min'][1], 0)} min; A i K na procesorze równolegle z B na {res['urzadzenie']}), cały etap {fnum(t['razem_min'], 0)} min.\n")  # fmt: skip
-    (wdir / "etap-d.md").write_text("\n".join(w) + "\n", encoding="utf-8")
-    return wdir / "etap-d.md"
+    return w
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -782,6 +827,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dane", type=Path, default=DATA_ROOT)
     ap.add_argument("--pomiar", action="store_true", help="tylko pomiar czasu: 1 fałd, 1 ziarno, wersja zatrzymana")
     ap.add_argument("--tylko-uczenie", action="store_true", help="tylko uczenie wszystkich zadań, bez oceny")
+    ap.add_argument("--katalog", help="sama ocena gotowego katalogu uczenia z cache/ (np. etap-d-727f0f23d891)")
     args = ap.parse_args(argv)
     if args.tylko_uczenie:
         st = train_only(args.osoba, args.dane)
@@ -794,7 +840,7 @@ def main(argv: list[str] | None = None) -> int:
               f"({r['B']['s_na_epoke']:.1f} s/epokę, {r['urzadzenie']}); przewidywany etap: {p['razem_po_kolei']:.1f} h po kolei, "
               f"{p['razem_rownolegle']:.1f} h równolegle" + ("; STOP (> 6 h)" if r["STOP"] else ""))  # fmt: skip
         return 1 if r["STOP"] else 0
-    res = run(args.osoba, args.dane)
+    res = run(args.osoba, args.dane, existing=args.katalog)
     path = write(res, args.dane / args.osoba)
     print(f"Gotowe: {path} ({res['czasy']['razem_min']:.0f} min)")
     return 0

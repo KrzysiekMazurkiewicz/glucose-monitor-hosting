@@ -39,3 +39,13 @@ skalowanie_tcn:
 uczenie:
   ziarna: [0, 1, 2, 3, 4]
   watki: 4                       # 4 rdzenie wydajne M2; 8 wątków jest wolniej (4 rdzenie energooszczędne)
+# Strojenie (etap E, TRENING.md 6.3); budżet godzin na model: decyzja właściciela z 11.10.2026
+strojenie:
+  godziny_na_model: 1
+  proby: 50                      # najwyżej; mniej, jeśli nie zmieszczą się w udziale budżetu
+  udzial_prob: 0.6               # część budżetu na próby; reszta na dosiew najlepszych
+  najlepsze: 10                  # dosiew najwyżej tylu najlepszych (ile zmieści budżet)
+  ziarno: 0                      # wspólne ziarno uczenia wszystkich prób
+  dodatkowe_ziarna: [1, 2]
+  epoki_tcn: 20                  # najwyżej tyle epok sieci w strojeniu i w wersji zatrzymanej (TRENING.md 6.2 po etapie D)
+  ziarno_tpe: 20261011

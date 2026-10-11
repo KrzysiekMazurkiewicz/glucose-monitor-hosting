@@ -9,7 +9,8 @@ pozwala na nie przy celu kwantylowym („Cannot use monotone_constraints in quan
 
 Dwie wersje (TRENING.md 5.2): zatrzymana (uczenie bez walidacji wewnętrznej, `early_stopping_rounds 200` na stracie
 walidacyjnej, czyli stracie kwantylowej albo logistycznej) i douczona (całe okno uczenia, dokładnie N* drzew).
-Powtarzalność: `seed`, `deterministic`, stała liczba wątków.
+Powtarzalność: `seed`, `deterministic`, stała liczba wątków. `overrides`: parametry z etapu E (strojenie) zamiast
+startowych, dla wszystkich wyjść A albo dla K.
 """
 
 from __future__ import annotations
@@ -34,9 +35,9 @@ MAX_ROUNDS = 5000
 EARLY_STOP = 200
 
 
-def params(head: str, seed: int, threads: int) -> dict:
-    """Parametry LightGBM dla wyjścia `head` (nazwy z HEADS albo CLASSIFIER)."""
-    p = dict(BASE, seed=seed, num_threads=threads, deterministic=True, force_row_wise=True, verbose=-1)
+def params(head: str, seed: int, threads: int, overrides: dict | None = None) -> dict:
+    """Parametry LightGBM dla wyjścia `head` (nazwy z HEADS albo CLASSIFIER); `overrides` zastępują startowe z BASE."""
+    p = dict(BASE, **(overrides or {}), seed=seed, num_threads=threads, deterministic=True, force_row_wise=True, verbose=-1)
     if head == CLASSIFIER[0]:
         p |= {"objective": "binary", "scale_pos_weight": 3.0, "monotone_constraints": monotone(MONOTONE)}
     else:
@@ -54,21 +55,23 @@ def heads(include_classifier: bool = True) -> list[tuple[str, str, str]]:
     return out + [CLASSIFIER] if include_classifier else out
 
 
-def fit_stopped(X: np.ndarray, y: np.ndarray, tr: np.ndarray, va: np.ndarray, head: str, seed: int, threads: int) -> tuple[lgb.Booster, int, float]:
+def fit_stopped(X: np.ndarray, y: np.ndarray, tr: np.ndarray, va: np.ndarray, head: str, seed: int, threads: int,
+                overrides: dict | None = None) -> tuple[lgb.Booster, int, float]:  # fmt: skip
     """Wersja zatrzymana: uczenie na wierszach `tr`, wczesne zatrzymanie na `va`. Zwraca (model, najlepsza liczba drzew, czas)."""
     t0 = time.time()
-    p = params(head, seed, threads)
+    p = params(head, seed, threads, overrides)
     dtr = lgb.Dataset(X[tr], y[tr], feature_name=list(FEATURES), free_raw_data=True)
     dva = lgb.Dataset(X[va], y[va], reference=dtr)
     m = lgb.train(p, dtr, num_boost_round=MAX_ROUNDS, valid_sets=[dva], callbacks=[lgb.early_stopping(EARLY_STOP, verbose=False)])
     return m, int(m.best_iteration), time.time() - t0
 
 
-def fit_rounds(X: np.ndarray, y: np.ndarray, rows: np.ndarray, head: str, seed: int, threads: int, rounds: int) -> tuple[lgb.Booster, float]:
+def fit_rounds(X: np.ndarray, y: np.ndarray, rows: np.ndarray, head: str, seed: int, threads: int, rounds: int,
+               overrides: dict | None = None) -> tuple[lgb.Booster, float]:  # fmt: skip
     """Wersja douczona (i model pomocniczy do mapy Platta): dokładnie `rounds` drzew na wierszach `rows`, bez walidacji."""
     t0 = time.time()
     dtr = lgb.Dataset(X[rows], y[rows], feature_name=list(FEATURES), free_raw_data=True)
-    m = lgb.train(params(head, seed, threads), dtr, num_boost_round=int(rounds))
+    m = lgb.train(params(head, seed, threads, overrides), dtr, num_boost_round=int(rounds))
     return m, time.time() - t0
 
 

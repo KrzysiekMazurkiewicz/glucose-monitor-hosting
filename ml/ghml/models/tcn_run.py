@@ -2,8 +2,9 @@
 
 Proces nadrzędny zapisuje zadanie do katalogu roboczego i uruchamia `python -m ghml.models.tcn_run <katalog>`. Ten moduł
 nie importuje niczego, co ładuje LightGBM, a torch ładuje dopiero proces potomny. Rodzaje zadań: `tcn` (moja TCN z insuliną
-i posiłkami, tcn.py), `tcn_v2` (TCN v2 właściciela, tcn_v2.py) i `detektor` (składnik B z etapu D, detector.py; wyniki
-zadań zapisuje sam do katalogu z zadania). Urządzenie: GPU Maca (MPS) na macOS, inaczej procesor; zmienna GHML_URZADZENIE
+i posiłkami, tcn.py), `tcn_v2` (TCN v2 właściciela, tcn_v2.py), `detektor` (składnik B z etapu D, detector.py; wyniki
+zadań zapisuje sam do katalogu z zadania) i `strojenie_detektora` (etap E, detector_tuning.py; studium Optuny w sqlite
+w katalogu z zadania). Urządzenie: GPU Maca (MPS) na macOS, inaczej procesor; zmienna GHML_URZADZENIE
 wybiera inne. Na jednym urządzeniu wynik jest powtarzalny, ale procesor i MPS dają różne liczby. `start` nie czeka na koniec
 (LightGBM liczy w tym czasie na procesorze w procesie nadrzędnym), `finish` czeka i zbiera wynik.
 """
@@ -80,6 +81,10 @@ def main(argv: list[str]) -> int:
         from ghml.models import detector
 
         out = {"zadania": np.array(detector.run_tasks(arr, job, log=log))}
+    elif job["rodzaj"] == "strojenie_detektora":
+        from ghml.models import detector_tuning
+
+        out = {"json": np.array(json.dumps(detector_tuning.run(arr, job, log=log), ensure_ascii=False, default=float))}
     elif job["rodzaj"] == "tcn_v2":
         from ghml.models import tcn_v2
 
