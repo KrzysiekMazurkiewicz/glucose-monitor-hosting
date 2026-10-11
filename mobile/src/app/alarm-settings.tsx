@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '@/api/client';
 import type { AlertPersonDto, AlertQuietDto, AlertRuleDto, AlertsDto, AlertsUpdateDto } from '@/api/dto';
 import { useAlertSettings } from '@/data/hooks';
-import { fmtThreshold, RULE_ORDER, ruleUpdate, shiftTime, stepThreshold, withRule } from '@/domain/alertSettings';
+import { fmtThreshold, RULE_ORDER, ruleUpdate, shiftTime, stepFallback, stepThreshold, withRule } from '@/domain/alertSettings';
 import { SwitchRow } from '@/features/settingsParts';
 import { useFormat } from '@/i18n/format';
 import { personName } from '@/api/map';
@@ -67,6 +67,29 @@ export default function AlarmSettings() {
     }
   };
   const changeRule = (r: AlertRuleDto, patch: { enabled?: boolean; threshold?: number }) => person && void save(withRule(person, r.rule, patch), ruleUpdate(r, patch));
+  const [demoFallback, setDemoFallback] = useState<number | null>(null);
+  const fallback = demoFallback ?? settings.data?.smsFallbackMin ?? null;
+  /** SMS zapasowy: ustawienie konta (PUT /v1/me/alerts/sms-fallback), od razu w pamięci ekranu, po błędzie wraca z serwera */
+  const changeFallback = async (minutes: number) => {
+    setNote(null);
+    if (!live) {
+      setDemoFallback(minutes);
+      return;
+    }
+    setBusy(true);
+    qc.setQueryData<AlertsDto>(['live', 'alerts'], (old) => (old ? { ...old, smsFallbackMin: minutes } : old));
+    try {
+      await api<{ smsFallbackMin: number }>('PUT', '/v1/me/alerts/sms-fallback', { minutes });
+      setNote({ tone: 'info', text: tr('alertSettings.saved') });
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : 'error';
+      setNote({ tone: 'danger', text: code === 'app_edit_disabled' ? tr('alertSettings.blocked') : tr('alertSettings.failed', { code }) });
+      void settings.refetch();
+    } finally {
+      setBusy(false);
+    }
+  };
+  const fallbackLabel = (n: number) => (n === 0 ? tr('alertSettings.fallbackNow') : tr('alertSettings.fallbackAfter', { n }));
   const changeQuiet = (q: AlertQuietDto) => person && void save({ ...person, quiet: q }, { quiet: q });
 
   return (
@@ -130,6 +153,26 @@ export default function AlarmSettings() {
                 );
               })}
           </Card>
+          {fallback !== null ? (
+            <>
+              <SectionLabel>{tr('alertSettings.fallbackH')}</SectionLabel>
+              <Card style={{ gap: 10 }}>
+                <Txt size={16} weight="bold">
+                  {tr('alertSettings.fallbackTitle')}
+                </Txt>
+                <Txt size={13} color={t.muted}>
+                  {tr('alertSettings.fallbackHint')}
+                </Txt>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                  <Step label="−" a11y={tr('alertSettings.fallbackEarlier')} disabled={locked || stepFallback(fallback, -1) === null} onPress={() => { const v = stepFallback(fallback, -1); if (v !== null) void changeFallback(v); }} />
+                  <Txt size={18} weight="extrabold" style={{ minWidth: 120, textAlign: 'center' }} accessibilityLiveRegion="polite">
+                    {fallbackLabel(fallback)}
+                  </Txt>
+                  <Step label="+" a11y={tr('alertSettings.fallbackLater')} disabled={locked || stepFallback(fallback, 1) === null} onPress={() => { const v = stepFallback(fallback, 1); if (v !== null) void changeFallback(v); }} />
+                </View>
+              </Card>
+            </>
+          ) : null}
           <SectionLabel>{tr('alertSettings.quietH')}</SectionLabel>
           <Card style={{ paddingVertical: 4 }}>
             <SwitchRow first title={tr('alertSettings.quiet')} hint={tr('alertSettings.quietHint')} value={person.quiet.enabled} disabled={locked} onChange={(v) => changeQuiet({ ...person.quiet, enabled: v })} />

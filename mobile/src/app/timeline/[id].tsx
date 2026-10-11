@@ -69,7 +69,7 @@ export default function TimelineScreen() {
       ) : (
         <Card style={{ paddingBottom: 4 }}>
           {events.map((e, i) => (
-            <Row key={`${e.kind}-${i}`} event={e} last={i === events.length - 1} label={describe(e, tr, fmt, startSub)} t={t} time={time(e.at)} />
+            <Row key={`${e.kind}-${i}`} event={e} last={i === events.length - 1} label={describe(e, tr, fmt, startSub, time)} t={t} time={time(e.at)} />
           ))}
         </Card>
       )}
@@ -84,7 +84,7 @@ export default function TimelineScreen() {
 
 type Tr = (key: string, opts?: Record<string, unknown>) => string;
 
-function describe(e: TimelineEvent, tr: Tr, fmt: (mgdl: number) => string, startSub: string): { title: string; sub: string; pill?: { text: string; tone: 'ok' | 'warn' | 'bad' } } {
+function describe(e: TimelineEvent, tr: Tr, fmt: (mgdl: number) => string, startSub: string, time: (at: number) => string): { title: string; sub: string; pill?: { text: string; tone: 'ok' | 'warn' | 'bad' } } {
   switch (e.kind) {
     case 'start':
       return { title: e.value == null ? tr('timeline.startNoValue') : tr('timeline.start', { v: fmt(e.value), arrow: e.arrow }).trim(), sub: startSub };
@@ -107,6 +107,21 @@ function describe(e: TimelineEvent, tr: Tr, fmt: (mgdl: number) => string, start
     case 'end':
       return { title: tr('timeline.end', { v: fmt(e.value), arrow: e.arrow }), sub: tr('timeline.endSub') };
     case 'delivery':
+      if (e.fallback) {
+        // SMS zapasowy (B11): czeka na potwierdzenie z telefonu, wyszedł albo nie był potrzebny
+        return {
+          title: tr('timeline.fallback.title', { who: e.who }),
+          sub:
+            e.state === 'waiting'
+              ? tr('timeline.fallback.waiting', { time: time(e.fallback.dueAt) })
+              : e.state === 'skipped'
+                ? tr(`timeline.fallback.skipped.${e.error ?? 'other'}`, { defaultValue: tr('timeline.fallback.skipped.other') })
+                : e.state === 'failed'
+                  ? tr('timeline.state.failed')
+                  : tr('timeline.fallback.sent'),
+          pill: e.state === 'waiting' ? { text: tr('timeline.fallback.pill'), tone: 'warn' } : e.state === 'failed' ? { text: tr('timeline.failed'), tone: 'bad' } : undefined,
+        };
+      }
       return {
         title: tr('timeline.delivery', { channel: tr(`channel.${e.channel}`), who: e.who }),
         sub: tr(`timeline.state.${e.state}`),
@@ -116,7 +131,7 @@ function describe(e: TimelineEvent, tr: Tr, fmt: (mgdl: number) => string, start
 }
 
 function dotOf(e: TimelineEvent, t: Theme): string {
-  if (e.kind === 'delivery') return e.state === 'delivered' ? t.success : e.state === 'failed' ? t.danger : e.state === 'skipped' ? t.muted : t.primary;
+  if (e.kind === 'delivery') return e.state === 'delivered' ? t.success : e.state === 'failed' ? t.danger : e.state === 'skipped' ? t.muted : e.state === 'waiting' ? t.warning : t.primary;
   return { start: t.alarm, push: t.primary, smsPlanned: t.warning, sms: t.warning, ack: t.success, snooze: t.warning, mute: t.warning, end: t.success }[e.kind];
 }
 

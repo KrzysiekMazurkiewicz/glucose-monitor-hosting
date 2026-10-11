@@ -64,6 +64,15 @@ export function withRule(p: AlertPersonDto, rule: AlertRule, patch: { enabled?: 
   return { ...p, rules: p.rules.map((r) => (r.rule === rule ? { ...r, ...patch } : r)) };
 }
 
+/** SMS zapasowy (B11): wybory jak w panelu WWW; 0 = SMS od razu */
+export const SMS_FALLBACK_CHOICES = [0, 2, 3, 5, 10, 15] as const;
+
+/** następny (+1) albo poprzedni (−1) wybór czasu SMS-a zapasowego; na końcu listy – null */
+export function stepFallback(min: number, dir: 1 | -1): number | null {
+  const list: number[] = [...new Set([...SMS_FALLBACK_CHOICES, min])].sort((a, b) => a - b);
+  return list[list.indexOf(min) + dir] ?? null;
+}
+
 /** HH:MM ± minuty, zawsze w obrębie doby (godziny ciszy co 30 min) */
 export function shiftTime(hhmm: string, deltaMin: number): string {
   const [h, m] = hhmm.split(':').map(Number) as [number, number];

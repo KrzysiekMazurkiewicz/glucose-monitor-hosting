@@ -67,12 +67,17 @@ function useAlertsDto() {
  * Alarm settings of every person (GET /v1/me/alerts → items) and whether this phone may change them (`appEdit`, a switch in the web panel). Demo: the sample
  * family with the server's default rules.
  */
-export function useAlertSettings(): { data: { items: AlertPersonDto[]; appEdit: boolean } | undefined; isLoading: boolean; error: unknown; refetch: () => unknown } {
+export function useAlertSettings(): {
+  data: { items: AlertPersonDto[]; appEdit: boolean; smsFallbackMin: number | null } | undefined; isLoading: boolean; error: unknown; refetch: () => unknown;
+} {
   const live = useLive();
   const alerts = useAlertsDto();
   const people = usePeople();
-  if (live) return { data: alerts.data ? { items: alerts.data.items, appEdit: alerts.data.appEdit !== false } : undefined, isLoading: alerts.isLoading, error: alerts.error, refetch: alerts.refetch };
-  return { data: people.data ? { items: sampleAlertPeople(people.data), appEdit: true } : undefined, isLoading: people.isLoading, error: null, refetch: people.refetch };
+  if (live) {
+    const d = alerts.data;
+    return { data: d ? { items: d.items, appEdit: d.appEdit !== false, smsFallbackMin: d.smsFallbackMin ?? null } : undefined, isLoading: alerts.isLoading, error: alerts.error, refetch: alerts.refetch };
+  }
+  return { data: people.data ? { items: sampleAlertPeople(people.data), appEdit: true, smsFallbackMin: 3 } : undefined, isLoading: people.isLoading, error: null, refetch: people.refetch };
 }
 
 function useShiftsDto() {

@@ -1,5 +1,5 @@
 import type { JournalEntryDto } from '@/api/dto';
-import { byDay, emptyForm, journalBody, num } from './journal';
+import { byDay, emptyForm, filterEntries, insulinTotal, journalBody, num } from './journal';
 import { agpPaths, tirChange } from './report';
 
 const now = new Date(2026, 9, 10, 13, 30).getTime();
@@ -38,6 +38,21 @@ describe('journal entry from the phone', () => {
     const e = (id: string, at: number): JournalEntryDto => ({ id, source: 'own', editable: true, at: new Date(at).toISOString(), kind: 'note', title: null, carbs: null, insulin: null, minutes: null, value: null, note: 'x', tags: [] });
     const days = byDay([e('a', now - 26 * 3_600_000), e('b', now - 3_600_000), e('c', now)]);
     expect(days.map((d) => d.items.map((i) => i.id))).toEqual([['c', 'b'], ['a']]);
+  });
+});
+
+describe('a long journal (AAPS: ~70 small doses a day)', () => {
+  const e = (id: string, kind: JournalEntryDto['kind'], insulin: number | null = null): JournalEntryDto => ({ id, source: 'nightscout', editable: false, at: new Date(now).toISOString(), kind, title: null, carbs: null, insulin, minutes: null, value: null, note: null, tags: [] });
+  const day = [e('m', 'meal'), e('i1', 'insulin', 0.15), e('i2', 'insulin', 3.5), e('n', 'note'), e('a', 'activity'), e('h', 'hba1c')];
+  it('filters by kind; "other" = notes, activity and HbA1c', () => {
+    expect(filterEntries(day, 'all')).toHaveLength(6);
+    expect(filterEntries(day, 'meal').map((x) => x.id)).toEqual(['m']);
+    expect(filterEntries(day, 'insulin').map((x) => x.id)).toEqual(['i1', 'i2']);
+    expect(filterEntries(day, 'other').map((x) => x.id)).toEqual(['n', 'a', 'h']);
+  });
+  it('insulin of the day sums every dose, rounded to 0.1 u; a day without insulin has none', () => {
+    expect(insulinTotal(day)).toBe(3.7);
+    expect(insulinTotal([e('m', 'meal')])).toBeNull();
   });
 });
 
