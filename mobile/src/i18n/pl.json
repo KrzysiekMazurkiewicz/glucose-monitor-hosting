@@ -281,11 +281,26 @@
       "delivered": "Odbiór potwierdzony",
       "sent": "Wysłane",
       "failed": "Nie udało się wysłać",
-      "skipped": "Nie wysłane (kanał niepotwierdzony, brak telefonu albo limit)"
+      "skipped": "Nie wysłane (kanał niepotwierdzony, brak telefonu albo limit)",
+      "waiting": "Czeka"
     },
     "notSent": "Ten alarm do nikogo nie wyszedł, np. kanały odbiorców nie są jeszcze potwierdzone. Sprawdź odbiorców w panelu WWW.",
     "mute": "{{who}}: Wycisz ten alarm",
-    "muteSub": "Z telefonu {{device}} · bez powtórzeń do końca alarmu"
+    "muteSub": "Z telefonu {{device}} · bez powtórzeń do końca alarmu",
+    "fallback": {
+      "title": "SMS zapasowy → {{who}}",
+      "waiting": "Wyjdzie o {{time}}, jeśli telefon nie potwierdzi odbioru i nikt nie zareaguje.",
+      "sent": "Wysłany: telefon nie potwierdził odbioru alarmu.",
+      "pill": "Czeka",
+      "skipped": {
+        "phone_confirmed": "Niepotrzebny: telefon potwierdził odbiór.",
+        "handled": "Niepotrzebny: ktoś zareagował na alarm.",
+        "over": "Niepotrzebny: alarm minął.",
+        "channel_off": "Nie wysłany: kanał SMS jest wyłączony.",
+        "sms_limit": "Nie wysłany: limit SMS w tym miesiącu.",
+        "other": "Nie wysłany."
+      }
+    }
   },
   "shifts": {
     "title": "Dyżury",
@@ -525,7 +540,14 @@
     "saved": "Zapisane.",
     "noPlan": "Plan tej osoby nie obejmuje tej zmiany. Bez planu można tylko wyłączać alarmy; „Brak danych” i „Bardzo niski cukier” są za darmo.",
     "outOfRange": "Ten próg jest poza zakresem tej reguły.",
-    "failed": "Nie udało się zapisać ({{code}}). Sprawdź internet i spróbuj jeszcze raz."
+    "failed": "Nie udało się zapisać ({{code}}). Sprawdź internet i spróbuj jeszcze raz.",
+    "fallbackH": "SMS zapasowy",
+    "fallbackTitle": "SMS, gdy telefon nie potwierdzi alarmu",
+    "fallbackHint": "Kto ma telefon z aplikacją, dostaje SMS dopiero wtedy, gdy telefon nie potwierdzi alarmu w tym czasie (np. bez internetu) i nikt nie zareaguje. Ustawienie całej rodziny, to samo co w panelu WWW.",
+    "fallbackNow": "od razu",
+    "fallbackAfter": "po {{n}} min",
+    "fallbackEarlier": "Krócej czekać na telefon",
+    "fallbackLater": "Dłużej czekać na telefon"
   },
   "lock": {
     "title": "GlucareHub jest zablokowany",
@@ -631,7 +653,15 @@
       "range": "Ta wartość jest poza zakresem (węglowodany do 500 g, insulina do 100 j, ruch do 24 h)."
     },
     "noPlan": "Dodawanie wpisów nie jest w planie tej osoby. Widać tylko wpisy zapisane wcześniej.",
-    "failed": "Nie udało się zapisać ({{code}})."
+    "failed": "Nie udało się zapisać ({{code}}).",
+    "filter": "Pokaż",
+    "filters": {
+      "all": "Wszystko",
+      "meal": "Posiłki",
+      "insulin": "Insulina",
+      "other": "Notatki"
+    },
+    "dayInsulin": "insulina {{v}} j"
   },
   "report": {
     "title": "Raport",

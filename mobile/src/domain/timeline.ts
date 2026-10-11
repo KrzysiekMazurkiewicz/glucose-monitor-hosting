@@ -18,8 +18,11 @@ export type TimelineEvent =
   /** "Mute this alarm": no repeats until the episode ends */
   | { kind: 'mute'; at: number; who: string; device: string }
   | { kind: 'end'; at: number; value: number; arrow: string }
-  /** live data: one delivery of the alarm (recipient × channel) with what the server knows about it */
-  | { kind: 'delivery'; at: number; who: string; channel: 'push' | 'sms' | 'email' | 'telegram'; state: 'delivered' | 'sent' | 'failed' | 'skipped' };
+  /**
+   * live data: one delivery of the alarm (recipient × channel) with what the server knows about it; `fallback` = backup SMS (B11): waits until `dueAt` for
+   * the phone with the app to confirm, then goes or is skipped (`error`: phone_confirmed, handled, over, channel_off …)
+   */
+  | { kind: 'delivery'; at: number; who: string; channel: 'push' | 'sms' | 'email' | 'telegram'; state: 'delivered' | 'sent' | 'failed' | 'skipped' | 'waiting'; fallback?: { dueAt: number }; error?: string | null };
 
 /** the running alarm as of `now`: pushes, the emergency SMS (planned or sent) and this phone's action */
 export function activeTimeline(

@@ -153,10 +153,13 @@ export interface AlertDeliveryDto {
   recipientId: string | null;
   recipient: string;
   channel: AlertChannelKind;
-  status: 'sent' | 'delivered' | 'confirmed' | 'failed' | 'skipped';
+  /** `waiting` = backup SMS waiting until `dueAt` for a phone with the app to confirm the alarm (B11) */
+  status: 'sent' | 'delivered' | 'confirmed' | 'failed' | 'skipped' | 'waiting';
   error: string | null;
   at: Iso;
   updatedAt: Iso;
+  /** backup SMS: when it goes / went; null or missing = a normal delivery */
+  dueAt?: Iso | null;
 }
 
 export interface AlertHistoryDto {
@@ -195,6 +198,8 @@ export interface AlertsDto {
   recipients: AlertRecipientDto[];
   /** phones may change rules and quiet hours (a switch in the web panel); missing on older servers = allowed */
   appEdit?: boolean;
+  /** backup SMS: minutes the SMS waits for a phone with the app to confirm the alarm; 0 = at once; missing on older servers */
+  smsFallbackMin?: number;
   items: AlertPersonDto[];
   history: AlertHistoryDto[];
 }

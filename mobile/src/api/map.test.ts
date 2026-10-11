@@ -130,6 +130,22 @@ describe('historyFrom', () => {
   });
 });
 
+describe('timelineFrom: backup SMS (B11)', () => {
+  it('a waiting backup SMS keeps its due time; a skipped one says why; a normal SMS has no fallback mark', () => {
+    const t = timelineFrom(hist({
+      deliveries: [
+        { recipientId: 'r1', recipient: 'Anna', channel: 'sms', status: 'waiting', error: null, at: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(), dueAt: new Date(now + 3 * MIN).toISOString() },
+        { recipientId: 'r2', recipient: 'Tomek', channel: 'sms', status: 'skipped', error: 'phone_confirmed', at: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(), dueAt: new Date(now + 3 * MIN).toISOString() },
+        { recipientId: 'r3', recipient: 'Babcia', channel: 'sms', status: 'sent', error: null, at: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(), dueAt: null },
+      ],
+    }));
+    const d = t.filter((e) => e.kind === 'delivery');
+    expect(d[0]).toMatchObject({ who: 'Anna', state: 'waiting', fallback: { dueAt: now + 3 * MIN } });
+    expect(d[1]).toMatchObject({ who: 'Tomek', state: 'skipped', error: 'phone_confirmed' });
+    expect(d[2]).not.toHaveProperty('fallback');
+  });
+});
+
 describe('timelineFrom', () => {
   it('start, deliveries per recipient and channel, clicks – oldest first', () => {
     const t = timelineFrom(hist({

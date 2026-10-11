@@ -62,3 +62,19 @@ export function byDay(items: JournalEntryDto[]): { day: number; items: JournalEn
   }
   return [...days.entries()].sort((a, b) => b[0] - a[0]).map(([day, list]) => ({ day, items: list }));
 }
+
+/** filtr listy: wszystko, posiłki, insulina (z pętlą to setki małych dawek tygodniowo), notatki i ruch razem z HbA1c */
+export type JournalFilter = 'all' | 'meal' | 'insulin' | 'other';
+export const JOURNAL_FILTERS: JournalFilter[] = ['all', 'meal', 'insulin', 'other'];
+
+export function filterEntries(items: JournalEntryDto[], f: JournalFilter): JournalEntryDto[] {
+  if (f === 'all') return items;
+  if (f === 'other') return items.filter((e) => e.kind !== 'meal' && e.kind !== 'insulin');
+  return items.filter((e) => e.kind === f);
+}
+
+/** insulina dnia (wpisy własne i z Nightscouta, także małe dawki pętli): do nagłówka dnia; brak insuliny – null */
+export function insulinTotal(items: JournalEntryDto[]): number | null {
+  const doses = items.filter((e) => e.kind === 'insulin' && e.insulin != null).map((e) => e.insulin!);
+  return doses.length ? Math.round(doses.reduce((a, b) => a + b, 0) * 10) / 10 : null;
+}

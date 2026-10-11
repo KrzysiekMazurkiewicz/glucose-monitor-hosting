@@ -1,5 +1,5 @@
 import type { AlertPersonDto, AlertRuleDto } from '@/api/dto';
-import { fmtThreshold, ruleUpdate, shiftTime, stepThreshold, thresholdSteps, withRule } from './alertSettings';
+import { fmtThreshold, ruleUpdate, shiftTime, stepFallback, stepThreshold, thresholdSteps, withRule } from './alertSettings';
 
 const rule = (o: Partial<AlertRuleDto> = {}): AlertRuleDto => ({
   rule: 'low', enabled: true, threshold: 70, telegram: true, email: false, sms: true, push: true, free: false, breaksQuiet: true, unit: 'mgdl', min: 55, max: 100, active: false, ...o,
@@ -40,6 +40,14 @@ describe('saving', () => {
     const next = withRule(p, 'low', { threshold: 80 });
     expect(next.rules.map((r) => r.threshold)).toEqual([80, 250]);
     expect(p.rules[0]!.threshold).toBe(70);
+  });
+
+  it('backup SMS: 0 (at once), 2, 3, 5, 10, 15 min like the web panel; the ends give null', () => {
+    expect(stepFallback(3, 1)).toBe(5);
+    expect(stepFallback(3, -1)).toBe(2);
+    expect(stepFallback(0, -1)).toBeNull();
+    expect(stepFallback(15, 1)).toBeNull();
+    expect(stepFallback(7, 1)).toBe(10);
   });
 
   it('quiet hours move by 30 min around midnight', () => {
