@@ -146,6 +146,21 @@ describe('timelineFrom: backup SMS (B11)', () => {
   });
 });
 
+describe('timelineFrom: the phone first, Telegram and SMS as the backup', () => {
+  it('a waiting backup Telegram keeps its channel and time; a phone with notifications off keeps the reason', () => {
+    const t = timelineFrom(hist({
+      deliveries: [
+        { recipientId: 'r1', recipient: 'Anna', channel: 'push', status: 'failed', error: 'notifications_off', at: new Date(now).toISOString(), updatedAt: new Date(now).toISOString() },
+        { recipientId: 'r1', recipient: 'Anna', channel: 'telegram', status: 'waiting', error: null, at: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(), dueAt: new Date(now + 3 * MIN).toISOString() },
+      ],
+    }));
+    const d = t.filter((e) => e.kind === 'delivery');
+    expect(d[0]).toMatchObject({ channel: 'push', state: 'failed', error: 'notifications_off' });
+    expect(d[0]).not.toHaveProperty('fallback');
+    expect(d[1]).toMatchObject({ channel: 'telegram', state: 'waiting', fallback: { dueAt: now + 3 * MIN } });
+  });
+});
+
 describe('timelineFrom', () => {
   it('start, deliveries per recipient and channel, clicks – oldest first', () => {
     const t = timelineFrom(hist({

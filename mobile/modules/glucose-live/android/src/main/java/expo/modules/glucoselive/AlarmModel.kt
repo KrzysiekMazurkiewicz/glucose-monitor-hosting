@@ -120,8 +120,8 @@ object AlarmModel {
   /** POST /v1/alerts/act: `ack` (Zajmuję się), `snooze` (Drzemka), `mute` (Wycisz ten alarm – do końca epizodu), `undo` (Cofnij) */
   fun actBody(m: AlarmMessage, action: String): String = JSONObject().put("token", m.token).put("action", action).toString()
 
-  /** POST /v1/app/receipt */
-  fun receiptBody(m: AlarmMessage): String = JSONObject().put("token", m.token).put("device", m.dev).toString()
+  /** POST /v1/app/receipt; `shown` = alarm jest na ekranie (false: powiadomienia albo kanał wyłączone – serwer od razu wysyła zapas) */
+  fun receiptBody(m: AlarmMessage, shown: Boolean): String = JSONObject().put("token", m.token).put("device", m.dev).put("shown", shown).toString()
 
   /** odpowiedź POST /v1/alerts/act: `ok` i komunikat w języku konta (np. „Zapisane: zajmujesz się tym”); zła odpowiedź – null */
   fun actResult(json: String?): Pair<Boolean, String>? {

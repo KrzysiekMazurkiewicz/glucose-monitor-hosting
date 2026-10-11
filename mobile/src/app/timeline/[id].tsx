@@ -108,9 +108,9 @@ function describe(e: TimelineEvent, tr: Tr, fmt: (mgdl: number) => string, start
       return { title: tr('timeline.end', { v: fmt(e.value), arrow: e.arrow }), sub: tr('timeline.endSub') };
     case 'delivery':
       if (e.fallback) {
-        // SMS zapasowy (B11): czeka na potwierdzenie z telefonu, wyszedł albo nie był potrzebny
+        // zapas za telefonem (B11: Telegram, SMS): czeka na potwierdzenie z telefonu, wyszedł albo nie był potrzebny
         return {
-          title: tr('timeline.fallback.title', { who: e.who }),
+          title: tr('timeline.fallback.title', { who: e.who, channel: tr(`channel.${e.channel}`) }),
           sub:
             e.state === 'waiting'
               ? tr('timeline.fallback.waiting', { time: time(e.fallback.dueAt) })
@@ -124,7 +124,7 @@ function describe(e: TimelineEvent, tr: Tr, fmt: (mgdl: number) => string, start
       }
       return {
         title: tr('timeline.delivery', { channel: tr(`channel.${e.channel}`), who: e.who }),
-        sub: tr(`timeline.state.${e.state}`),
+        sub: e.error === 'notifications_off' ? tr('timeline.notificationsOff') : tr(`timeline.state.${e.state}`),
         pill: e.state === 'delivered' ? { text: tr('timeline.delivered'), tone: 'ok' } : e.state === 'failed' ? { text: tr('timeline.failed'), tone: 'bad' } : undefined,
       };
   }

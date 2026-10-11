@@ -279,9 +279,10 @@
     "end": "Koniec alarmu: {{v}} {{arrow}}",
     "endSub": "Powiadomienia u wszystkich zmieniły się na „Koniec alarmu”.",
     "legendDelivered": "doręczone na telefon",
-    "legendFallback": "bez potwierdzenia → SMS awaryjny",
+    "legendFallback": "bez potwierdzenia → Telegram i SMS",
     "delivery": "{{channel}} → {{who}}",
     "failed": "Błąd",
+    "notificationsOff": "Telefon dostał alarm, ale ma wyłączone powiadomienia aplikacji, więc zapas (Telegram, SMS) poszedł od razu.",
     "legendFailed": "nie udało się wysłać",
     "startNoValue": "Start alarmu",
     "state": {
@@ -295,15 +296,15 @@
     "mute": "{{who}}: Wycisz ten alarm",
     "muteSub": "Z telefonu {{device}} · bez powtórzeń do końca alarmu",
     "fallback": {
-      "title": "SMS zapasowy → {{who}}",
+      "title": "Zapas: {{channel}} → {{who}}",
       "waiting": "Wyjdzie o {{time}}, jeśli telefon nie potwierdzi odbioru i nikt nie zareaguje.",
-      "sent": "Wysłany: telefon nie potwierdził odbioru alarmu.",
+      "sent": "Wysłany: telefon nie potwierdził, że pokazał alarm.",
       "pill": "Czeka",
       "skipped": {
         "phone_confirmed": "Niepotrzebny: telefon potwierdził odbiór.",
         "handled": "Niepotrzebny: ktoś zareagował na alarm.",
         "over": "Niepotrzebny: alarm minął.",
-        "channel_off": "Nie wysłany: kanał SMS jest wyłączony.",
+        "channel_off": "Nie wysłany: kanał jest wyłączony.",
         "sms_limit": "Nie wysłany: limit SMS w tym miesiącu.",
         "other": "Nie wysłany."
       }
@@ -562,9 +563,9 @@
     "noPlan": "Plan tej osoby nie obejmuje tej zmiany. Bez planu można tylko wyłączać alarmy; „Brak danych” i „Bardzo niski cukier” są za darmo.",
     "outOfRange": "Ten próg jest poza zakresem tej reguły.",
     "failed": "Nie udało się zapisać ({{code}}). Sprawdź internet i spróbuj jeszcze raz.",
-    "fallbackH": "SMS zapasowy",
-    "fallbackTitle": "SMS, gdy telefon nie potwierdzi alarmu",
-    "fallbackHint": "Kto ma telefon z aplikacją, dostaje SMS dopiero wtedy, gdy telefon nie potwierdzi alarmu w tym czasie (np. bez internetu) i nikt nie zareaguje. Ustawienie całej rodziny, to samo co w panelu WWW.",
+    "fallbackH": "Zapas: Telegram i SMS",
+    "fallbackTitle": "Telegram i SMS, gdy telefon nie potwierdzi alarmu",
+    "fallbackHint": "Kto ma telefon z aplikacją, dostaje alarm najpierw tylko na telefon. Telegram i SMS idą dopiero wtedy, gdy telefon nie potwierdzi alarmu w tym czasie (np. bez internetu albo z wyłączonymi powiadomieniami) i nikt nie zareaguje – wtedy oba naraz. „Od razu” = wszystko naraz. Ustawienie całej rodziny, to samo co w panelu WWW.",
     "fallbackNow": "od razu",
     "fallbackAfter": "po {{n}} min",
     "fallbackEarlier": "Krócej czekać na telefon",
