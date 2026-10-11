@@ -432,3 +432,41 @@ export interface ReportDto {
   hba1c: { value: number; at: Iso } | null;
   insights: { code: string; tone: 'good' | 'warn' | 'info'; params: Record<string, string | number> }[];
 }
+
+/** forecast range of the AI preview in mg/dl: lower bound (P10), middle (P50), upper bound (P90) */
+export interface MlPreviewRangeDto {
+  p10: number;
+  p50: number;
+  p90: number;
+}
+
+/** one result of the AI forecast preview (experiment); `ok: false` = no forecast, with the server's reason */
+export interface MlPreviewDto {
+  ok: boolean;
+  /** time of the forecast (ms, 5-min grid) */
+  t?: number;
+  /** the sensor reading the forecast starts from (mg/dl) */
+  cgm?: number;
+  noc?: boolean;
+  prognoza?: { '30': MlPreviewRangeDto; '60': MlPreviewRangeDto };
+  /** threshold of the rule (mg/dl) for the lower bound in 30 min */
+  prog?: number;
+  /** the model would warn now */
+  ponizej_progu?: boolean;
+  model?: string;
+  powod?: string;
+}
+
+export interface MlPreviewItemDto {
+  subscriptionId: string;
+  enabled: boolean;
+  preview: MlPreviewDto | null;
+  at: string | null;
+}
+
+/** GET /v1/me/ml-preview: `available` = this account is on the server's list (otherwise no people, no card) */
+export interface MlPreviewsDto {
+  available: boolean;
+  serverTime: string;
+  items: MlPreviewItemDto[];
+}

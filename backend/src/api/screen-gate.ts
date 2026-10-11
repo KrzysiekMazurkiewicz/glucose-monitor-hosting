@@ -192,6 +192,8 @@ export const SCREEN_ROUTES: Readonly<Record<string, ScreenRoute>> = {
   'GET /v1/me/devices': { open: 'telefony z aplikacją konta (cukier na blokadzie, push): bez planu, jak ekran Start' },
   'POST /v1/me/devices/:id/test': { open: 'test pushu na telefon: bez planu' },
   'DELETE /v1/me/devices/:id': { open: 'odłączenie telefonu: zawsze' },
+  'GET /v1/me/ml-preview': { open: 'podgląd prognozy AI: eksperyment właściciela (services/ml-preview.ts), nie funkcja planu' },
+  'PUT /v1/me/ml-preview/:id': { open: 'włączenie i wyłączenie podglądu prognozy AI: eksperyment, nie funkcja planu' },
   'GET /v1/me/aaps': { service: AAPS },
   'GET /v1/me/aaps/builder': { service: AAPS },
   'GET /v1/me/aaps/versions': { service: AAPS },

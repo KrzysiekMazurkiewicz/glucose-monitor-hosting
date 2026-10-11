@@ -27,6 +27,7 @@ import { containerNameFor } from '../services/instance-spec.js';
 import { checkHostBackupAlerts, type HostBackupAlertReport } from '../backup/host-alert.js';
 import { checkGlucoseOutage } from '../services/glucose-outage.js';
 import { sendAttentionDigest, type AttentionDigestReport } from '../services/attention-digest.js';
+import { pollMlPreview } from '../services/ml-preview.js';
 import { randomUUID } from 'node:crypto';
 import { pingAlertsHeartbeat } from './heartbeat-ping.js';
 import { checkQueueHealth } from './queue-health.js';
@@ -47,6 +48,8 @@ export interface TickReport {
   glucose?: { polled: number; failed: number };
   /** budowanie APK AAPS: tik dyspozytora i sprzątanie (tylko gdy skonfigurowane `ctx.aaps`) */
   aaps?: { dispatcher: AapsTick; housekeeping: HousekeepingReport };
+  /** podgląd prognozy AI (eksperyment, services/ml-preview.ts): instancje do policzenia, udane, bez prognozy */
+  mlPreview?: { due: number; ok: number; failed: number };
   journalSync?: { written: number; deleted: number; failed: number; profiles: number };
   /** Źródła danych: ucichłe pobieranie z chmury sprawdzone u producenta */
   sources?: { checked: number; errors: number };
@@ -169,6 +172,8 @@ export async function runMaintenanceTick(ctx: Ctx): Promise<MaintenanceReport> {
     const dispatcher = await aapsDispatcherTick(ctx);
     rep.aaps = { dispatcher, housekeeping: await aapsHousekeeping(ctx) };
   });
+  // podgląd prognozy AI (eksperyment): w pętli utrzymania, nie opieki – sieć do instancji i serwisu modelu nie może opóźniać alarmów
+  await safe('mlPreview', async () => { rep.mlPreview = await pollMlPreview(ctx); });
   return rep;
 }
 

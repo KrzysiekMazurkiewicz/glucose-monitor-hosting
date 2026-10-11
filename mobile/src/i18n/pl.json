@@ -919,5 +919,28 @@
     "ownerAlarms": "Treść alarmów (powiadomienia, SMS, Telegram) tworzy serwer w języku konta, a dla osób z listy odbiorców – w języku ustawionym przy nich w panelu WWW.",
     "caregiverAlarms": "Alarmy na tym telefonie, SMS i Telegram przychodzą w tym samym języku.",
     "alarmsNotSaved": "Język aplikacji zmieniony, ale serwer nie zapisał języka alarmów ({{code}}). Spróbuj ponownie."
+  },
+  "mlPreview": {
+    "title": "Prognoza AI",
+    "badge": "eksperyment",
+    "switch": "Prognoza AI dla tej osoby",
+    "switchHint": "Co 5 min serwer liczy przewidywany cukier za 30 i 60 min.",
+    "in30": "Za 30 min",
+    "in60": "Za 60 min",
+    "range": "({{lo}}–{{hi}})",
+    "rowLabel": "{{when}}: około {{v}} {{unit}}, zakres od {{lo}} do {{hi}}",
+    "base": "Z odczytu {{v}} {{unit}} o {{time}}",
+    "warn": "Model ostrzegłby teraz: za 30 min cukier może być poniżej {{v}} {{unit}}.",
+    "noWarn": "Model nie ostrzega: za 30 min cukier nie powinien spaść poniżej {{v}} {{unit}}.",
+    "pending": "Pierwsza prognoza pojawi się w ciągu kilku minut.",
+    "none": "Brak prognozy: {{reason}}.",
+    "reasonNoCgm": "brak świeżego odczytu z sensora",
+    "reasonNightscout": "serwer nie może odczytać Nightscouta",
+    "reasonModel": "serwis modelu nie odpowiada",
+    "reasonOther": "nieznany błąd",
+    "stale": "Ostatnia prognoza {{ago}}. Serwer jej teraz nie odświeża.",
+    "legend": "Duża liczba to najbardziej prawdopodobny cukier, w nawiasie zakres, w którym będzie w 8 na 10 przypadków.",
+    "disclaimer": "Eksperyment: model uczony na danych jednej osoby. Nie zastępuje alarmów i nie służy do decyzji o leczeniu.",
+    "toggleFailed": "Nie udało się zmienić ustawienia ({{code}})."
   }
 }
