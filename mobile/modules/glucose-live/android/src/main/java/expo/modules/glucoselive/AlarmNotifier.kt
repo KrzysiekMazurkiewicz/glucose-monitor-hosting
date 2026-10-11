@@ -57,21 +57,25 @@ object AlarmNotifier {
     nm.createNotificationChannels(listOf(critical, alarm, reminder, update))
   }
 
-  /** wiadomość z serwera (wątek roboczy Firebase): powiadomienie, ekran alarmu albo jego zamknięcie, potem potwierdzenie odbioru */
+  /**
+   * Wiadomość z serwera (wątek roboczy Firebase): powiadomienie, ekran alarmu albo jego zamknięcie, potem potwierdzenie odbioru z tym, czy alarm jest na
+   * ekranie. Wyłączone powiadomienia aplikacji albo kanał alarmów = „nie pokazany”: serwer wysyła wtedy od razu Telegram i SMS tej osoby (zapas).
+   */
   fun onPush(ctx: Context, data: Map<String, String>) {
     val m = AlarmModel.parse(data) ?: return
     val s = LiveRenderer.strings(LiveStore(ctx))
     ensureChannels(ctx, s)
     if (m.kind == "resolved" || m.kind == "note") AlarmActivity.closeIfShowing(m.key)
-    show(ctx, m, s, quiet = !m.ringing, status = null)
-    if (m.wantsReceipt) LiveApi.postJson(m.receipt, AlarmModel.receiptBody(m), userAgent(ctx))
+    val shown = show(ctx, m, s, quiet = !m.ringing, status = null)
+    if (m.wantsReceipt) LiveApi.postJson(m.receipt, AlarmModel.receiptBody(m, shown), userAgent(ctx))
   }
 
   /**
    * Powiadomienie alarmu. `quiet` = ta sama treść bez dźwięku (po „Wycisz”, w trakcie wysyłki i po błędzie); `status` = dopisek pod treścią
-   * („Wysyłam…”, „Nie udało się wysłać…”). Alarm dzwoniący ma pełny ekran (na blokadzie otwiera AlarmActivity) i przyciski.
+   * („Wysyłam…”, „Nie udało się wysłać…”). Alarm dzwoniący ma pełny ekran (na blokadzie otwiera AlarmActivity) i przyciski. Zwraca, czy powiadomienie
+   * jest na ekranie (post).
    */
-  fun show(ctx: Context, m: AlarmMessage, s: LiveStrings, quiet: Boolean, status: String?) {
+  fun show(ctx: Context, m: AlarmMessage, s: LiveStrings, quiet: Boolean, status: String?): Boolean {
     val channel = if (quiet && m.ringing) AlarmChannels.UPDATE else m.channel
     val text = listOf(m.body, status ?: "").filter { it.isNotEmpty() }.joinToString("\n")
     val b = NotificationCompat.Builder(ctx, channel)
@@ -104,7 +108,7 @@ object AlarmNotifier {
     }
     val n = b.build()
     if (m.insistent && !quiet) n.flags = n.flags or Notification.FLAG_INSISTENT
-    post(ctx, m.key, n)
+    return post(ctx, m.key, n)
   }
 
   /** wynik kliknięcia z serwera („Zapisane: zajmujesz się tym…”): cicho, w miejscu alarmu; znika po dotknięciu */
@@ -185,15 +189,25 @@ object AlarmNotifier {
     for (sb in nm.activeNotifications) if (sb.id == AlarmModel.NOTIFICATION_ID) nm.cancel(sb.tag, sb.id)
   }
 
+  /** true = powiadomienie jest na ekranie: aplikacja ma zgodę na powiadomienia, a jego kanał nie jest wyłączony (wtedy system przyjmuje je po cichu i nie pokazuje) */
   @Suppress("MissingPermission")
-  private fun post(ctx: Context, key: String, n: Notification) {
+  private fun post(ctx: Context, key: String, n: Notification): Boolean {
     val nm = NotificationManagerCompat.from(ctx)
-    if (!nm.areNotificationsEnabled()) return
-    try {
+    if (!nm.areNotificationsEnabled()) return false
+    return try {
       nm.notify(key, AlarmModel.NOTIFICATION_ID, n)
+      !channelOff(ctx, n)
     } catch (e: SecurityException) {
       // zgoda na powiadomienia cofnięta w trakcie
+      false
     }
+  }
+
+  /** kanał tego powiadomienia wyłączony w ustawieniach telefonu (Android 8+) */
+  private fun channelOff(ctx: Context, n: Notification): Boolean {
+    if (Build.VERSION.SDK_INT < 26) return false
+    val ch = ctx.getSystemService(NotificationManager::class.java)?.getNotificationChannel(n.channelId) ?: return false
+    return ch.importance == NotificationManager.IMPORTANCE_NONE
   }
 
   fun userAgent(ctx: Context): String {

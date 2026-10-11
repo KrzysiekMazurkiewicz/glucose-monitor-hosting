@@ -279,9 +279,10 @@
     "end": "Alarm over: {{v}} {{arrow}}",
     "endSub": "Everyone's notification changed to “Alarm over”.",
     "legendDelivered": "delivered to the phone",
-    "legendFallback": "not confirmed → emergency SMS",
+    "legendFallback": "not confirmed → Telegram and SMS",
     "delivery": "{{channel}} → {{who}}",
     "failed": "Failed",
+    "notificationsOff": "The phone got the alarm, but the app's notifications are off on it. Telegram and SMS went at once.",
     "legendFailed": "could not be sent",
     "startNoValue": "Alarm started",
     "state": {
@@ -295,7 +296,7 @@
     "mute": "{{who}}: Mute this alarm",
     "muteSub": "From {{device}} · no repeats until the alarm ends",
     "fallback": {
-      "title": "Backup SMS → {{who}}",
+      "title": "Backup: {{channel}} → {{who}}",
       "waiting": "Goes at {{time}} if the phone does not confirm it and nobody responds.",
       "sent": "Sent: the phone did not confirm the alarm.",
       "pill": "Waiting",
@@ -303,7 +304,7 @@
         "phone_confirmed": "Not needed: the phone confirmed it.",
         "handled": "Not needed: someone responded to the alarm.",
         "over": "Not needed: the alarm was over.",
-        "channel_off": "Not sent: the SMS channel is off.",
+        "channel_off": "Not sent: the channel is off.",
         "sms_limit": "Not sent: this month’s SMS limit.",
         "other": "Not sent."
       }
@@ -562,9 +563,9 @@
     "noPlan": "The person's plan does not include this change. Without it you can only turn alarms off; “No data” and “Very low glucose” are free.",
     "outOfRange": "This threshold is out of the rule's range.",
     "failed": "Could not save ({{code}}). Check the internet and try again.",
-    "fallbackH": "Backup SMS",
-    "fallbackTitle": "SMS when the phone does not confirm the alarm",
-    "fallbackHint": "Anyone with a phone with the app gets the SMS only when the phone does not confirm the alarm in this time (e.g. no internet) and nobody responds. One setting for the whole family, the same as on the web panel.",
+    "fallbackH": "Backup: Telegram and SMS",
+    "fallbackTitle": "Telegram and SMS when the phone does not confirm the alarm",
+    "fallbackHint": "Anyone with a phone with the app gets the alarm on the phone first. Telegram and SMS follow only when the phone does not confirm the alarm in this time (e.g. no internet or notifications off) and nobody responds – then both together. “At once” = everything together. One setting for the whole family, the same as on the web panel.",
     "fallbackNow": "at once",
     "fallbackAfter": "after {{n}} min",
     "fallbackEarlier": "Wait less for the phone",

@@ -19,8 +19,9 @@ export type TimelineEvent =
   | { kind: 'mute'; at: number; who: string; device: string }
   | { kind: 'end'; at: number; value: number; arrow: string }
   /**
-   * live data: one delivery of the alarm (recipient × channel) with what the server knows about it; `fallback` = backup SMS (B11): waits until `dueAt` for
-   * the phone with the app to confirm, then goes or is skipped (`error`: phone_confirmed, handled, over, channel_off …)
+   * live data: one delivery of the alarm (recipient × channel) with what the server knows about it (`error`: why it failed or was skipped, e.g.
+   * notifications_off – the phone got the alarm with its notifications off); `fallback` = backup after the phone with the app (B11: Telegram, SMS): waits
+   * until `dueAt` for the phone to confirm, then goes or is skipped (`error`: phone_confirmed, handled, over, channel_off …)
    */
   | { kind: 'delivery'; at: number; who: string; channel: 'push' | 'sms' | 'email' | 'telegram'; state: 'delivered' | 'sent' | 'failed' | 'skipped' | 'waiting'; fallback?: { dueAt: number }; error?: string | null };
 

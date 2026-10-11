@@ -122,8 +122,8 @@ export function timelineFrom(h: AlertHistoryDto): TimelineEvent[] {
   for (const d of h.deliveries ?? []) {
     const state = d.status === 'delivered' || d.status === 'confirmed' ? 'delivered' : d.status;
     events.push({
-      kind: 'delivery', at: Date.parse(d.at), who: d.recipient, channel: d.channel, state,
-      ...(d.dueAt ? { fallback: { dueAt: Date.parse(d.dueAt) }, error: d.error } : {}),
+      kind: 'delivery', at: Date.parse(d.at), who: d.recipient, channel: d.channel, state, error: d.error,
+      ...(d.dueAt ? { fallback: { dueAt: Date.parse(d.dueAt) } } : {}),
     });
   }
   for (const e of h.events) {
