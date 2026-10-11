@@ -110,6 +110,9 @@ describe('QA R2: statuses 403/422 declared in openapi match real behaviour', () 
       ['post', '/v1/app/device/live-token'], ['delete', '/v1/app/device/live-token'], ['get', '/v1/app/live'],
       // alarmy na telefonie (B6/B7): alarm testowy i akcja z ekranu alarmu z sesją przeglądarki – 403 `app_session_required` (test/integration/app-alarms.test.ts)
       ['post', '/v1/app/device/test-alarm'], ['post', '/v1/app/alerts/{id}/act'],
+      // telefon opiekuna (B8): inna sesja niż telefonu opiekuna – 403 `caregiver_session_required`, dyżury bez ekranu planu – 403 `screen_not_entitled`
+      // (test/integration/caregiver-phones.test.ts)
+      ['get', '/v1/care/me'], ['patch', '/v1/care/me'], ['get', '/v1/care/glucose'], ['get', '/v1/care/alerts'], ['get', '/v1/care/shifts'],
     ] as const;
     for (const [m, p] of app403) expect(Object.keys(spec.paths[p][m].responses), `${m} ${p}`).toContain('403');
     const isApp403 = (m: string, p: string) => app403.some(([am, ap]) => am === m && ap === p);

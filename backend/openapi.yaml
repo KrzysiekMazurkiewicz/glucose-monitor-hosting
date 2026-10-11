@@ -2098,6 +2098,7 @@ paths:
         Odbiorca-właściciel → 409 `pairing_owner` (właściciel loguje się w aplikacji hasłem); 3 telefony odbiorcy → 409 `caregiver_phone_limit`; cudzy albo nieznany odbiorca → 404 `recipient_not_found`. Bez bramki planu (jak kanały odbiorców). Także z telefonu właściciela.
       security: [{ bearer: [] }, { cookieAuth: [] }, { appBearer: [] }]
       parameters:
+        - { $ref: '#/components/parameters/CsrfToken' }
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         '201': { description: Kod, content: { application/json: { schema: { $ref: '#/components/schemas/PairingCode' } } } }
@@ -2114,6 +2115,7 @@ paths:
       description: Kod przestaje działać; już połączonych telefonów nie rusza (te odłącza `DELETE /v1/me/devices/{id}`). Także 204, gdy kodu nie było. Cudzy albo nieznany odbiorca → 404 `recipient_not_found`.
       security: [{ bearer: [] }, { cookieAuth: [] }, { appBearer: [] }]
       parameters:
+        - { $ref: '#/components/parameters/CsrfToken' }
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         '204': { description: Kod odwołany }
