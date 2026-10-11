@@ -69,7 +69,7 @@
     "forUsers": "An app for GlucareHub users.",
     "terms": "Terms",
     "privacy": "Privacy",
-    "sessionLost": "This phone was signed out and does not get alarms. Sign in again."
+    "sessionLost": "This phone was signed out or disconnected and does not get alarms. Sign in again or ask your family for a new code."
   },
   "login": {
     "title": "Sign in",
@@ -115,7 +115,14 @@
     "listedAs": "ON THE ALARM LIST AS",
     "emailNote": "The account owner gets an e-mail about the new phone. You can disconnect the phone at any time in Settings.",
     "connect": "Connect this phone",
-    "notMine": "This is not my family"
+    "notMine": "This is not my family",
+    "leadLive": "The code is in the GlucareHub panel of the person who invites you: Notifications › “Phone with the app” next to your name (or in their app: More › Recipients and phones). It works for an hour.",
+    "checking": "Checking the code…",
+    "errInvalid": "This code does not work: mistyped, already used or older than an hour. Ask your family for a new one.",
+    "errLimit": "This person already has 3 phones with the app. Ask your family to disconnect one in the panel.",
+    "errNetwork": "No connection to the server. Check the internet and try again.",
+    "errTooMany": "Too many attempts. Try again in a few minutes.",
+    "errOther": "Could not connect the phone ({{code}}). Try again."
   },
   "check": {
     "title": "Will this phone wake you up?",
@@ -335,8 +342,17 @@
     "alarmLanguage": "Alarm language",
     "unpair": "Disconnect this phone",
     "unpairTitle": "Disconnect this phone?",
-    "unpairWarn": "This phone stops getting alarms. The account owner gets an e-mail. To come back you will need a new code.",
-    "unpairConfirm": "Disconnect and stop alarms"
+    "unpairWarn": "This phone stops getting alarms and showing glucose. To come back you will need a new code from your family.",
+    "unpairConfirm": "Disconnect and stop alarms",
+    "unitsLabel": "Unit in alarms",
+    "unitsHint": "This is how alarms come to this phone, by SMS and in Telegram.",
+    "saveError": "Could not save ({{code}}). Try again.",
+    "noRota": "On-call is off: the whole family gets every alarm at once.",
+    "youNow": "you, until {{time}}",
+    "dutyNext": "Next:",
+    "youFrom": "you, from {{time}}",
+    "nextLine": "{{who}}, from {{time}}",
+    "nobody": "nobody (alarm to everyone)"
   },
   "more": {
     "title": "More",
@@ -376,7 +392,14 @@
     "step3": "Scan the QR code or type the code.",
     "scope": "The phone gets the alarms of everyone on the account ({{persons}}) and sees their glucose. You get an e-mail when it connects.",
     "share": "Send the link",
-    "shareText": "Code for the GlucareHub app: {{code}} (valid for 1 hour). In the app choose “I have a code from my family”."
+    "shareText": "Code for the GlucareHub app: {{code}} (valid for 1 hour). In the app choose “I have a code from my family”.",
+    "addAnother": "Add another phone",
+    "limit": "This person already has 3 phones with the app. Disconnect one in the web panel (Notifications › Phones with the app).",
+    "codeError": "Could not create a code ({{code}}). Try again.",
+    "validUntil": "works once, until {{time}}",
+    "step3Live": "Type this code.",
+    "shareCode": "Send the code",
+    "newCode": "New code"
   },
   "settings": {
     "title": "Settings",
@@ -419,8 +442,6 @@
     "loadError": "Could not load data from the server. We will try again shortly.",
     "loading": "Loading…",
     "noPeople": "There are no persons on the account yet. Add them in the web panel.",
-    "pairDemo": "Connecting a caregiver phone to the server comes in the next version. For now the code opens the caregiver preview.",
-    "pairingSoon": "Caregiver phones (code and QR) come in the next version. Below are the alarm recipients from the panel and their channels.",
     "swapWeb": "For now you swap a shift in the web panel.",
     "unreachable": "This person's Nightscout is not responding – showing the last known data."
   },

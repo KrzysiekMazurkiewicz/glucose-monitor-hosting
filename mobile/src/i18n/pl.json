@@ -69,7 +69,7 @@
     "forUsers": "Aplikacja dla użytkowników GlucareHub.",
     "terms": "Regulamin",
     "privacy": "Prywatność",
-    "sessionLost": "Ten telefon został wylogowany i nie dostaje alarmów. Zaloguj się ponownie."
+    "sessionLost": "Ten telefon został wylogowany albo odłączony i nie dostaje alarmów. Zaloguj się ponownie albo poproś rodzinę o nowy kod."
   },
   "login": {
     "title": "Zaloguj się",
@@ -115,7 +115,14 @@
     "listedAs": "NA LIŚCIE ALARMÓW JAKO",
     "emailNote": "Właściciel konta dostanie e-mail o nowym telefonie. Telefon odłączysz w każdej chwili w Ustawieniach.",
     "connect": "Połącz telefon",
-    "notMine": "To nie moja rodzina"
+    "notMine": "To nie moja rodzina",
+    "leadLive": "Kod pokazuje panel GlucareHub u osoby, która Cię zaprasza: Powiadomienia › przy Twoim imieniu „Telefon z aplikacją” (albo jej aplikacja: Więcej › Odbiorcy i telefony). Kod działa godzinę.",
+    "checking": "Sprawdzam kod…",
+    "errInvalid": "Ten kod nie działa: literówka, już użyty albo starszy niż godzina. Poproś rodzinę o nowy.",
+    "errLimit": "Ta osoba ma już 3 telefony z aplikacją. Poproś rodzinę, żeby odłączyła jeden w panelu.",
+    "errNetwork": "Brak połączenia z serwerem. Sprawdź internet i spróbuj ponownie.",
+    "errTooMany": "Za dużo prób. Spróbuj ponownie za kilka minut.",
+    "errOther": "Nie udało się połączyć telefonu ({{code}}). Spróbuj ponownie."
   },
   "check": {
     "title": "Czy ten telefon Cię obudzi?",
@@ -335,8 +342,17 @@
     "alarmLanguage": "Język alarmów",
     "unpair": "Odłącz ten telefon",
     "unpairTitle": "Odłączyć ten telefon?",
-    "unpairWarn": "Ten telefon przestanie dostawać alarmy. Właściciel konta dostanie e-mail. Żeby wrócić, potrzebny będzie nowy kod.",
-    "unpairConfirm": "Odłącz i wyłącz alarmy"
+    "unpairWarn": "Ten telefon przestanie dostawać alarmy i pokazywać cukier. Żeby wrócić, potrzebny będzie nowy kod od rodziny.",
+    "unpairConfirm": "Odłącz i wyłącz alarmy",
+    "unitsLabel": "Jednostka w alarmach",
+    "unitsHint": "Tak przychodzą alarmy na ten telefon, SMS-em i w Telegramie.",
+    "saveError": "Nie udało się zapisać ({{code}}). Spróbuj ponownie.",
+    "noRota": "Dyżury są wyłączone: każdy alarm dostaje od razu cała rodzina.",
+    "youNow": "Ty, do {{time}}",
+    "dutyNext": "Potem:",
+    "youFrom": "Ty, od {{time}}",
+    "nextLine": "{{who}}, od {{time}}",
+    "nobody": "nikt (alarm do wszystkich)"
   },
   "more": {
     "title": "Więcej",
@@ -376,7 +392,14 @@
     "step3": "Zeskanuj kod QR albo wpisz kod.",
     "scope": "Telefon dostanie alarmy wszystkich osób konta ({{persons}}) i zobaczy ich cukier. Dostaniesz e-mail, gdy się połączy.",
     "share": "Wyślij link",
-    "shareText": "Kod do aplikacji GlucareHub: {{code}} (ważny 1 godzinę). W aplikacji wybierz „Mam kod od rodziny”."
+    "shareText": "Kod do aplikacji GlucareHub: {{code}} (ważny 1 godzinę). W aplikacji wybierz „Mam kod od rodziny”.",
+    "addAnother": "Dodaj kolejny telefon",
+    "limit": "Ta osoba ma już 3 telefony z aplikacją. Odłącz jeden w panelu WWW (Powiadomienia › Telefony z aplikacją).",
+    "codeError": "Nie udało się utworzyć kodu ({{code}}). Spróbuj ponownie.",
+    "validUntil": "działa raz, do {{time}}",
+    "step3Live": "Wpisz ten kod.",
+    "shareCode": "Wyślij kod",
+    "newCode": "Nowy kod"
   },
   "settings": {
     "title": "Ustawienia",
@@ -419,8 +442,6 @@
     "loadError": "Nie udało się pobrać danych z serwera. Spróbujemy ponownie za chwilę.",
     "loading": "Pobieram dane…",
     "noPeople": "Na koncie nie ma jeszcze osób. Dodasz je w panelu WWW.",
-    "pairDemo": "Łączenie telefonu opiekuna z serwerem dojdzie w kolejnej wersji. Teraz kod otwiera wersję pokazową opiekuna.",
-    "pairingSoon": "Telefony opiekunów (kod i QR) dojdą w kolejnej wersji. Poniżej odbiorcy alarmów z panelu i ich kanały.",
     "swapWeb": "Zamianę dyżuru zrobisz na razie w panelu WWW.",
     "unreachable": "Nightscout tej osoby nie odpowiada – pokazujemy ostatnie znane dane."
   },
