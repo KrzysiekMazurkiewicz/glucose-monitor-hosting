@@ -280,7 +280,7 @@ describe('AAPS: awarie i kod 75', () => {
     expect(await count(f, `SELECT count(*) AS n FROM email_outbox WHERE template='aaps_build_failed'`)).toBe(1);
   });
 
-  it('host nie podejmuje zlecenia (padł): po AAPS_PICKUP_TIMEOUT wraca do kolejki jak 75, a katalogi robocze są sprzątnięte', async () => {
+  it('host nie podejmuje zlecenia (padł): po AAPS_PICKUP_TIMEOUT błąd dispatch_timeout, katalogi robocze są sprzątnięte', async () => {
     f = await setup();
     const { h } = f;
     h.aaps.runner.host.behavior = () => 'ignore';
@@ -289,9 +289,10 @@ describe('AAPS: awarie i kod 75', () => {
     expect((await buildRow(h, c.json.id)).status).toBe('building');
     h.clock.advance(16 * 60_000);
     const t = await aapsDispatcherTick(h.ctx);
-    expect(t.retried).toEqual([c.json.id]);
+    expect(t.retried).toEqual([]);
+    expect(t.finished).toContain(c.json.id);
     expect(await h.aaps.vault.jobExists(c.json.id)).toBe(false);
-    expect((await buildRow(h, c.json.id)).status).toBe('queued');
+    expect(await buildRow(h, c.json.id)).toMatchObject({ status: 'error', error_code: 'dispatch_timeout' });
   });
 
   it('build zawiesił się: po AAPS_BUILD_TIMEOUT błąd aaps_build_timeout + sygnał przerwania; kolejka rusza dalej', async () => {
@@ -391,13 +392,13 @@ describe('AAPS: awarie i kod 75', () => {
     expect((await buildRow(h, c.json.id)).status).toBe('queued');
   });
 
-  it('503 builder_unavailable: builder wyłączony albo runner niedostępny przy tworzeniu klucza/zlecenia; widok „builder” mówi dlaczego', async () => {
+  it('niedostępny runner: POST builds → 409 aaps-builder-unavailable, klucz zostaje przy 503 builder_unavailable; widok „builder” mówi dlaczego', async () => {
     f = await setup();
     const { h, token, subscriptionId } = f;
     h.aaps.runner.available = async () => ({ ok: false, reason: 'vault not writable: EACCES' });
     const r = await postBuild(f);
-    expect(r.status).toBe(503);
-    expect(r.json.code).toBe('builder_unavailable');
+    expect(r.status).toBe(409);
+    expect(r.json.code).toBe('aaps-builder-unavailable');
     expect(JSON.stringify(r.json)).not.toContain('EACCES');
     expect((await h.api('POST', '/v1/me/aaps/keys', { token, body: { subscriptionId, name: 'x', password: PW } })).json.code).toBe('builder_unavailable');
     expect((await h.api('GET', '/v1/me/aaps/builder', { token })).json).toMatchObject({ builderEnabled: true, available: false });

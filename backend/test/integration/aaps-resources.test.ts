@@ -109,16 +109,18 @@ describe('AAPS: obraz buildera i stan waiting_resources', () => {
     expect(jobNames(f)).toEqual([]);
   });
 
-  it('brak podjęcia zlecenia wraca do kolejki, ale nie jako insufficient_memory', async () => {
+  it('brak podjęcia zlecenia kończy je błędem dispatch_timeout, nie wraca do kolejki', async () => {
     f = await setup();
-    const { h, token } = f;
+    const { h } = f;
     h.aaps.runner.host.behavior = () => 'ignore';
     const c = await postBuild(f);
     await aapsDispatcherTick(h.ctx);
     h.clock.advance(16 * 60_000);
-    expect((await aapsDispatcherTick(h.ctx)).retried).toEqual([c.json.id]);
-    const api = await h.api('GET', `/v1/me/aaps/builds/${c.json.id}`, { token });
-    expect(api.json).toMatchObject({ status: 'queued', waitReason: null, nextAttemptAt: null, attemptCount: 1 });
+    const tick = await aapsDispatcherTick(h.ctx);
+    expect(tick.retried).toEqual([]);
+    expect(tick.finished).toContain(c.json.id);
+    const api = await h.api('GET', `/v1/me/aaps/builds/${c.json.id}`, { token: await h.tokenFor(f.accountId) });
+    expect(api.json).toMatchObject({ status: 'error', errorReason: 'dispatch_timeout', waitReason: null, nextAttemptAt: null });
     expect((await buildRow(h, c.json.id)).wait_reason).toBeNull();
   });
 });

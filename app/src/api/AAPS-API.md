@@ -69,7 +69,8 @@ AapsStateDto {
   // e.g. "2026-10"; the build must confirm this version
 }
 
-AapsVersionDto { version, channel: 'stable' | 'old' | 'test', releasedAt, note, minAndroid }
+AapsVersionDto { version, channel: 'stable' | 'old' | 'test', releasedAt, note, minAndroid, builderAvailable: boolean, unavailableReason: 'no_builder_image' | null }
+// builderAvailable is required on every version, including 4.0.0, and is false (not omitted) when no image is configured
 AapsVersionsDto { fetchedAt, versions: AapsVersionDto[] }
 // include test versions; the UI hides them behind "Pokaż wersje testowe"
 
@@ -79,7 +80,13 @@ AapsFileDto { buildId, version, variant, sizeMb, createdAt, expiresAt }
 
 AapsBuildDto {
   id, subscriptionId, version, variant: 'full' | 'client', keyId, keyName
-  status: 'queued' | 'building' | 'done' | 'error' | 'canceled'
+  status: 'queued' | 'waiting_resources' | 'building' | 'done' | 'error' | 'canceled'
+  // waiting_resources is derived; the row in the database stays queued.
+  waitReason: 'insufficient_memory' | 'outside_build_window' | null
+  nextAttemptAt: Iso | null
+  attemptCount: number
+  errorReason: 'builder_image_not_allowed' | 'dispatch_timeout' | null
+  // always present. null when status is not error, and for every other error code (that code stays in error.code)
   stage: 'queued' | 'fetch' | 'compile' | 'sign' | 'done'
   progress: 0..100
   createdAt, startedAt, finishedAt
@@ -137,7 +144,7 @@ AapsBuilderDto {
   window: AapsBuildWindowDto
   next_window_start: Iso | null     // the next OPENING of the window
   builderEnabled: boolean           // false = the builder is switched off
-  available: boolean                // runner / vault ready; false → creating a key or a build gives 503 builder_unavailable
+  available: boolean                // runner / vault ready; false → POST /builds gives 409 aaps-builder-unavailable, creating a key gives 503 builder_unavailable
   inWindow: boolean                 // a window is open right now
   queue: { running, waiting }       // whole builder, all accounts
 }
@@ -148,11 +155,11 @@ AapsBuilderDto {
   With `enabled=false` the admin card says "Od razu – bez okna" without looking at it.
 - Validation (the UI checks the same before sending): `start`/`end` match `^([01]\d|2[0-3]):[0-5]\d$`, `start ≠ end`, `days` ⊂ 1..7 without
   repeats and not empty, `timezone` a real IANA zone, `enabled` boolean.
-- The window is checked **when a build starts**; changing it never interrupts a running build (the card says so). `503 builder_unavailable`
-  is returned only when the builder is switched off while a build is being created.
+- The window is checked **when a build starts**; changing it never interrupts a running build (the card says so). `POST /v1/me/aaps/builds`
+  returns 409 `aaps-builder-unavailable` when the builder is switched off or not ready. Creating a key stays at 503 `builder_unavailable`.
 - Customer screen, **state of the builder** (`GET /v1/me/aaps/builder`, read on page load and with every poll):
   - `builderEnabled = false` **or** `available = false` → a banner „Budowanie chwilowo niedostępne”; the start button of the empty screen and the
-    last wizard step are disabled (the server would answer 503 `builder_unavailable` anyway, which has its own message). Nothing else changes: keys,
+    last wizard step are disabled (creating a build would answer 409 `aaps-builder-unavailable`; creating a key stays 503 `builder_unavailable`). Nothing else changes: keys,
     history and downloads still work.
   - **"Start o HH:MM"** in a queued build: the window is enabled, `next_window_start` is present and `inWindow = false` → the start time is the
     **later** of `queue.etaStartAt` and `next_window_start` (the backend's ETA is window-aware, so with a long queue it can be after the opening),
@@ -191,7 +198,8 @@ Problem fields the UI reads (all optional): `limit`, `current`, `resetsAt` (ISO)
 | `versions_unavailable` | 503 | the version list cannot be read (GitHub down, empty cache) | message; the refresh button stays |
 | `refresh_throttled` | 429 | `POST /versions/refresh` too early; `Retry-After` / `retryAfterSeconds` | the button is disabled with a countdown "Kolejne odświeżenie za 4:32" |
 | `download_expired` | 404 | download token expired, used or unknown (`GET /v1/aaps/downloads/{token}`) | "Link wygasł" + button „Wygenerować nowy link” |
-| `builder_unavailable` | 503 | the builder is off / not ready **when a key or build is created** | message (the banner above is shown before that) |
+| `aaps-builder-unavailable` | 409 | `POST /v1/me/aaps/builds` when the builder is off or not ready. `type` ends with `/problems/aaps-builder-unavailable`, `detail` is Polish | message (the banner above is shown before that) |
+| `builder_unavailable` | 503 | the builder is off / not ready **when a key is created** | message |
 | **`feature_not_in_region`** | **403** | the region that holds this person's data does not offer AAPS (every `/v1/me/aaps*` route; `feature` and `region` on the problem). Not a plan matter | the UI does not get here on purpose: such a person has no menu row and no screen (see **Region** below); a stray 403 is a plain message |
 | `validation_error` | 422 | `errors[]` names one of: `version`, `keyId`, `consents`, `android` (the chosen tag does not install on that Android: 11 → 3.3.2.1, 9–10 → 3.2.0.4, 8 → 2.8.2.1, 7 → 2.6.2, 12+/unknown → the current line), `name`, `password` (at least 8 characters; on `/backup` the key's password), **`variant`** (`client` while the server has the client-only variant switched off) | `variant` → step 1, the full variant is selected, a note says so; `password` on `/backup` → a password dialog; other fields → message |
 | `idempotency_key_required` / `_invalid` / `_reuse` | 400 / 400 / 422 | `POST /builds` without a key / a bad key / the key used with another body | the UI never triggers them (see below) |
