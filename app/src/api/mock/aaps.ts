@@ -158,6 +158,20 @@ export function demoAaps(prev: MockAaps, stage: AapsDemoStage, subscriptionId: s
     case 'gate': return { ...prev, eligible: false, therapy: 'Peny' };
     case 'limit': return { ...base, usedToday: AAPS_BUILDS_PER_DAY };
     case 'queue': return { ...base, builds: [req({ queueMs: 40 * MIN, buildMs: 20 * MIN, ahead: 2 }, now), ...base.builds] };
+    case 'waiting': {
+      const b = req({ queueMs: 40 * MIN, buildMs: 20 * MIN, ahead: 1 }, now);
+      return {
+        ...base,
+        builds: [{
+          ...b,
+          status: 'waiting_resources',
+          waitReason: 'insufficient_memory',
+          nextAttemptAt: iso(now + 12 * MIN),
+          attemptCount: 2,
+          queue: { position: 2, running: 1, waiting: 0, etaStartAt: iso(now + 12 * MIN) },
+        }, ...base.builds],
+      };
+    }
     case 'building': return { ...base, builds: [req({ queueMs: 38 * MIN, buildMs: 21 * MIN }, now - 38 * MIN - 0.62 * 21 * MIN), ...base.builds] };
     case 'done': return { ...base, builds: [doneBuild({ version: '3.4.2.6', at: now - 2 * MIN, key, subscriptionId }), ...base.builds] };
     case 'error': {
@@ -212,7 +226,7 @@ const strip = (b: MockBuild): AapsBuildDto => {
 
 export function stateOf(a: MockAaps, subscriptionId: string, all: MockAaps[], notify: ('email' | 'telegram')[], now: number): AapsStateDto {
   const builds = a.builds.map((b) => liveBuild(b, now)).sort((x, y) => Date.parse(y.createdAt) - Date.parse(x.createdAt));
-  const active = builds.find((b) => b.status === 'queued' || b.status === 'building') ?? null;
+  const active = builds.find((b) => b.status === 'queued' || b.status === 'building' || b.status === 'waiting_resources') ?? null;
   const last = builds.find((b) => b.status === 'done' || b.status === 'error' || b.status === 'canceled') ?? null;
   const lastDone = builds.find((b) => b.status === 'done') ?? null;
   const fl = files(a, now);
@@ -247,10 +261,14 @@ export function stateOf(a: MockAaps, subscriptionId: string, all: MockAaps[], no
 export const listBuilds = (a: MockAaps, now: number): AapsBuildDto[] =>
   a.builds.map((b) => strip(liveBuild(b, now))).sort((x, y) => Date.parse(y.createdAt) - Date.parse(x.createdAt));
 
-export function versionsDto(now: number, fetchedAtMs?: number): AapsVersionsDto {
+export function versionsDto(now: number, fetchedAtMs?: number, noBuilderImage = false): AapsVersionsDto {
   const fetched = new Date(now);
   fetched.setHours(6, 0, 0, 0);
-  return { fetchedAt: fetchedAtMs ? iso(fetchedAtMs) : fetched.toISOString(), versions: AAPS_VERSIONS };
+  const versions = AAPS_VERSIONS.map((v) => {
+    const builderAvailable = noBuilderImage ? false : v.builderAvailable !== false;
+    return { ...v, builderAvailable, unavailableReason: builderAvailable ? null : 'no_builder_image' as const };
+  });
+  return { fetchedAt: fetchedAtMs ? iso(fetchedAtMs) : fetched.toISOString(), versions };
 }
 
 /** the throttle of the manual refresh (AAPS_REFRESH_MIN_INTERVAL_MINUTES, default 5) */

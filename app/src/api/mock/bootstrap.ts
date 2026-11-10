@@ -50,6 +50,7 @@ export const SCENARIOS = [
   'provision-fail',
   'slow',
   'aaps-builder-off',
+  'aaps-no-builder-image',
   'aaps-backup-password',
   'aaps-client-off',
   'second-person',
@@ -125,6 +126,9 @@ export function applyScenario(db: Db, names: string[]): Db {
         break;
       case 'aaps-builder-off':
         db.aapsBuilderOff = true;
+        break;
+      case 'aaps-no-builder-image':
+        db.aapsNoBuilderImage = true;
         break;
       case 'push-off':
         // the server has no VAPID keys: the "install the app" step counts the standalone mode instead of a push subscription

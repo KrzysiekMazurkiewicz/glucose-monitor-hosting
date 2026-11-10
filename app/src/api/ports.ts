@@ -636,4 +636,4 @@ export interface MockControl {
   verificationCode(): string | null;
 }
 
-export type AapsDemoStage = 'empty' | 'overview' | 'queue' | 'building' | 'done' | 'error' | 'limit' | 'gate';
+export type AapsDemoStage = 'empty' | 'overview' | 'queue' | 'waiting' | 'building' | 'done' | 'error' | 'limit' | 'gate';
