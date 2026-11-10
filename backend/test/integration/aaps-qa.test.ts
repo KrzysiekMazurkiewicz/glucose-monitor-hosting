@@ -503,7 +503,7 @@ describe('QA-4 vault, ścieżki, wersje, multipart', () => {
   it('Vault.writeJob: złe account_id/build_id/tag (../, \\0, \\n, wielkie litery, ukośniki, flagi) są odrzucane', async () => {
     f = await setupQa();
     const v = f.h.aaps.vault;
-    const ok = { build_id: randomUUID(), account_id: randomUUID(), tag: '3.4.2.0', repo: 'nightscout/AndroidAPS' };
+    const ok = { build_id: randomUUID(), account_id: randomUUID(), tag: '3.4.2.0', repo: 'nightscout/AndroidAPS', image: 'glucohost-apk-builder:aaps-3.4' };
     await expect(v.writeJob(ok)).resolves.toBeUndefined();
     const badIds = ['../../etc', 'x', `${randomUUID()}\n`, `${randomUUID()}\u0000`, randomUUID().toUpperCase(), `${randomUUID()}/..`, '', ' '.repeat(36)];
     for (const id of badIds) {
@@ -523,7 +523,7 @@ describe('QA-4 vault, ścieżki, wersje, multipart', () => {
   it('[D-07] Vault.writeJob nie waliduje pola repo (obrona w głąb): github.com.evil.tld, @, .., spacje, \\n, URL są zapisywane do pliku zlecenia', async () => {
     f = await setupQa();
     const v = f.h.aaps.vault;
-    const base = { account_id: randomUUID(), tag: '3.4.2.0' };
+    const base = { account_id: randomUUID(), tag: '3.4.2.0', image: 'glucohost-apk-builder:aaps-3.4' };
     const accepted: string[] = [];
     for (const repo of ['github.com.evil.tld/x', 'evil@github.com/x', '../..', 'a b/c', 'x\n/y', 'https://github.com/x/y', 'x/y\u0000', '--upload-pack=a/b', '-c/x']) {
       try { await v.writeJob({ ...base, build_id: randomUUID(), repo }); accepted.push(repo); } catch { /* odrzucone – dobrze */ }

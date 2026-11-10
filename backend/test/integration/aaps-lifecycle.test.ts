@@ -135,8 +135,8 @@ describe('AAPS: vault – ścieżki i symlinki', () => {
     expect(() => v.buildDir('..', randomUUID())).toThrow(VaultError);
     expect(() => v.workDir('x/y')).toThrow(VaultError);
     for (const rel of ['../x', 'apk', 'apk/../..', '/etc', 'jobs/abc', `apk/${randomUUID()}/../../x`, 'work/../apk']) await expect(v.rmRel(rel), rel).rejects.toThrow(VaultError);
-    await expect(v.writeJob({ build_id: randomUUID(), account_id: randomUUID(), tag: '../../x', repo: 'a/b' })).rejects.toThrow(VaultError);
-    await expect(v.writeJob({ build_id: randomUUID(), account_id: randomUUID(), tag: '3.4.2.0 && rm', repo: 'a/b' })).rejects.toThrow(VaultError);
+    await expect(v.writeJob({ build_id: randomUUID(), account_id: randomUUID(), tag: '../../x', repo: 'a/b', image: 'glucohost-apk-builder:aaps-3.4' })).rejects.toThrow(VaultError);
+    await expect(v.writeJob({ build_id: randomUUID(), account_id: randomUUID(), tag: '3.4.2.0 && rm', repo: 'a/b', image: 'glucohost-apk-builder:aaps-3.4' })).rejects.toThrow(VaultError);
     await expect(() => v.rmAbs('/etc/passwd')).rejects.toThrow(VaultError);
   });
 
@@ -259,14 +259,14 @@ describe('AAPS: konfiguracja i bezpieczeństwo wdrożenia', () => {
     expect(buildAapsDeps({ ...base, aaps: { ...base.aaps, runner: 'spool', keyDir: join(base.aaps.vaultDir, 'k') } }).runner.kind).toBe('spool');
   });
 
-  it('protokół spool: plik zlecenia zawiera TYLKO build_id/account_id/tag/repo (bez wariantu, klucza i haseł); klucz przekazany dopiero w `signing` w 4 plikach + READY', async () => {
+  it('protokół spool: plik zlecenia zawiera build_id/account_id/tag/repo/image (bez wariantu, klucza i haseł); klucz przekazany dopiero w `signing` w 4 plikach + READY', async () => {
     f = await setup();
     const { h } = f;
     const c = await postBuild(f);
     await (await import('../../src/services/aaps/dispatcher.js')).aapsDispatcherTick(h.ctx);
     const job = JSON.parse(readFileSync(h.aaps.vault.jobPath(c.json.id, 'json'), 'utf8'));
-    expect(Object.keys(job).sort()).toEqual(['account_id', 'build_id', 'repo', 'tag']);
-    expect(job).toMatchObject({ build_id: c.json.id, account_id: f.accountId, tag: '3.4.2.0' });
+    expect(Object.keys(job).sort()).toEqual(['account_id', 'build_id', 'image', 'repo', 'tag']);
+    expect(job).toMatchObject({ build_id: c.json.id, account_id: f.accountId, tag: '3.4.2.0', image: 'glucohost-apk-builder:aaps-3.4' });
     expect(await h.aaps.runner.keyDirExists(c.json.id)).toBe(false);
     await h.aaps.runner.host.step(); await h.aaps.runner.host.step();
     expect(await h.aaps.runner.keyDirExists(c.json.id)).toBe(false); // jeszcze `signing` nie zaobserwowane przez API

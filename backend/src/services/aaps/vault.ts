@@ -2,7 +2,7 @@
  * Vault: katalog z plikami APK i zleceniami dla hosta budowania. Ścieżki budujemy WYŁĄCZNIE z UUID sprawdzonych regexem; przed odczytem/zapisem
  * sprawdzamy realpath (symlink wskazujący poza vault nie przejdzie). Zapisy przez plik tymczasowy + rename (host nigdy nie widzi pół pliku).
  *
- *   <root>/jobs/<build>.json      zlecenie {build_id, account_id, tag, repo} (BEZ haseł)
+ *   <root>/jobs/<build>.json      zlecenie {build_id, account_id, tag, repo, image} (BEZ haseł; image = pełna nazwa obrazu z tagiem)
  *   <root>/jobs/<build>.status    pisze host: pierwsza linia `<queued|building|signing|done|failed> [kod]` (75 = za mało RAM → ponów)
  *   <root>/jobs/<build>.cancel    prosi hosta o przerwanie
  *   <root>/apk/<account>/<build>/ unsigned.apk, build-info.txt, build.log (host) → po podpisie app.apk + app.apk.sha256 (API)
@@ -18,10 +18,12 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 export const TAG_RE = /^\d+\.\d+\.\d+(\.\d+)?(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/;
 /** owner/name z GitHuba: owner bez wiodącego „-”, nazwa zaczyna się od litery/cyfry/„_” (nie od „.” ani „-”), bez „..” */
 export const REPO_RE = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
+/** Ta sama gramatyka co `BUILDER_IMAGE_RE` w config.ts: `nazwa:tag`, np. glucohost-apk-builder:aaps-3.4. */
+export const IMAGE_RE = /^[a-z0-9]+(?:[._/-][a-z0-9]+)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?$/;
 
 export class VaultError extends Error {}
 
-export interface JobSpec { build_id: string; account_id: string; tag: string; repo: string }
+export interface JobSpec { build_id: string; account_id: string; tag: string; repo: string; image: string }
 export type HostState = 'queued' | 'building' | 'signing' | 'done' | 'failed';
 export interface HostStatus { state: HostState; code: number | null; raw: string }
 
@@ -88,6 +90,7 @@ export class Vault {
     assertUuid(job.account_id, 'account id');
     if (!TAG_RE.test(job.tag)) throw new VaultError('invalid tag');
     if (!REPO_RE.test(job.repo)) throw new VaultError('invalid repo');
+    if (!IMAGE_RE.test(job.image)) throw new VaultError('invalid image');
     await this.atomicWrite(this.jobPath(job.build_id, 'json'), JSON.stringify(job));
   }
   async jobExists(buildId: string): Promise<boolean> { return (await this.safeReal(this.jobPath(buildId, 'json'))) !== null; }

@@ -4,8 +4,9 @@
  * Zasady:
  *  - jedno budowanie naraz (advisory lock + unikalny indeks `aaps_builds_one_building`),
  *  - okno budowania sprawdzane w chwili STARTU zlecenia; zmiana okna nie przerywa trwającego budowania,
- *  - kod 75 hosta (za mało RAM) i brak podjęcia zlecenia = „spróbuj za chwilę”: zlecenie wraca do kolejki z backoffem (limit prób), to NIE jest błąd,
- *    kod 75 dodatkowo zapisuje wait_reason=insufficient_memory (API: waiting_resources); brak podjęcia tego powodu nie ustawia,
+ *  - kod 75 hosta (za mało RAM) = „spróbuj za chwilę”: zlecenie wraca do kolejki z backoffem (limit prób) i wait_reason=insufficient_memory, to NIE jest błąd,
+ *  - brak podjęcia zlecenia (timeout bez pliku statusu) oraz kod 78 (obraz spoza listy hosta) kończą zlecenie statusem error, bez ponawiania,
+ *  - plik zlecenia zawsze niesie rozwiązany obraz; bez obrazu dyspozytor nie zapisuje pliku i kończy zlecenie błędem,
  *  - przy każdym zakończeniu sprzątamy: plik zlecenia, katalog roboczy i katalog klucza; klucz jest odszyfrowywany dopiero na etapie `signing`.
  */
 import { createHash, randomBytes } from 'node:crypto';
@@ -19,8 +20,9 @@ import { enqueueEmail } from '../outbox.js';
 import { decryptKey, type KeyRow } from './service.js';
 import { getBuildWindow } from './settings.js';
 import { MAX_LOG_LINES, sanitizeLogLine } from './sanitize.js';
-import { UUID_RE, VaultError } from './vault.js';
+import { UUID_RE, VaultError, type JobSpec } from './vault.js';
 import type { BuildRow, LogLevel, LogLine } from './types.js';
+import { builderImageFor } from './versions.js';
 import { isInWindow } from './window.js';
 import { effectiveAdminLimits } from '../admin-limits.js';
 
@@ -123,10 +125,11 @@ async function fail(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, code: string, me
   await cleanupHost(ctx, row, true, keepJob);
 }
 
-/** kod 75 / brak podjęcia zlecenia: wróć do kolejki z opóźnieniem; po wyczerpaniu prób dopiero błąd (też po naszej stronie). Kod 75 zapisuje wait_reason, żeby API pokazało waiting_resources. */
+/** kod 75: wróć do kolejki z opóźnieniem; po wyczerpaniu prób błąd (też po naszej stronie). Licznik prób obejmuje także tę, która limit wyczerpała. */
 async function retryLater(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, reason: string, waitReason: 'insufficient_memory' | null): Promise<'retried' | 'failed'> {
   const attempts = row.attempts + 1;
   if (attempts > ctx.config.aaps.retryMax) {
+    await tx.query('UPDATE aaps_builds SET attempts=$2 WHERE id=$1', [row.id, attempts]);
     await fail(ctx, tx, row, now, 'aaps_builder_busy', 'The build server stayed too busy; please try again later', `retry limit reached: ${reason}`);
     return 'failed';
   }
@@ -188,6 +191,32 @@ async function finalize(ctx: Ctx, tx: Tx, row: BuildRow, now: Date): Promise<voi
   await cleanupHost(ctx, row, false);
 }
 
+/** Obraz z tej samej mapy co 409 `aaps-version-unavailable`. null = nie wolno zapisać pliku zlecenia. */
+function resolvedJob(ctx: Ctx, row: BuildRow): JobSpec | null {
+  const image = builderImageFor(row.version, ctx.config.aaps.builderImages)?.image;
+  if (!image) return null;
+  return { build_id: row.id, account_id: row.account_id, tag: row.version, repo: ctx.config.aaps.repo, image };
+}
+
+/** Zapisuje jobs/<id>.json albo kończy zlecenie, gdy obrazu nie da się rozwiązać. false = zlecenie jest już error. */
+async function submitJob(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, res: TickResult): Promise<boolean> {
+  const job = resolvedJob(ctx, row);
+  if (!job) {
+    await fail(ctx, tx, row, now, 'builder_image_missing', 'No builder image is configured for this AAPS version', `no builder image for ${row.version}`);
+    res.finished.push(row.id);
+    return false;
+  }
+  try {
+    await ctx.aaps!.runner.submit(job);
+  } catch (e) {
+    if (!(e instanceof VaultError)) throw e;
+    await fail(ctx, tx, row, now, 'builder_image_missing', 'No builder image is configured for this AAPS version', e.message);
+    res.finished.push(row.id);
+    return false;
+  }
+  return true;
+}
+
 /** zwraca true, gdy stan się zmienił (pętla w ticku wykonuje kolejne kroki hosta, np. atrapy) */
 async function reconcile(ctx: Ctx, tx: Tx, res: TickResult): Promise<boolean> {
   const { runner } = ctx.aaps!;
@@ -198,17 +227,20 @@ async function reconcile(ctx: Ctx, tx: Tx, res: TickResult): Promise<boolean> {
   const st = await runner.poll(row.id);
   if (!st) {
     if (!(await runner.hasJob(row.id))) { // proces padł między oznaczeniem a zapisem zlecenia
-      await runner.submit({ build_id: row.id, account_id: row.account_id, tag: row.version, repo: cfg.repo });
-      return false;
+      return (await submitJob(ctx, tx, row, now, res)) ? false : true;
     }
     if (row.started_at && now.getTime() - row.started_at.getTime() > cfg.pickupTimeoutMs) {
-      if ((await retryLater(ctx, tx, row, now, 'the build host did not pick up the job', null)) === 'retried') res.retried.push(row.id); else res.finished.push(row.id);
+      await fail(ctx, tx, row, now, 'dispatch_timeout', 'The build host did not pick up the job in time', 'pickup timeout');
+      res.finished.push(row.id);
       return true;
     }
     return false;
   }
   if (st.state === 'failed') {
-    if (st.code === 75) { // za mało RAM po stronie hosta – to NIE jest błąd
+    if (st.code === 78) { // obraz spoza listy dozwolonych na hoście (EX_CONFIG) – bez ponawiania
+      await fail(ctx, tx, row, now, 'builder_image_not_allowed', 'The build host rejected the builder image', 'host exit 78');
+      res.finished.push(row.id);
+    } else if (st.code === 75) { // za mało RAM po stronie hosta – to NIE jest błąd
       if ((await retryLater(ctx, tx, row, now, 'not enough memory on the build server', 'insufficient_memory')) === 'retried') res.retried.push(row.id); else res.finished.push(row.id);
     } else { await fail(ctx, tx, row, now, 'aaps_build_failed', 'The build failed on our build server', `host exit ${st.code ?? '?'}`); res.finished.push(row.id); }
     return true;
@@ -280,7 +312,7 @@ async function startNext(ctx: Ctx, tx: Tx, res: TickResult): Promise<void> {
     `UPDATE aaps_builds SET status='building', stage='fetch', started_at=$2, signing_at=NULL, wait_reason=NULL, logs=$3::jsonb WHERE id=$1`,
     [row.id, now, JSON.stringify(addLog(row, now, 'Build started'))],
   );
-  await runner.submit({ build_id: row.id, account_id: row.account_id, tag: row.version, repo: cfg.repo });
+  if (!(await submitJob(ctx, tx, row, now, res))) return;
   res.started = row.id;
 }
 

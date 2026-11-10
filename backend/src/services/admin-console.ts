@@ -10,6 +10,7 @@ import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
 import { enqueueEmail } from './outbox.js';
 import { readHostMetrics } from './host-metrics.js';
 import { loadQueueModel, medianBuildMs } from './aaps/queue-model.js';
+import { projectBuild } from './aaps/service.js';
 import { adminRegistry } from './admin-regions.js';
 import { LIMIT_BOUNDS, assertLimitsWriter, effectiveAdminLimits, panelRoles, readAdminLimits } from './admin-limits.js';
 
@@ -762,7 +763,7 @@ export async function adminBuilds(ctx: Ctx) {
     `SELECT error_code FROM aaps_builds WHERE status='error' AND error_code IS NOT NULL ORDER BY finished_at DESC NULLS LAST LIMIT 1`,
   )).rows[0];
   const recent = (await ctx.db.query(
-    `SELECT b.id, b.created_at, b.version, b.status, b.started_at, b.finished_at, b.error_code, b.error_message, b.error_ref, a.email, i.subdomain
+    `SELECT b.id, b.created_at, b.version, b.status, b.wait_reason, b.not_before, b.attempts, b.started_at, b.finished_at, b.error_code, b.error_message, b.error_ref, a.email, i.subdomain
        FROM aaps_builds b
        JOIN accounts a ON a.id=b.account_id
        LEFT JOIN LATERAL (
@@ -787,16 +788,25 @@ export async function adminBuilds(ctx: Ctx) {
       errorsToday: Number(statsRow.errors_today),
       lastError: (lastErr?.error_code as string | undefined) ?? null,
     },
-    recent: recent.map((r) => ({
-      id: r.id as string,
-      at: new Date(r.created_at).toISOString(),
-      subdomain: (r.subdomain as string | null) ?? '—',
-      email: r.email as string,
-      version: r.version as string,
-      status: r.status as string,
-      durationMin: r.started_at && r.finished_at ? Math.max(0, Math.round((new Date(r.finished_at).getTime() - new Date(r.started_at).getTime()) / 60_000)) : null,
-      error: r.status === 'error' ? { code: (r.error_code as string | null) ?? null, message: (r.error_message as string | null) ?? null, ref: (r.error_ref as string | null) ?? null } : null,
-    })),
+    recent: recent.map((r) => {
+      const view = projectBuild(ctx, {
+        status: r.status,
+        wait_reason: r.wait_reason,
+        not_before: new Date(r.not_before),
+        attempts: Number(r.attempts ?? 0),
+        error_code: r.error_code,
+      }, model);
+      return {
+        id: r.id as string,
+        at: new Date(r.created_at).toISOString(),
+        subdomain: (r.subdomain as string | null) ?? '—',
+        email: r.email as string,
+        version: r.version as string,
+        ...view,
+        durationMin: r.started_at && r.finished_at ? Math.max(0, Math.round((new Date(r.finished_at).getTime() - new Date(r.started_at).getTime()) / 60_000)) : null,
+        error: r.status === 'error' ? { code: (r.error_code as string | null) ?? null, message: (r.error_message as string | null) ?? null, ref: (r.error_ref as string | null) ?? null } : null,
+      };
+    }),
   };
 }
 

@@ -33,10 +33,12 @@ $AAPS_KEY_DIR/<build_id>/  (0700) NA TMPFS (np. /run/gh-aaps-keys): jednorazowy 
 ## 3. Plik zlecenia `jobs/<id>.json`
 
 ```json
-{"build_id":"<uuid>","account_id":"<uuid>","tag":"3.4.2.0","repo":"nightscout/AndroidAPS"}
+{"build_id":"<uuid>","account_id":"<uuid>","tag":"3.4.2.0","repo":"nightscout/AndroidAPS","image":"glucohost-apk-builder:aaps-3.4"}
 ```
 
-Tylko te cztery pola. `tag` jest walidowany (`^\d+\.\d+\.\d+(\.\d+)?([-.][0-9A-Za-z.]+)?$`) i pochodzi z naszej listy wersji, nigdy od klienta wprost. Lista to tagi `>= AAPS_MIN_VERSION` (domyślnie 3.4.2.0, Android 12+) oraz cztery przypięte tagi ze [release notes AAPS](https://androidaps.readthedocs.io/en/latest/Maintenance/ReleaseNotes.html), także gdy nie ma ich w ostatnich 100 tagach GitHuba: Android 11 → `3.3.2.1`, Android 9 i 10 → `3.2.0.4`, Android 8 → `2.8.2.1`, Android 7 → `2.6.2`. Host dostaje sam tag i nie zna telefonu. **Obraz buildera** jest osobno, w `AAPS_BUILDER_IMAGES` (lista `prefiks=obraz`, domyślnie `3.4=glucohost-apk-builder:aaps-3.4`). Prefiks `3.4` obejmuje `3.4.2.0` i `3.4.3.0-rc1`. Wersja z listy bez pasującego prefiksu nie wchodzi do kolejki: `POST /v1/me/aaps/builds` zwraca 409 `aaps-version-unavailable`. Żeby budować 4.0, dopisz wpis w tej zmiennej (np. `4.0=glucohost-apk-builder:aaps-4.0`); kod nie ma osobnej gałęzi dla 4.0.0. **Zlecenie nie niesie wariantu** (`full`/`client`) – host buduje wariant pełny. Wariant `client` jest za flagą `AAPS_ALLOW_CLIENT_VARIANT=false`; włączaj go dopiero, gdy host go obsługuje (do zlecenia trzeba będzie dopisać pole).
+Pięć pól najwyższego poziomu. `image` to pełna nazwa obrazu Dockera razem z tagiem (np. `glucohost-apk-builder:aaps-4.0`). Dyspozytor wpisuje ją tą samą funkcją, która przy `POST /v1/me/aaps/builds` mapuje wersję na obraz (`AAPS_BUILDER_IMAGES`, `builderImageFor`). Bez rozwiązanego obrazu plik **nie powstaje**, a zlecenie przechodzi w `error` z `error.code=builder_image_missing` (`errorReason` zostaje null, bo to nie jest kod 78). `tag` jest walidowany (`^\d+\.\d+\.\d+(\.\d+)?([-.][0-9A-Za-z.]+)?$`) i pochodzi z naszej listy wersji, nigdy od klienta wprost. Lista to tagi `>= AAPS_MIN_VERSION` (domyślnie 3.4.2.0, Android 12+) oraz cztery przypięte tagi ze [release notes AAPS](https://androidaps.readthedocs.io/en/latest/Maintenance/ReleaseNotes.html), także gdy nie ma ich w ostatnich 100 tagach GitHuba: Android 11 → `3.3.2.1`, Android 9 i 10 → `3.2.0.4`, Android 8 → `2.8.2.1`, Android 7 → `2.6.2`. Host dostaje sam tag i nie zna telefonu. **Obraz buildera** jest w `AAPS_BUILDER_IMAGES` (lista `prefiks=obraz`, domyślnie `3.4=glucohost-apk-builder:aaps-3.4`). Prefiks `3.4` obejmuje `3.4.2.0` i `3.4.3.0-rc1`. Wersja z listy bez pasującego prefiksu nie wchodzi do kolejki: `POST /v1/me/aaps/builds` zwraca 409 `aaps-version-unavailable`. Żeby budować 4.0, dopisz wpis w tej zmiennej (np. `4.0=glucohost-apk-builder:aaps-4.0`); kod nie ma osobnej gałęzi dla 4.0.0. **Zlecenie nie niesie wariantu** (`full`/`client`) – host buduje wariant pełny. Wariant `client` jest za flagą `AAPS_ALLOW_CLIENT_VARIANT=false`; włączaj go dopiero, gdy host go obsługuje (do zlecenia trzeba będzie dopisać pole).
+
+W repozytorium nie ma `queue-build.sh` ani `aaps-hostd.sh`. Na hoście skrypt, który czyta `jobs/<id>.json` i uruchamia kontener, ma wziąć obraz z pola `image` (patrz niżej).
 
 ## 4. Status `jobs/<id>.status` (zapisuje host)
 
@@ -44,15 +46,43 @@ Pierwsza linia: `<stan> [kod]`, stany: `queued`, `building`, `signing`, `done`, 
 
 | stan | co robi API |
 |---|---|
-| brak pliku | host jeszcze nie podjął zlecenia; po `AAPS_PICKUP_TIMEOUT_MINUTES` zlecenie wraca do kolejki (jak 75) |
+| brak pliku | host jeszcze nie podjął zlecenia; po `AAPS_PICKUP_TIMEOUT_MINUTES` zlecenie przechodzi w `error` z `error.code` i `errorReason` = `dispatch_timeout` (bez powrotu do kolejki) |
 | `queued` | etap „pobieranie źródeł” |
 | `building` | etap „kompilacja”; po `AAPS_BUILD_TIMEOUT_MINUTES` API prosi o przerwanie i kończy błędem `aaps_build_timeout` |
 | `signing` | API **raz** zapisuje katalog klucza (patrz niżej); po `AAPS_KEY_WAIT_MINUTES` bez `done` → `aaps_sign_timeout` |
 | `done` | API kończy: weryfikacja i publikacja pliku |
-| `failed 75` | **„spróbuj za chwilę” (za mało RAM)** – to NIE jest błąd: zlecenie wraca do kolejki z backoffem `AAPS_RETRY_BASE_MINUTES × 2^(próba−1)` (maks. 60 min), do `AAPS_RETRY_MAX` prób; po wyczerpaniu błąd `aaps_builder_busy` (nie liczy się do limitu klienta). W bazie status zostaje `queued` (plus `wait_reason=insufficient_memory`, `attempts`, `not_before`). Odpowiedź odpytywana przez stronę (`GET /v1/me/aaps`, `GET /v1/me/aaps/builds/{id}`) pokazuje `status=waiting_resources`, `waitReason=insufficient_memory`, `nextAttemptAt` (ISO 8601 UTC = `not_before`), `attemptCount` |
-| `failed <inny>` | błąd budowania `aaps_build_failed` (nie liczy się do limitu klienta) |
+| `failed 75` | **„spróbuj za chwilę” (za mało RAM)** – to NIE jest błąd: zlecenie wraca do kolejki z backoffem `AAPS_RETRY_BASE_MINUTES × 2^(próba−1)` (maks. 60 min), do `AAPS_RETRY_MAX` prób; po wyczerpaniu błąd `aaps_builder_busy` (nie liczy się do limitu klienta). `attemptCount` obejmuje także próbę, która limit wyczerpała. W bazie status zostaje `queued` (plus `wait_reason=insufficient_memory`, `attempts`, `not_before`). Odpowiedź (`GET /v1/me/aaps`, `GET /v1/me/aaps/builds/{id}`) pokazuje `status=waiting_resources`, `waitReason=insufficient_memory`, `nextAttemptAt`, `attemptCount`. Przy włączonym oknie `nextAttemptAt` = max(`not_before`, najbliższe otwarcie okna), gdy `not_before` wypada poza oknem |
+| `failed 78` | obraz z `image` nie jest na liście dozwolonej hosta (`AAPS_ALLOWED_IMAGES`). API kończy zlecenie statusem `error`, `error.code` i `errorReason` = `builder_image_not_allowed`, bez ponawiania |
+| `failed <inny>` | błąd budowania `aaps_build_failed` (nie liczy się do limitu klienta). `errorReason` zostaje null |
 
-Host zwraca kod 75 z `queue-build.sh` także wtedy, gdy odmawia startu z powodu braku pamięci, i **nie zostawia** wtedy niczego w `apk/…` ani `work/…` (API i tak je sprząta). Format pliku się nie zmienia: pierwsza linia to dokładnie `failed 75` (zapis atomowy, `tmp` + `rename`). Brak podjęcia zlecenia (timeout, bez pliku statusu) wraca do kolejki tak samo, ale **bez** `waitReason=insufficient_memory`. Poza oknem budowania API samo pokazuje `waiting_resources` / `outside_build_window`; host nic wtedy nie zapisuje.
+Host zwraca kod 75 z `queue-build.sh` także wtedy, gdy odmawia startu z powodu braku pamięci, i **nie zostawia** wtedy niczego w `apk/…` ani `work/…` (API i tak je sprząta). Format pliku się nie zmienia: pierwsza linia to dokładnie `failed 75` (zapis atomowy, `tmp` + `rename`). Brak podjęcia zlecenia (timeout, bez pliku statusu) jest błędem `dispatch_timeout`, nie powrotem do kolejki. Poza oknem budowania API samo pokazuje `waiting_resources` / `outside_build_window`; host nic wtedy nie zapisuje.
+
+### Obraz w skrypcie hosta
+
+Skryptu hosta (`queue-build.sh` / `aaps-hostd.sh`) nie ma w tym repozytorium. Na QNAP-ie, w miejscu gdzie skrypt czyta `jobs/<id>.json` i wybiera obraz `docker run`, trzeba zastosować poniższą zmianę. Lista dozwolonych obrazów to zmienna `AAPS_ALLOWED_IMAGES` (przecinki, bez spacji albo ze spacjami — skrypt je obcina). Domyślnie jeden obraz: `glucohost-apk-builder:aaps-3.4`. Brak pola `image` (zlecenie sprzed tej zmiany) oznacza ten sam obraz 3.4. Obraz spoza listy: plik statusu `failed 78` i kod wyjścia 78 (`EX_CONFIG`).
+
+```sh
+# było: obraz na sztywno, np.
+# image=glucohost-apk-builder:aaps-3.4
+
+AAPS_ALLOWED_IMAGES="${AAPS_ALLOWED_IMAGES:-glucohost-apk-builder:aaps-3.4}"
+image=$(jq -r 'if (.image | type) == "string" and .image != "" then .image else "glucohost-apk-builder:aaps-3.4" end' "$jobjson")
+allowed=0
+oldifs=$IFS
+IFS=','
+for raw in $AAPS_ALLOWED_IMAGES; do
+  cand=$(printf '%s' "$raw" | tr -d '[:space:]')
+  if [ -n "$cand" ] && [ "$cand" = "$image" ]; then allowed=1; break; fi
+done
+IFS=$oldifs
+if [ "$allowed" -ne 1 ]; then
+  tmp=$(mktemp "${status}.tmp.XXXXXX")
+  printf 'failed 78\n' > "$tmp"
+  mv -f "$tmp" "$status"
+  exit 78
+fi
+# dalej: docker run ... "$image"
+```
 
 ## 5. Przekazanie klucza (jedyne miejsce, gdzie klucz istnieje jawnie)
 
@@ -113,4 +143,4 @@ Brak osobnego użytkownika w schemacie: „osoba” = subskrypcja (instancja Nig
 
 * Okno budowania jest **zmienne i ustawiane przez admina w panelu** (godziny, dni tygodnia, strefa, wyłączenie = cała doba), a nie stałe nocne; w przeglądzie opisano stałe okno nocne.
 * Kod 75 z hosta to „spróbuj za chwilę” (kolejka z backoffem), nie błąd. Strona widzi to jako `waiting_resources` / `insufficient_memory`.
-* `503 builder_unavailable` tylko gdy builder jest wyłączony/niedostępny przy tworzeniu klucza lub zlecenia – poza oknem zlecenie normalnie czeka w kolejce (ETA „Start o 02:00”).
+* `POST /v1/me/aaps/builds` przy wyłączonym albo niedostępnym builderze zwraca 409 `aaps-builder-unavailable` (problem+json, `detail` po polsku). Tworzenie klucza zostaje przy 503 `builder_unavailable`. Poza oknem zlecenie normalnie czeka w kolejce (ETA „Start o 02:00”).
