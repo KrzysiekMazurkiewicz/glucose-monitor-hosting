@@ -7,7 +7,7 @@ import { seedCustomer } from '@/api/mock/seed';
 import type { AapsBuildDto, AapsStateDto, AapsVersionDto, AapsVersionsDto } from '@/api/types';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 import { derivedView } from './AapsPage';
-import { formatWarsawClock, waitingStatusLines, type WaitingCopy } from './aapsAvailability';
+import { formatWarsawClock, screenForBuildStatus, waitingStatusLines, type WaitingCopy } from './aapsAvailability';
 import { aapsText } from './aapsText';
 
 afterEach(() => vi.restoreAllMocks());
@@ -164,6 +164,8 @@ describe('AAPS – waiting_resources', () => {
     expect(within(status).getByTestId('aaps-waiting-reason')).toHaveTextContent('Powód: za mało wolnej pamięci na serwerze.');
     expect(within(status).getByTestId('aaps-waiting-next')).toHaveTextContent('Następna próba o 23:45 (próba 2).');
     expect(status).not.toHaveTextContent('22:45');
+    expect(screen.queryByTestId('aaps-building')).not.toBeInTheDocument();
+    expect(screen.getByTestId('aaps-waiting')).toBeInTheDocument();
   });
 
   it('does not rewrite the status when a later poll returns the same wait', async () => {
@@ -242,6 +244,37 @@ describe('AAPS wizard – 409 version unavailable', () => {
     expect(screen.queryByText('RAW-DETAIL-SHOULD-NOT-SHOW')).not.toBeInTheDocument();
     expect(screen.queryByTestId('aaps-version-unavailable')).not.toBeInTheDocument();
     expect(within(wiz).getByTestId('aaps-next')).toBeEnabled();
+  });
+});
+
+describe('history label for waiting_resources', () => {
+  it('uses the translated status in PL, EN and DE, not the building label', async () => {
+    const label = { pl: 'Czeka na zasoby', en: 'Waiting for resources', de: 'Wartet auf Ressourcen' } as const;
+    for (const lang of ['pl', 'en', 'de'] as const) {
+      await setupI18n(lang);
+      const user = userEvent.setup();
+      const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
+      const sub = await subOf(api);
+      const rows = await api.listAapsBuilds(sub);
+      vi.spyOn(api, 'listAapsBuilds').mockResolvedValue(rows.map((b, i) => (i === 0 ? { ...b, status: 'waiting_resources' } : b)));
+      const view = renderApp('/dashboard/aaps', api);
+      await user.click(await screen.findByRole('button', { name: aapsText(lang).history }));
+      const row = (await screen.findAllByTestId('aaps-history-row'))[0]!;
+      expect(row).toHaveTextContent(label[lang]);
+      expect(row).not.toHaveTextContent(aapsText(lang).status.building);
+      view.unmount();
+    }
+  });
+});
+
+describe('screenForBuildStatus', () => {
+  it('does not send waiting_resources to the building screen', () => {
+    expect(screenForBuildStatus('waiting_resources')).toBe('waiting');
+    expect(screenForBuildStatus('queued')).toBe('queue');
+    expect(screenForBuildStatus('building')).toBe('building');
+    expect(screenForBuildStatus('done')).toBe('done');
+    expect(screenForBuildStatus('error')).toBe('error');
+    expect(screenForBuildStatus('canceled')).toBe('overview');
   });
 });
 

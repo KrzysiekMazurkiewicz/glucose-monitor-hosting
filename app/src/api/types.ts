@@ -1769,7 +1769,7 @@ export interface AdminBuildsDto {
   runner: { name: string; state: 'working' | 'idle' | 'off'; current: { subdomain: string; version: string; stage: AapsBuildStage; progress: number; cpuPct: number; ramGb: number; ramTotalGb: number; etaMin: number } | null };
   queue: { position: number; subdomain: string; email: string; version: string; etaMin: number }[];
   stats: { queued: number; today: number; avgMin: number | null; errorsToday: number; lastError: string | null };
-  recent: { id: string; at: Iso; subdomain: string; email: string; version: string; status: AapsStoredBuildStatus; durationMin: number | null; error?: { code: string | null; message: string | null; ref: string | null } | null }[];
+  recent: { id: string; at: Iso; subdomain: string; email: string; version: string; status: AapsBuildStatus; durationMin: number | null; error?: { code: string | null; message: string | null; ref: string | null } | null }[];
 }
 
 /** GET /v1/admin/aaps/builds/{id} – what went wrong: error, stage log and the host build.log tail (masked) */
@@ -1779,7 +1779,7 @@ export interface AdminBuildDetailDto {
   subdomain: string;
   email: string;
   version: string;
-  status: AapsStoredBuildStatus;
+  status: AapsBuildStatus;
   stage: string | null;
   attempts: number;
   sourceCommit: string | null;

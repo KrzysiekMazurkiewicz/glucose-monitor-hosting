@@ -22,7 +22,7 @@ import { useAsync } from '@/lib/async';
 import { formatDate, formatDateTime } from '@/lib/format';
 import { formatWait } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
-import { hasBuildableVersion, isAapsVersionUnavailable, isBuilderAvailable, newestBuildableStable, versionUnavailableDetail, waitingStatusLines } from './aapsAvailability';
+import { buildStatusLabel, hasBuildableVersion, isAapsVersionUnavailable, isBuilderAvailable, newestBuildableStable, screenForBuildStatus, versionUnavailableDetail, waitingStatusLines } from './aapsAvailability';
 import { aapsText, type AapsText } from './aapsText';
 import { useAccountMe } from './hooks';
 import { ago, personName } from './model';
@@ -52,7 +52,7 @@ const mono = "font-['JetBrains_Mono',ui-monospace,monospace]";
 /** what the screen shows when the user has not picked a sub-view */
 export function derivedView(s: AapsStateDto, now: number): View {
   if (!s.eligible) return 'gate';
-  if (s.active) return s.active.status === 'waiting_resources' ? 'waiting' : s.active.status === 'queued' ? 'queue' : 'building';
+  if (s.active) return screenForBuildStatus(s.active.status);
   const fin = (b: AapsBuildDto | null) => (b?.finishedAt ? Date.parse(b.finishedAt) : 0);
   if (s.last?.status === 'error' && now - fin(s.last) < RECENT && fin(s.last) >= fin(s.lastDone)) return 'error';
   if (s.lastDone && now - fin(s.lastDone) < RECENT && s.last?.id === s.lastDone.id) return 'done';
@@ -133,13 +133,25 @@ function Logs({ build, className }: { build: AapsBuildDto; className?: string })
 
 const STAGES = ['queued', 'fetch', 'compile', 'sign', 'done'] as const;
 
+function stageMark(status: AapsBuildDto['status']): 'failed' | 'done' | 'open' {
+  switch (status) {
+    case 'error': return 'failed';
+    case 'done': return 'done';
+    case 'queued':
+    case 'waiting_resources':
+    case 'building':
+    case 'canceled': return 'open';
+    default: return status satisfies never;
+  }
+}
+
 function StageList({ build, T, compact }: { build: AapsBuildDto; T: AapsText; compact?: boolean }) {
   const at = STAGES.indexOf(build.stage);
-  const failed = build.status === 'error';
+  const mark = stageMark(build.status);
   return (
     <ol className="m-0 flex list-none flex-col p-0" data-testid="aaps-stages">
       {STAGES.map((st, i) => {
-        const state = failed ? (i < at ? 'done' : i === at ? 'fail' : 'todo') : build.status === 'done' || i < at ? 'done' : i === at ? 'on' : 'todo';
+        const state = mark === 'failed' ? (i < at ? 'done' : i === at ? 'fail' : 'todo') : mark === 'done' || i < at ? 'done' : i === at ? 'on' : 'todo';
         const detail = fill(T.stageDetail[st], { m: build.waitedMin ?? 0, tag: build.source?.tag ?? build.version, commit: build.source?.commit ?? '…', key: build.keyName });
         return (
           <li key={st} className={cn('flex gap-3.5', compact ? 'items-center py-[9px]' : 'py-2.5')}>
@@ -922,10 +934,42 @@ function ErrorView({ b, T, go }: { b: AapsBuildDto; T: AapsText; go: (l: Local) 
   );
 }
 
+const HISTORY_TONE = {
+  queued: 'info',
+  waiting_resources: 'warn',
+  building: 'info',
+  done: 'ok',
+  error: 'bad',
+  canceled: 'muted',
+} as const satisfies Record<AapsBuildDto['status'], 'ok' | 'warn' | 'bad' | 'info' | 'muted'>;
+
+function historyDetail(b: AapsBuildDto, fileIds: Set<string>, T: AapsText, lang: string): string {
+  switch (b.status) {
+    case 'done': return fileIds.has(b.id) && b.file ? fill(T.hDone, { mb: b.file.sizeMb + 1, date: formatDate(b.file.expiresAt, lang) }) : T.hDoneGone;
+    case 'error': return `${(b.error && T.errorCodes[b.error.code]?.h) || b.error?.message || ''}${b.error && !b.error.countsToLimit ? T.hErrorFree : ''}`;
+    case 'canceled': return T.hCanceled;
+    case 'waiting_resources': return T.status.waiting_resources;
+    case 'queued':
+    case 'building': return fill(T.hRunning, { v: b.version, p: b.progress });
+    default: return b.status satisfies never;
+  }
+}
+
+function historyShowsLogs(status: AapsBuildDto['status']): boolean {
+  switch (status) {
+    case 'error': return true;
+    case 'queued':
+    case 'waiting_resources':
+    case 'building':
+    case 'done':
+    case 'canceled': return false;
+    default: return status satisfies never;
+  }
+}
+
 function History({ s, subId, name, T, lang, go }: { s: AapsStateDto; subId: string; name: string; T: AapsText; lang: string; go: (l: Local) => void }) {
   const api = useApi();
   const builds = useAsync<AapsBuildDto[]>((signal) => api.listAapsBuilds(subId, { signal }), [api, subId]);
-  const tone = { done: 'ok', error: 'bad', canceled: 'muted', queued: 'info', waiting_resources: 'warn', building: 'info' } as const;
   const fileIds = new Set(s.files.map((f) => f.buildId));
   return (
     <section className={cn(card, 'overflow-hidden')} data-testid="aaps-history">
@@ -939,20 +983,14 @@ function History({ s, subId, name, T, lang, go }: { s: AapsStateDto; subId: stri
       <ul className="m-0 list-none p-0">
         {builds.data?.map((b) => {
           const hasFile = b.status === 'done' && fileIds.has(b.id);
-          const det =
-            b.status === 'done' ? (hasFile && b.file ? fill(T.hDone, { mb: b.file.sizeMb + 1, date: formatDate(b.file.expiresAt, lang) }) : T.hDoneGone)
-            : b.status === 'error' ? `${(b.error && T.errorCodes[b.error.code]?.h) || b.error?.message || ''}${b.error && !b.error.countsToLimit ? T.hErrorFree : ''}`
-            : b.status === 'canceled' ? T.hCanceled
-            : b.status === 'waiting_resources' ? T.status.waiting_resources
-            : fill(T.hRunning, { v: b.version, p: b.progress });
           return (
             <li key={b.id} className="flex flex-wrap items-center gap-3.5 border-t border-border px-[22px] py-3.5" data-testid="aaps-history-row">
               <span className="w-[140px] text-[0.8rem] tabular-nums text-muted">{formatDateTime(b.createdAt, lang)}</span>
               <span className="w-[70px] text-[0.94rem] font-extrabold">{b.version}</span>
-              <Pill tone={tone[b.status]}>{T.status[b.status]}</Pill>
-              <span className="flex-[1_1_140px] text-[0.8rem] text-muted">{det}</span>
+              <Pill tone={HISTORY_TONE[b.status]}>{buildStatusLabel(T.status, b.status)}</Pill>
+              <span className="flex-[1_1_140px] text-[0.8rem] text-muted">{historyDetail(b, fileIds, T, lang)}</span>
               {hasFile ? <button type="button" onClick={() => go({ k: 'done', buildId: b.id })} className="ml-auto h-[34px] rounded-[9px] border border-border bg-surface px-3 text-[0.8rem] font-semibold">{T.hDownload}</button> : null}
-              {b.status === 'error' ? <button type="button" onClick={() => go({ k: 'error', buildId: b.id })} className="ml-auto h-[34px] rounded-[9px] border border-border bg-surface px-3 text-[0.8rem] font-semibold">{T.hLogs}</button> : null}
+              {historyShowsLogs(b.status) ? <button type="button" onClick={() => go({ k: 'error', buildId: b.id })} className="ml-auto h-[34px] rounded-[9px] border border-border bg-surface px-3 text-[0.8rem] font-semibold">{T.hLogs}</button> : null}
             </li>
           );
         })}
@@ -1165,8 +1203,16 @@ function pillOf(s: AapsStateDto | undefined, T: AapsText): { label: string; line
   if (!s) return { label: '…', line: '', tone: 'muted' };
   if (!s.eligible) return { label: T.pill.na, line: fill(T.pill.naLine, { therapy: s.therapy ?? '—' }), tone: 'muted' };
   if (s.active) {
-    if (s.active.status === 'waiting_resources') return { label: T.pill.waiting, line: `AAPS ${s.active.version}`, tone: 'warn' };
-    return s.active.status === 'queued' ? { label: T.pill.queued, line: `AAPS ${s.active.version}`, tone: 'info' } : { label: T.pill.building, line: fill(T.pill.buildingLine, { v: s.active.version, p: s.active.progress }), tone: 'info' };
+    const b = s.active;
+    switch (b.status) {
+      case 'waiting_resources': return { label: T.pill.waiting, line: `AAPS ${b.version}`, tone: 'warn' };
+      case 'queued': return { label: T.pill.queued, line: `AAPS ${b.version}`, tone: 'info' };
+      case 'building': return { label: T.pill.building, line: fill(T.pill.buildingLine, { v: b.version, p: b.progress }), tone: 'info' };
+      case 'done': return { label: T.pill.ready, line: `AAPS ${b.version}`, tone: 'ok' };
+      case 'error': return { label: T.pill.error, line: `AAPS ${b.version}`, tone: 'bad' };
+      case 'canceled': return { label: T.status.canceled, line: `AAPS ${b.version}`, tone: 'muted' };
+      default: return b.status satisfies never;
+    }
   }
   const have = s.installed?.version ?? s.lastDone?.version;
   if (have && s.latest && have !== s.latest.version) return { label: T.pill.update, line: fill(T.pill.updateLine, { from: have, to: s.latest.version }), tone: 'warn' };
@@ -1232,7 +1278,7 @@ export function AapsPage() {
     else setLocal(l);
     window.scrollTo?.(0, 0);
   };
-  const view: View = !s ? 'empty' : !s.eligible ? 'gate' : s.active && (!local || local.k === 'wizard') ? (s.active.status === 'waiting_resources' ? 'waiting' : s.active.status === 'queued' ? 'queue' : 'building') : local?.k ?? derivedView(s, now);
+  const view: View = !s ? 'empty' : !s.eligible ? 'gate' : s.active && (!local || local.k === 'wizard') ? screenForBuildStatus(s.active.status) : local?.k ?? derivedView(s, now);
   const buildFor = (id?: string): AapsBuildDto | null => (!s ? null : id ? [s.lastDone, s.last].find((b) => b?.id === id) ?? null : view === 'error' ? s.last : s.lastDone);
   // an older build (from the history) is not in the state: fetch it
   const wantId = local?.buildId;

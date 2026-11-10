@@ -1,5 +1,32 @@
-import type { ProblemDetails } from '@/api/types';
+import type { AapsBuildStatus, ProblemDetails } from '@/api/types';
 import { fill } from './text';
+
+/** Where an active build is shown. `waiting_resources` is never the building screen. */
+export type BuildScreen = 'queue' | 'waiting' | 'building' | 'done' | 'error' | 'overview';
+
+export function screenForBuildStatus(status: AapsBuildStatus): BuildScreen {
+  switch (status) {
+    case 'queued': return 'queue';
+    case 'waiting_resources': return 'waiting';
+    case 'building': return 'building';
+    case 'done': return 'done';
+    case 'error': return 'error';
+    case 'canceled': return 'overview';
+    default: return status satisfies never;
+  }
+}
+
+export function buildStatusLabel(labels: Record<AapsBuildStatus, string>, status: AapsBuildStatus): string {
+  switch (status) {
+    case 'queued': return labels.queued;
+    case 'waiting_resources': return labels.waiting_resources;
+    case 'building': return labels.building;
+    case 'done': return labels.done;
+    case 'error': return labels.error;
+    case 'canceled': return labels.canceled;
+    default: return status satisfies never;
+  }
+}
 
 /** Clock for `nextAttemptAt`. The API sends UTC; the screen always shows Europe/Warsaw, 24 h, never the browser zone. */
 export const AAPS_ATTEMPT_TIME_ZONE = 'Europe/Warsaw';
