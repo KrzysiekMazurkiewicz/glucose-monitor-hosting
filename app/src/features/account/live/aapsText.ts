@@ -193,10 +193,11 @@ const pl = {
   noBuilderH: 'Budowanie chwilowo niedostępne',
   noBuilderP: 'Żadna wersja AAPS nie ma teraz obrazu budującego na serwerze. Gdy obraz będzie gotowy, wersja pojawi się tutaj sama.',
   phoneNoImage: 'Dla tego Androida nie ma teraz wersji, którą da się zbudować.',
-  // waiting_resources (polled with the build; time is Europe/Warsaw, 24 h)
-  waitLead: 'Czeka na wolne zasoby serwera.',
-  waitNext: 'Następna próba o {time}.',
-  waitAttempt: 'próba {n}.',
+  // waiting_resources: headline, then the reason, then the next attempt (Europe/Warsaw, 24 h)
+  waitLead: 'Czeka na wolne zasoby serwera',
+  waitReasonLine: 'Powód: {reason}.',
+  waitNext: 'Następna próba o {time}',
+  waitAttempt: '(próba {n})',
   waitReason: {
     insufficient_memory: 'za mało wolnej pamięci na serwerze',
     outside_build_window: 'poza oknem budowania',
@@ -477,9 +478,10 @@ const en: AapsText = {
   noBuilderH: 'Building is temporarily unavailable',
   noBuilderP: 'No AAPS version has a builder image on the server right now. When an image is ready, the version shows up here on its own.',
   phoneNoImage: 'No buildable version is available for this Android right now.',
-  waitLead: 'Waiting for free server resources.',
-  waitNext: 'Next attempt at {time}.',
-  waitAttempt: 'attempt {n}.',
+  waitLead: 'Waiting for free server resources',
+  waitReasonLine: 'Reason: {reason}.',
+  waitNext: 'Next attempt at {time}',
+  waitAttempt: '(attempt {n})',
   waitReason: {
     insufficient_memory: 'not enough free memory on the server',
     outside_build_window: 'outside the build window',
@@ -746,9 +748,10 @@ const de: AapsText = {
   noBuilderH: 'Das Bauen ist vorübergehend nicht möglich',
   noBuilderP: 'Für keine AAPS-Version gibt es gerade ein Builder-Image auf dem Server. Sobald eines bereit ist, erscheint die Version hier von selbst.',
   phoneNoImage: 'Für dieses Android gibt es gerade keine Version, die sich bauen lässt.',
-  waitLead: 'Wartet auf freie Serverressourcen.',
-  waitNext: 'Nächster Versuch um {time}.',
-  waitAttempt: 'Versuch {n}.',
+  waitLead: 'Wartet auf freie Serverressourcen',
+  waitReasonLine: 'Grund: {reason}.',
+  waitNext: 'Nächster Versuch um {time}',
+  waitAttempt: '(Versuch {n})',
   waitReason: {
     insufficient_memory: 'zu wenig freier Speicher auf dem Server',
     outside_build_window: 'außerhalb des Build-Fensters',

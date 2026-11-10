@@ -22,7 +22,7 @@ import { useAsync } from '@/lib/async';
 import { formatDate, formatDateTime } from '@/lib/format';
 import { formatWait } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
-import { hasBuildableVersion, isAapsVersionUnavailable, isBuilderAvailable, newestBuildableStable, versionUnavailableDetail, waitingStatusText } from './aapsAvailability';
+import { hasBuildableVersion, isAapsVersionUnavailable, isBuilderAvailable, newestBuildableStable, versionUnavailableDetail, waitingStatusLines } from './aapsAvailability';
 import { aapsText, type AapsText } from './aapsText';
 import { useAccountMe } from './hooks';
 import { ago, personName } from './model';
@@ -658,11 +658,15 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
 }
 
 function Waiting({ b, T, lang, onCancel }: { b: AapsBuildDto; T: AapsText; lang: string; onCancel: () => void }) {
-  const text = waitingStatusText(b, { lead: T.waitLead, next: T.waitNext, attempt: T.waitAttempt, reason: T.waitReason }, lang);
+  const lines = waitingStatusLines(b, { lead: T.waitLead, reasonLine: T.waitReasonLine, next: T.waitNext, attempt: T.waitAttempt, reason: T.waitReason }, lang);
   return (
     <section className={cn(card, 'gap-4 p-5 sm:p-[26px]')} data-testid="aaps-waiting">
       <Banner tone="warn" role="status" aria-live="polite" aria-atomic="true" data-testid="aaps-waiting-status" className="mb-0!">
-        <p className="m-0 text-[1.02rem] font-extrabold leading-snug text-pretty text-foreground sm:text-[1.15rem]">{text}</p>
+        <div className="flex flex-col gap-1.5">
+          <p className="m-0 text-[1.05rem] font-extrabold leading-snug text-pretty text-foreground sm:text-[1.15rem]" data-testid="aaps-waiting-lead">{lines.lead}</p>
+          {lines.reason ? <p className="m-0 text-[0.94rem] font-semibold leading-relaxed text-foreground" data-testid="aaps-waiting-reason">{lines.reason}</p> : null}
+          {lines.next ? <p className="m-0 text-[0.94rem] leading-relaxed text-foreground" data-testid="aaps-waiting-next">{lines.next}</p> : null}
+        </div>
       </Banner>
       {b.queue ? <p className="m-0 text-[0.875rem] leading-relaxed text-muted">{b.queue.position}. {T.inQueue}</p> : null}
       <div className="flex flex-wrap gap-2.5">

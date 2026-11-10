@@ -7,7 +7,7 @@ import { seedCustomer } from '@/api/mock/seed';
 import type { AapsBuildDto, AapsStateDto, AapsVersionDto, AapsVersionsDto } from '@/api/types';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 import { derivedView } from './AapsPage';
-import { formatWarsawClock, waitingStatusText } from './aapsAvailability';
+import { formatWarsawClock, waitingStatusLines, type WaitingCopy } from './aapsAvailability';
 import { aapsText } from './aapsText';
 
 afterEach(() => vi.restoreAllMocks());
@@ -43,19 +43,50 @@ async function toSummary(user: ReturnType<typeof userEvent.setup>, wiz: HTMLElem
   await within(wiz).findByTestId('aaps-summary');
 }
 
+function waitCopy(lang: 'pl' | 'en' | 'de'): WaitingCopy {
+  const T = aapsText(lang);
+  return { lead: T.waitLead, reasonLine: T.waitReasonLine, next: T.waitNext, attempt: T.waitAttempt, reason: T.waitReason };
+}
+
 describe('formatWarsawClock', () => {
   it('formats a fixed UTC instant in Europe/Warsaw, winter and summer, independent of the machine zone', () => {
     expect(formatWarsawClock(WINTER, 'pl')).toBe('23:45');
     expect(formatWarsawClock(SUMMER, 'pl')).toBe('14:05');
     expect(formatWarsawClock('not-a-date', 'pl')).toBeNull();
-    const T = aapsText('pl');
-    const copy = { lead: T.waitLead, next: T.waitNext, attempt: T.waitAttempt, reason: T.waitReason };
-    expect(waitingStatusText({ nextAttemptAt: WINTER, attemptCount: 2, waitReason: 'insufficient_memory' }, copy, 'pl')).toBe(
-      'Czeka na wolne zasoby serwera. Następna próba o 23:45. próba 2. za mało wolnej pamięci na serwerze',
-    );
-    expect(waitingStatusText({ nextAttemptAt: null, attemptCount: 0, waitReason: 'outside_build_window' }, copy, 'pl')).toBe(
-      'Czeka na wolne zasoby serwera. poza oknem budowania',
-    );
+  });
+
+  it('builds a headline, a reason line, and a next-attempt line; drops the clock or the attempt when they are empty', () => {
+    const pl = waitCopy('pl');
+    expect(waitingStatusLines({ nextAttemptAt: WINTER, attemptCount: 2, waitReason: 'insufficient_memory' }, pl, 'pl')).toEqual({
+      lead: 'Czeka na wolne zasoby serwera',
+      reason: 'Powód: za mało wolnej pamięci na serwerze.',
+      next: 'Następna próba o 23:45 (próba 2).',
+    });
+    expect(waitingStatusLines({ nextAttemptAt: WINTER, attemptCount: 0, waitReason: 'insufficient_memory' }, pl, 'pl').next).toBe('Następna próba o 23:45.');
+    expect(waitingStatusLines({ nextAttemptAt: null, attemptCount: 4, waitReason: 'outside_build_window' }, pl, 'pl')).toEqual({
+      lead: 'Czeka na wolne zasoby serwera',
+      reason: 'Powód: poza oknem budowania.',
+      next: '(próba 4).',
+    });
+    expect(waitingStatusLines({ nextAttemptAt: null, attemptCount: 0, waitReason: 'outside_build_window' }, pl, 'pl').next).toBeNull();
+    expect(waitingStatusLines({ nextAttemptAt: null, attemptCount: 0, waitReason: null }, pl, 'pl')).toEqual({
+      lead: 'Czeka na wolne zasoby serwera',
+      reason: null,
+      next: null,
+    });
+
+    const en = waitCopy('en');
+    expect(waitingStatusLines({ nextAttemptAt: WINTER, attemptCount: 2, waitReason: 'insufficient_memory' }, en, 'en')).toEqual({
+      lead: 'Waiting for free server resources',
+      reason: 'Reason: not enough free memory on the server.',
+      next: 'Next attempt at 23:45 (attempt 2).',
+    });
+    const de = waitCopy('de');
+    expect(waitingStatusLines({ nextAttemptAt: WINTER, attemptCount: 2, waitReason: 'outside_build_window' }, de, 'de')).toEqual({
+      lead: 'Wartet auf freie Serverressourcen',
+      reason: 'Grund: außerhalb des Build-Fensters.',
+      next: 'Nächster Versuch um 23:45 (Versuch 2).',
+    });
   });
 });
 
@@ -129,7 +160,9 @@ describe('AAPS – waiting_resources', () => {
     const status = await screen.findByTestId('aaps-waiting-status');
     expect(status).toHaveAttribute('role', 'status');
     expect(status).toHaveAttribute('aria-live', 'polite');
-    expect(status).toHaveTextContent('Czeka na wolne zasoby serwera. Następna próba o 23:45. próba 2. za mało wolnej pamięci na serwerze');
+    expect(within(status).getByTestId('aaps-waiting-lead')).toHaveTextContent('Czeka na wolne zasoby serwera');
+    expect(within(status).getByTestId('aaps-waiting-reason')).toHaveTextContent('Powód: za mało wolnej pamięci na serwerze.');
+    expect(within(status).getByTestId('aaps-waiting-next')).toHaveTextContent('Następna próba o 23:45 (próba 2).');
     expect(status).not.toHaveTextContent('22:45');
   });
 
@@ -159,7 +192,9 @@ describe('AAPS – waiting_resources', () => {
       attemptCount: 4,
     }));
     const status = await screen.findByTestId('aaps-waiting-status');
-    expect(status).toHaveTextContent('Czeka na wolne zasoby serwera. próba 4. poza oknem budowania');
+    expect(within(status).getByTestId('aaps-waiting-lead')).toHaveTextContent('Czeka na wolne zasoby serwera');
+    expect(within(status).getByTestId('aaps-waiting-reason')).toHaveTextContent('Powód: poza oknem budowania.');
+    expect(within(status).getByTestId('aaps-waiting-next')).toHaveTextContent('(próba 4).');
     expect(status).not.toHaveTextContent('Następna próba');
     expect(status.textContent ?? '').not.toMatch(/\d{2}:\d{2}/);
   });

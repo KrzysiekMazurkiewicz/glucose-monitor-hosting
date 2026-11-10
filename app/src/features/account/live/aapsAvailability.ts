@@ -7,13 +7,23 @@ export const AAPS_ATTEMPT_TIME_ZONE = 'Europe/Warsaw';
 export type AapsWaitReason = 'insufficient_memory' | 'outside_build_window';
 
 export interface WaitingCopy {
-  /** „Czeka na wolne zasoby serwera.” */
+  /** Headline, without a trailing period: „Czeka na wolne zasoby serwera”. */
   lead: string;
-  /** „Następna próba o {time}.” */
+  /** „Powód: {reason}.” `{reason}` is the phrase below, without its own period. */
+  reasonLine: string;
+  /** „Następna próba o {time}” — the composer adds the period, and the attempt in parentheses when there is one. */
   next: string;
-  /** „próba {n}.” Shown only when `attemptCount` is 1 or more (`0` means the host has not retried yet). */
+  /** „(próba {n})”. Omitted when `attemptCount` is 0. */
   attempt: string;
   reason: Record<AapsWaitReason, string>;
+}
+
+export interface WaitingStatusLines {
+  lead: string;
+  /** null when the build has no `waitReason` */
+  reason: string | null;
+  /** null when there is no clock and no attempt to report */
+  next: string | null;
 }
 
 /**
@@ -52,24 +62,26 @@ export function formatWarsawClock(iso: string, locale: string): string | null {
 }
 
 /**
- * One stable sentence for the live region. It depends only on the build fields, so a 10 s poll that
- * returns the same wait does not change the string and is not announced again.
+ * Three lines for the live region: headline, reason, then the next attempt.
+ * The clock is omitted when `nextAttemptAt` is null or unparseable. „(próba N)” is omitted when
+ * `attemptCount` is 0. The lines depend only on the build fields, so a 10 s poll that returns the
+ * same wait does not change them and is not announced again.
  */
-export function waitingStatusText(
+export function waitingStatusLines(
   build: { nextAttemptAt?: string | null; attemptCount?: number; waitReason?: AapsWaitReason | null },
   copy: WaitingCopy,
   locale: string,
-): string {
-  const parts: string[] = [copy.lead];
-  if (build.nextAttemptAt) {
-    const time = formatWarsawClock(build.nextAttemptAt, locale);
-    if (time) parts.push(fill(copy.next, { time }));
-  }
-  if (typeof build.attemptCount === 'number' && Number.isFinite(build.attemptCount) && build.attemptCount >= 1) {
-    parts.push(fill(copy.attempt, { n: build.attemptCount }));
-  }
-  if (build.waitReason) parts.push(copy.reason[build.waitReason]);
-  return parts.join(' ');
+): WaitingStatusLines {
+  const reason = build.waitReason ? fill(copy.reasonLine, { reason: copy.reason[build.waitReason] }) : null;
+  const time = build.nextAttemptAt ? formatWarsawClock(build.nextAttemptAt, locale) : null;
+  const attempt = typeof build.attemptCount === 'number' && Number.isFinite(build.attemptCount) && build.attemptCount >= 1
+    ? fill(copy.attempt, { n: build.attemptCount })
+    : null;
+  let next: string | null = null;
+  if (time && attempt) next = `${fill(copy.next, { time })} ${attempt}.`;
+  else if (time) next = `${fill(copy.next, { time })}.`;
+  else if (attempt) next = `${attempt}.`;
+  return { lead: copy.lead, reason, next };
 }
 
 /** The detail the 409 alert shows. A blank `detail` falls back to `title` so the alert is never empty. */
