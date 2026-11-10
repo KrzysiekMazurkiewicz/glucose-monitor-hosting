@@ -15,8 +15,8 @@ import { effectiveAdminLimits } from '../admin-limits.js';
 import { buildPkcs12, generateKeystore, KeystoreError, parseKeystore } from './keystore.js';
 import { loadQueueModel, type QueueModel } from './queue-model.js';
 import { getBuildWindow, nextWindowStartIso, windowDto } from './settings.js';
-import { isInWindow } from './window.js';
-import { ACTIVE, type AapsBuildDto, type AapsDownloadDto, type AapsFileDto, type AapsKeyDto, type BuildRow, type LogLine } from './types.js';
+import { isInWindow, nextWindowOpening } from './window.js';
+import { ACTIVE, type AapsBuildDto, type AapsDownloadDto, type AapsFileDto, type AapsKeyDto, type ApiBuildStatus, type BuildRow, type LogLine, type WaitReason } from './types.js';
 import { listVersions, resolveAllowedVersion, versionFitsPhone, type AapsVersionsDto } from './versions.js';
 import { isIanaZone, localParts, localToUtc } from './window.js';
 import { VaultError } from './vault.js';
@@ -109,9 +109,24 @@ function progressOf(row: BuildRow, model: QueueModel | null, now: Date): number 
   return Math.max(10, Math.min(90, Math.round(10 + (el / med) * 80)));
 }
 
+/** Widok dla strony. Baza zostaje przy `queued` (dyspozytor); odpowiedź mówi, na co zlecenie czeka. */
+function resourceWait(ctx: Ctx, row: BuildRow, model: QueueModel | null, now: Date): { status: ApiBuildStatus; waitReason: WaitReason; nextAttemptAt: string | null } {
+  if (row.status !== 'queued') return { status: row.status, waitReason: null, nextAttemptAt: null };
+  if (row.wait_reason === 'insufficient_memory' && row.not_before.getTime() > now.getTime()) {
+    return { status: 'waiting_resources', waitReason: 'insufficient_memory', nextAttemptAt: row.not_before.toISOString() };
+  }
+  const window = model?.window;
+  if (window && !isInWindow(window, now)) {
+    const next = nextWindowOpening(window, now);
+    return { status: 'waiting_resources', waitReason: 'outside_build_window', nextAttemptAt: next ? next.toISOString() : null };
+  }
+  return { status: 'queued', waitReason: null, nextAttemptAt: null };
+}
+
 export function buildDto(ctx: Ctx, row: BuildRow, model: QueueModel | null): AapsBuildDto {
   const now = ctx.clock.now();
   const cfg = ctx.config.aaps;
+  const wait = resourceWait(ctx, row, model, now);
   let queue: AapsBuildDto['queue'] = null;
   let etaFinish: Date | null = null;
   if (row.status === 'queued' && model) {
@@ -126,8 +141,9 @@ export function buildDto(ctx: Ctx, row: BuildRow, model: QueueModel | null): Aap
   const fileAlive = row.status === 'done' && row.file_name && !row.file_deleted_at && row.file_expires_at && row.file_expires_at > now;
   return {
     id: row.id, subscriptionId: row.subscription_id, version: row.version, variant: row.variant, keyId: row.key_id, keyName: row.key_name,
-    status: row.status, stage: row.stage, progress: progressOf(row, model, now),
+    status: wait.status, stage: row.stage, progress: progressOf(row, model, now),
     createdAt: row.created_at.toISOString(), startedAt: iso(row.started_at), finishedAt: iso(row.finished_at),
+    waitReason: wait.waitReason, nextAttemptAt: wait.nextAttemptAt, attemptCount: row.attempts,
     queue, etaFinishAt: iso(etaFinish),
     waitedMin: row.started_at ? Math.max(0, Math.floor((row.started_at.getTime() - row.created_at.getTime()) / 60_000)) : null,
     source: row.source_commit ? { repo: cfg.repo, tag: row.version, commit: row.source_commit.slice(0, 8), url: `https://github.com/${cfg.repo}/tree/${encodeURIComponent(row.version)}` } : null,
@@ -312,6 +328,9 @@ export async function createBuild(ctx: Ctx, accountId: string, input: CreateBuil
   });
   if (!allowed) throw new ProblemError(400, 'version_not_allowed', 'This version is not on the list of allowed versions');
   if (!versionFitsPhone(input.android, allowed)) throw validation('android', 'This AAPS version does not install on the selected Android');
+  if (!allowed.builderAvailable) {
+    throw new ProblemError(409, 'aaps-version-unavailable', `Dla wersji AAPS ${allowed.version} nie ma obrazu buildera. Zlecenie nie zostało dodane do kolejki.`);
+  }
   const key = await loadOwnedKey(ctx.db, accountId, input.keyId);
   if (key.subscription_id !== p.sub.id) throw new ProblemError(404, 'aaps_key_not_found', 'No such key');
 

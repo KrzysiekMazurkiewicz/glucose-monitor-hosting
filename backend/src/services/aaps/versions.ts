@@ -3,7 +3,7 @@
  * Lista dozwolonych = tagi `X.Y.Z[.W]` >= AAPS_MIN_VERSION plus przypięte wersje starszego Androida (LEGACY_AAPS_LINES); najnowszy z linii bieżącej = stable, reszta old; tagi testowe (`X.Y.Z-rc1`) tylko za flagą. Cache w bazie (TTL),
  * przy awarii GitHuba serwujemy ostatnią znaną listę.
  */
-import { DEFAULT_BRAND, productUserAgent } from '../../config.js';
+import { DEFAULT_BRAND, productUserAgent, type AapsBuilderImage } from '../../config.js';
 import type { Ctx } from '../../ctx.js';
 import { ProblemError } from '../errors.js';
 import { getSetting, putSetting } from './settings.js';
@@ -90,8 +90,28 @@ export class FakeVersionSource implements VersionSource {
 interface Cache { fetchedAt: string; tags: RawTag[] }
 interface RefreshState { lastManualAt: string | null }
 
-export interface AapsVersionDto { version: string; channel: 'stable' | 'old' | 'test'; releasedAt: string | null; note: string; minAndroid: number }
+export interface AapsVersionDto {
+  version: string; channel: 'stable' | 'old' | 'test'; releasedAt: string | null; note: string; minAndroid: number;
+  builderAvailable: boolean; unavailableReason: 'no_builder_image' | null;
+}
 export interface AapsVersionsDto { fetchedAt: string; versions: AapsVersionDto[] }
+
+/** Najdłuższy prefiks z mapy, który pokrywa tag (`3.4` pokrywa `3.4.2.0` i `3.4.3.0-rc1`, nie pokrywa `3.40.0`). */
+export function builderImageFor(version: string, images: readonly AapsBuilderImage[]): AapsBuilderImage | null {
+  let best: AapsBuilderImage | null = null;
+  for (const img of images) {
+    if (version === img.prefix || version.startsWith(`${img.prefix}.`) || version.startsWith(`${img.prefix}-`)) {
+      if (!best || img.prefix.length > best.prefix.length) best = img;
+    }
+  }
+  return best;
+}
+
+function availability(version: string, images: readonly AapsBuilderImage[]): Pick<AapsVersionDto, 'builderAvailable' | 'unavailableReason'> {
+  return builderImageFor(version, images)
+    ? { builderAvailable: true, unavailableReason: null }
+    : { builderAvailable: false, unavailableReason: 'no_builder_image' };
+}
 
 function present(ctx: Ctx, c: Cache): AapsVersionsDto {
   const cfg = ctx.config.aaps;
@@ -100,11 +120,11 @@ function present(ctx: Ctx, c: Cache): AapsVersionsDto {
   const legacyOf = (tag: string) => LEGACY_AAPS_LINES.find((l) => l.version === tag);
   const dto = (t: RawTag, channel: AapsVersionDto['channel']): AapsVersionDto => {
     const legacy = legacyOf(t.tag);
-    return { version: t.tag, channel, releasedAt: t.releasedAt, note: t.note || legacy?.note || '', minAndroid: legacy?.minAndroid ?? MODERN_ANDROID };
+    return { version: t.tag, channel, releasedAt: t.releasedAt, note: t.note || legacy?.note || '', minAndroid: legacy?.minAndroid ?? MODERN_ANDROID, ...availability(t.tag, cfg.builderImages) };
   };
   const shown = new Set([...rel, ...tests].map((t) => t.tag));
   const pinned: AapsVersionDto[] = LEGACY_AAPS_LINES.filter((l) => !shown.has(l.version)).map((l) => ({
-    version: l.version, channel: 'old', releasedAt: null, note: l.note, minAndroid: l.minAndroid,
+    version: l.version, channel: 'old', releasedAt: null, note: l.note, minAndroid: l.minAndroid, ...availability(l.version, cfg.builderImages),
   }));
   return { fetchedAt: c.fetchedAt, versions: [...rel.map((t, i) => dto(t, i === 0 ? 'stable' : 'old')), ...tests.map((t) => dto(t, 'test')), ...pinned] };
 }

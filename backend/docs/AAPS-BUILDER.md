@@ -36,7 +36,7 @@ $AAPS_KEY_DIR/<build_id>/  (0700) NA TMPFS (np. /run/gh-aaps-keys): jednorazowy 
 {"build_id":"<uuid>","account_id":"<uuid>","tag":"3.4.2.0","repo":"nightscout/AndroidAPS"}
 ```
 
-Tylko te cztery pola. `tag` jest walidowany (`^\d+\.\d+\.\d+(\.\d+)?([-.][0-9A-Za-z.]+)?$`) i pochodzi z naszej listy wersji, nigdy od klienta wprost. Lista to tagi `>= AAPS_MIN_VERSION` (domyślnie 3.4.2.0, Android 12+) oraz cztery przypięte tagi ze [release notes AAPS](https://androidaps.readthedocs.io/en/latest/Maintenance/ReleaseNotes.html), także gdy nie ma ich w ostatnich 100 tagach GitHuba: Android 11 → `3.3.2.1`, Android 9 i 10 → `3.2.0.4`, Android 8 → `2.8.2.1`, Android 7 → `2.6.2`. Host dostaje sam tag i nie zna telefonu. Starszy tag może nie zbudować się na obecnym Gradle/JVM hosta — API i tak przyjmuje zlecenie. **Zlecenie nie niesie wariantu** (`full`/`client`) – host buduje wariant pełny. Wariant `client` jest za flagą `AAPS_ALLOW_CLIENT_VARIANT=false`; włączaj go dopiero, gdy host go obsługuje (do zlecenia trzeba będzie dopisać pole).
+Tylko te cztery pola. `tag` jest walidowany (`^\d+\.\d+\.\d+(\.\d+)?([-.][0-9A-Za-z.]+)?$`) i pochodzi z naszej listy wersji, nigdy od klienta wprost. Lista to tagi `>= AAPS_MIN_VERSION` (domyślnie 3.4.2.0, Android 12+) oraz cztery przypięte tagi ze [release notes AAPS](https://androidaps.readthedocs.io/en/latest/Maintenance/ReleaseNotes.html), także gdy nie ma ich w ostatnich 100 tagach GitHuba: Android 11 → `3.3.2.1`, Android 9 i 10 → `3.2.0.4`, Android 8 → `2.8.2.1`, Android 7 → `2.6.2`. Host dostaje sam tag i nie zna telefonu. **Obraz buildera** jest osobno, w `AAPS_BUILDER_IMAGES` (lista `prefiks=obraz`, domyślnie `3.4=glucohost-apk-builder:aaps-3.4`). Prefiks `3.4` obejmuje `3.4.2.0` i `3.4.3.0-rc1`. Wersja z listy bez pasującego prefiksu nie wchodzi do kolejki: `POST /v1/me/aaps/builds` zwraca 409 `aaps-version-unavailable`. Żeby budować 4.0, dopisz wpis w tej zmiennej (np. `4.0=glucohost-apk-builder:aaps-4.0`); kod nie ma osobnej gałęzi dla 4.0.0. **Zlecenie nie niesie wariantu** (`full`/`client`) – host buduje wariant pełny. Wariant `client` jest za flagą `AAPS_ALLOW_CLIENT_VARIANT=false`; włączaj go dopiero, gdy host go obsługuje (do zlecenia trzeba będzie dopisać pole).
 
 ## 4. Status `jobs/<id>.status` (zapisuje host)
 
@@ -49,10 +49,10 @@ Pierwsza linia: `<stan> [kod]`, stany: `queued`, `building`, `signing`, `done`, 
 | `building` | etap „kompilacja”; po `AAPS_BUILD_TIMEOUT_MINUTES` API prosi o przerwanie i kończy błędem `aaps_build_timeout` |
 | `signing` | API **raz** zapisuje katalog klucza (patrz niżej); po `AAPS_KEY_WAIT_MINUTES` bez `done` → `aaps_sign_timeout` |
 | `done` | API kończy: weryfikacja i publikacja pliku |
-| `failed 75` | **„spróbuj za chwilę” (za mało RAM)** – to NIE jest błąd: zlecenie wraca do kolejki z backoffem `AAPS_RETRY_BASE_MINUTES × 2^(próba−1)` (maks. 60 min), do `AAPS_RETRY_MAX` prób; po wyczerpaniu błąd `aaps_builder_busy` (nie liczy się do limitu klienta) |
+| `failed 75` | **„spróbuj za chwilę” (za mało RAM)** – to NIE jest błąd: zlecenie wraca do kolejki z backoffem `AAPS_RETRY_BASE_MINUTES × 2^(próba−1)` (maks. 60 min), do `AAPS_RETRY_MAX` prób; po wyczerpaniu błąd `aaps_builder_busy` (nie liczy się do limitu klienta). W bazie status zostaje `queued` (plus `wait_reason=insufficient_memory`, `attempts`, `not_before`). Odpowiedź odpytywana przez stronę (`GET /v1/me/aaps`, `GET /v1/me/aaps/builds/{id}`) pokazuje `status=waiting_resources`, `waitReason=insufficient_memory`, `nextAttemptAt` (ISO 8601 UTC = `not_before`), `attemptCount` |
 | `failed <inny>` | błąd budowania `aaps_build_failed` (nie liczy się do limitu klienta) |
 
-Host zwraca kod 75 z `queue-build.sh` także wtedy, gdy odmawia startu z powodu braku pamięci, i **nie zostawia** wtedy niczego w `apk/…` ani `work/…` (API i tak je sprząta).
+Host zwraca kod 75 z `queue-build.sh` także wtedy, gdy odmawia startu z powodu braku pamięci, i **nie zostawia** wtedy niczego w `apk/…` ani `work/…` (API i tak je sprząta). Format pliku się nie zmienia: pierwsza linia to dokładnie `failed 75` (zapis atomowy, `tmp` + `rename`). Brak podjęcia zlecenia (timeout, bez pliku statusu) wraca do kolejki tak samo, ale **bez** `waitReason=insufficient_memory`. Poza oknem budowania API samo pokazuje `waiting_resources` / `outside_build_window`; host nic wtedy nie zapisuje.
 
 ## 5. Przekazanie klucza (jedyne miejsce, gdzie klucz istnieje jawnie)
 
@@ -112,5 +112,5 @@ Brak osobnego użytkownika w schemacie: „osoba” = subskrypcja (instancja Nig
 ## 9. Różnice względem `PRZEGLAD-APLIKACJI.md`
 
 * Okno budowania jest **zmienne i ustawiane przez admina w panelu** (godziny, dni tygodnia, strefa, wyłączenie = cała doba), a nie stałe nocne; w przeglądzie opisano stałe okno nocne.
-* Kod 75 z hosta to „spróbuj za chwilę” (kolejka z backoffem), nie błąd.
+* Kod 75 z hosta to „spróbuj za chwilę” (kolejka z backoffem), nie błąd. Strona widzi to jako `waiting_resources` / `insufficient_memory`.
 * `503 builder_unavailable` tylko gdy builder jest wyłączony/niedostępny przy tworzeniu klucza lub zlecenia – poza oknem zlecenie normalnie czeka w kolejce (ETA „Start o 02:00”).
