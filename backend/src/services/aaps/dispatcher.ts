@@ -5,6 +5,7 @@
  *  - jedno budowanie naraz (advisory lock + unikalny indeks `aaps_builds_one_building`),
  *  - okno budowania sprawdzane w chwili STARTU zlecenia; zmiana okna nie przerywa trwającego budowania,
  *  - kod 75 hosta (za mało RAM) i brak podjęcia zlecenia = „spróbuj za chwilę”: zlecenie wraca do kolejki z backoffem (limit prób), to NIE jest błąd,
+ *    kod 75 dodatkowo zapisuje wait_reason=insufficient_memory (API: waiting_resources); brak podjęcia tego powodu nie ustawia,
  *  - przy każdym zakończeniu sprzątamy: plik zlecenia, katalog roboczy i katalog klucza; klucz jest odszyfrowywany dopiero na etapie `signing`.
  */
 import { createHash, randomBytes } from 'node:crypto';
@@ -113,7 +114,7 @@ async function fail(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, code: string, me
   const hide = [ctx.aaps!.runner.keyDirBase(), ctx.aaps!.vault.root];
   const diag = { detail: sanitizeLogLine(detail, secrets, hide).slice(0, 500), hostTail: art.tail.map((l) => sanitizeLogLine(l, secrets, hide).slice(0, 400)) };
   await tx.query(
-    `UPDATE aaps_builds SET status='error', finished_at=$2, error_code=$3, error_message=$4, error_ref=$5, counts_to_limit=$6, logs=$7::jsonb, source_commit=COALESCE(source_commit,$8), admin_diag=$9::jsonb WHERE id=$1`,
+    `UPDATE aaps_builds SET status='error', finished_at=$2, error_code=$3, error_message=$4, error_ref=$5, counts_to_limit=$6, logs=$7::jsonb, source_commit=COALESCE(source_commit,$8), admin_diag=$9::jsonb, wait_reason=NULL WHERE id=$1`,
     [row.id, now, code, message, ref, countsToLimit, JSON.stringify(logs), art.commit, JSON.stringify(diag)],
   );
   await audit(tx, now, { actorType: 'system', action: 'aaps.build.error', entityType: 'aaps_build', entityId: row.id, meta: { code, ref, detail: detail.slice(0, 200) } });
@@ -122,8 +123,8 @@ async function fail(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, code: string, me
   await cleanupHost(ctx, row, true, keepJob);
 }
 
-/** kod 75 / brak podjęcia zlecenia: wróć do kolejki z opóźnieniem; po wyczerpaniu prób dopiero błąd (też po naszej stronie) */
-async function retryLater(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, reason: string): Promise<'retried' | 'failed'> {
+/** kod 75 / brak podjęcia zlecenia: wróć do kolejki z opóźnieniem; po wyczerpaniu prób dopiero błąd (też po naszej stronie). Kod 75 zapisuje wait_reason, żeby API pokazało waiting_resources. */
+async function retryLater(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, reason: string, waitReason: 'insufficient_memory' | null): Promise<'retried' | 'failed'> {
   const attempts = row.attempts + 1;
   if (attempts > ctx.config.aaps.retryMax) {
     await fail(ctx, tx, row, now, 'aaps_builder_busy', 'The build server stayed too busy; please try again later', `retry limit reached: ${reason}`);
@@ -133,8 +134,8 @@ async function retryLater(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, reason: st
   const tz = (await getBuildWindow(ctx, tx)).timezone;
   const logs = addLog(row, now, `The build server is busy (${reason}); the build stays in the queue and will be retried after ${hhmm(at, tz)} (attempt ${attempts} of ${ctx.config.aaps.retryMax})`, 'info');
   await tx.query(
-    `UPDATE aaps_builds SET status='queued', stage='queued', started_at=NULL, signing_at=NULL, attempts=$2, not_before=$3, logs=$4::jsonb WHERE id=$1`,
-    [row.id, attempts, at, JSON.stringify(logs)],
+    `UPDATE aaps_builds SET status='queued', stage='queued', started_at=NULL, signing_at=NULL, attempts=$2, not_before=$3, logs=$4::jsonb, wait_reason=$5 WHERE id=$1`,
+    [row.id, attempts, at, JSON.stringify(logs), waitReason],
   );
   await cleanupHost(ctx, row, true);
   return 'retried';
@@ -201,14 +202,14 @@ async function reconcile(ctx: Ctx, tx: Tx, res: TickResult): Promise<boolean> {
       return false;
     }
     if (row.started_at && now.getTime() - row.started_at.getTime() > cfg.pickupTimeoutMs) {
-      if ((await retryLater(ctx, tx, row, now, 'the build host did not pick up the job')) === 'retried') res.retried.push(row.id); else res.finished.push(row.id);
+      if ((await retryLater(ctx, tx, row, now, 'the build host did not pick up the job', null)) === 'retried') res.retried.push(row.id); else res.finished.push(row.id);
       return true;
     }
     return false;
   }
   if (st.state === 'failed') {
     if (st.code === 75) { // za mało RAM po stronie hosta – to NIE jest błąd
-      if ((await retryLater(ctx, tx, row, now, 'not enough memory on the build server')) === 'retried') res.retried.push(row.id); else res.finished.push(row.id);
+      if ((await retryLater(ctx, tx, row, now, 'not enough memory on the build server', 'insufficient_memory')) === 'retried') res.retried.push(row.id); else res.finished.push(row.id);
     } else { await fail(ctx, tx, row, now, 'aaps_build_failed', 'The build failed on our build server', `host exit ${st.code ?? '?'}`); res.finished.push(row.id); }
     return true;
   }
@@ -276,7 +277,7 @@ async function startNext(ctx: Ctx, tx: Tx, res: TickResult): Promise<void> {
   const row = (await tx.query(`SELECT * FROM aaps_builds WHERE status='queued' AND not_before <= $1 ORDER BY queue_seq LIMIT 1 FOR UPDATE SKIP LOCKED`, [now])).rows[0] as BuildRow | undefined;
   if (!row) { res.skipped = 'empty'; return; }
   await tx.query(
-    `UPDATE aaps_builds SET status='building', stage='fetch', started_at=$2, signing_at=NULL, logs=$3::jsonb WHERE id=$1`,
+    `UPDATE aaps_builds SET status='building', stage='fetch', started_at=$2, signing_at=NULL, wait_reason=NULL, logs=$3::jsonb WHERE id=$1`,
     [row.id, now, JSON.stringify(addLog(row, now, 'Build started'))],
   );
   await runner.submit({ build_id: row.id, account_id: row.account_id, tag: row.version, repo: cfg.repo });

@@ -490,6 +490,8 @@ const schema = z.object({
   AAPS_BUILD_WINDOW_DAYS: z.string().default('1,2,3,4,5,6,7'),
   AAPS_REPO: z.string().regex(REPO_RE, 'AAPS_REPO must be owner/name (GitHub naming; no "..", no leading "-" or ".")').default('nightscout/AndroidAPS'),
   AAPS_MIN_VERSION: z.string().regex(/^\d+\.\d+\.\d+(\.\d+)?$/).default('3.4.2.0'),
+  // Wersja (prefiks, np. 3.4) = obraz Dockera buildera. Domyślnie tylko linia 3.4. Puste = żaden obraz. Wersja spoza mapy nie wchodzi do kolejki (409).
+  AAPS_BUILDER_IMAGES: z.string().default('3.4=glucohost-apk-builder:aaps-3.4'),
   AAPS_ALLOW_TEST_VERSIONS: bool.default(false),
   AAPS_VERSIONS_TTL_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
   AAPS_REFRESH_MIN_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(5),
@@ -711,6 +713,34 @@ export interface AapsConfig {
   allowClientVariant: boolean;
   masterKeyVersion: number;
   keyRateMax: number;
+  /** Jawne mapowanie prefiks wersji → obraz buildera (`AAPS_BUILDER_IMAGES`). Kolejność nie ma znaczenia; wygrywa najdłuższy prefiks. */
+  builderImages: AapsBuilderImage[];
+}
+
+/** Jedna pozycja `AAPS_BUILDER_IMAGES`: prefiks wersji (`3.4`, `3.4.2`, `4.0.0`) i referencja obrazu (`nazwa:tag`). */
+export interface AapsBuilderImage { prefix: string; image: string }
+
+const BUILDER_PREFIX_RE = /^\d+\.\d+(\.\d+){0,2}$/;
+const BUILDER_IMAGE_RE = /^[a-z0-9]+(?:[._/-][a-z0-9]+)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?$/;
+
+/** `3.4=glucohost-apk-builder:aaps-3.4,4.0=glucohost-apk-builder:aaps-4.0`. Pusty napis = pusta lista. Zły wpis zatrzymuje start procesu. */
+export function parseBuilderImages(raw: string): AapsBuilderImage[] {
+  const out: AapsBuilderImage[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(',')) {
+    const item = part.trim();
+    if (!item) continue;
+    const eq = item.indexOf('=');
+    const prefix = (eq > 0 ? item.slice(0, eq) : '').trim();
+    const image = (eq > 0 ? item.slice(eq + 1) : '').trim();
+    if (!BUILDER_PREFIX_RE.test(prefix) || !BUILDER_IMAGE_RE.test(image)) {
+      throw new Error(`AAPS_BUILDER_IMAGES: expected version=image (e.g. 3.4=glucohost-apk-builder:aaps-3.4), got "${item.slice(0, 80)}"`);
+    }
+    if (seen.has(prefix)) throw new Error(`AAPS_BUILDER_IMAGES: duplicate version prefix ${prefix}`);
+    seen.add(prefix);
+    out.push({ prefix, image });
+  }
+  return out;
 }
 
 /** `a=1,b=2` → { a: '1', b: '2' } (puste wpisy pomijane; spacje wokół obcinane) */
@@ -991,6 +1021,7 @@ export function loadConfig(
       allowClientVariant: e.AAPS_ALLOW_CLIENT_VARIANT,
       keyRateMax: e.AAPS_KEY_RATE_MAX,
       masterKeyVersion: e.AAPS_MASTER_KEY_VERSION,
+      builderImages: parseBuilderImages(e.AAPS_BUILDER_IMAGES),
     },
   };
 }

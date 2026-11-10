@@ -43,6 +43,7 @@ ZGODNOSC_MIGRACJI='
 073_sms_fallback.sql zgodna kolumny z domyślnymi wartościami i szerszy CHECK; stary kod nie zna SMS-a zapasowego, więc SMS-y czekające (waiting) w czasie cofnięcia nie wychodzą (alarm doszedł na telefon), a panel pokazuje je bez opisu; po powrocie nowy kod wysyła te, których alarm nadal trwa
 074_app_pairing_codes.sql niezgodna stary kod nie zna roli telefonu opiekuna: sesja telefonu sparowanego kodem dostałaby u niego całe /v1/me* jak właściciel (ustawienia, płatności, numery rodziny), a alarmów na telefony opiekunów i tak nie wysyła
 075_ml_preview.sql zgodna kolumny NULL; stary kod ich nie czyta, nie liczy podglądu prognozy AI i nie zna /v1/me/ml-preview, więc w czasie cofnięcia karta prognozy w aplikacji znika; ustawienie mlPreview w instances.settings zostaje i po powrocie podgląd wraca sam
+076_aaps_wait_reason.sql zgodna kolumna NULL; stary kod jej nie czyta i nie zna waiting_resources, więc w czasie cofnięcia strona znowu widzi queued; kolejka, backoff i kod 75 działają jak dotąd; po powrocie pole wait_reason jest na miejscu
 '
 
 # Kroki ręczne przed cofnięciem: ten sam warunek w SELECT (zapisz id) i w UPDATE; po powrocie na nowy kod włączasz dokładnie zapisane id.

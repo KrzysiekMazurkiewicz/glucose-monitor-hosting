@@ -326,6 +326,7 @@ Nową migrację dopisz tu i do `ZGODNOSC_MIGRACJI` w `09-rollback.sh` w tym samy
     `UPDATE app_devices d SET revoked_at = NULL, revoked_reason = NULL WHERE d.id IN (<zapisane id>) AND NOT EXISTS (SELECT 1 FROM app_devices x WHERE x.install_id = d.install_id AND x.revoked_at IS NULL);`
   - Aplikacja opiekuna, która w czasie cofnięcia zapytała serwer, wylogowała się i potrzebuje nowego kodu z panelu (Powiadomienia › odbiorca › „Dodaj telefon”). Pozostałe telefony wracają same.
 - `075_ml_preview.sql` – zgodna: kolumny `glucose_snapshots.ml_preview` i `ml_preview_at` (NULL) z podglądem prognozy AI (eksperyment: konta z listy `admin_settings.ml_preview_accounts`, osoby z `instances.settings.mlPreview`). Kod sprzed tej zmiany ich nie czyta, nie liczy prognozy i nie zna `GET/PUT /v1/me/ml-preview`, więc w czasie cofnięcia karta prognozy w aplikacji znika (404 – aplikacja ją ukrywa). Ustawienie `mlPreview` zostaje w `instances.settings`; po powrocie podgląd wraca sam.
+- `076_aaps_wait_reason.sql` – zgodna: kolumna `aaps_builds.wait_reason` (NULL). Kod sprzed tej zmiany jej nie czyta i nie zna statusu `waiting_resources`, więc w czasie cofnięcia strona znowu widzi `queued`. Kolejka, backoff i kod 75 hosta działają jak dotąd (`not_before`, `attempts`). Po powrocie pole jest na miejscu i API znowu pokazuje powód czekania.
 
 ## Wdrożenie 8.10.2026 (naprawione)
 

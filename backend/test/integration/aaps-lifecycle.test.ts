@@ -187,7 +187,8 @@ describe('AAPS: lista wersji', () => {
   });
 
   it('Android 11 buduje 3.3.2.1; para 3.4 z Androidem 11 jest odrzucana', async () => {
-    f = await setup();
+    // Domyślna mapa obrazów ma tylko 3.4. Ten test sprawdza dopasowanie telefonu, więc starsze linie dostają własne obrazy.
+    f = await setup({ AAPS_BUILDER_IMAGES: '3.4=glucohost-apk-builder:aaps-3.4,3.3=glucohost-apk-builder:aaps-3.3,3.2=glucohost-apk-builder:aaps-3.2,2.8=glucohost-apk-builder:aaps-2.8,2.6=glucohost-apk-builder:aaps-2.6' });
     const bad = await postBuild(f, { android: '11', version: '3.4.2.0' });
     expect(bad.status).toBe(422);
     expect(bad.json.errors[0].field).toBe('android');
