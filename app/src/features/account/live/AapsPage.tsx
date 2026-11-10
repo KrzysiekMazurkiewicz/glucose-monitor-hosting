@@ -5,6 +5,7 @@ import { useApi, useMockControl } from '@/api/context';
 import type { AapsDemoStage } from '@/api/ports';
 import { toProblem } from '@/api/problem';
 import type { AapsAndroid, AapsBuilderDto, AapsBuildDto, AapsDownloadDto, AapsKeyDto, AapsStateDto, AapsVariant, AapsVersionDto, AapsVersionsDto, ProblemDetails } from '@/api/types';
+import { Banner } from '@/components/Banner';
 import { useLive } from '@/components/Live';
 import { LegacyHostNote } from '@/components/LegacyHostNote';
 import { PageHeading } from '@/components/PageHeading';
@@ -21,6 +22,7 @@ import { useAsync } from '@/lib/async';
 import { formatDate, formatDateTime } from '@/lib/format';
 import { formatWait } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
+import { buildStatusLabel, hasBuildableVersion, isAapsVersionUnavailable, isBuilderAvailable, newestBuildableStable, screenForBuildStatus, versionUnavailableDetail, waitingStatusLines } from './aapsAvailability';
 import { aapsText, type AapsText } from './aapsText';
 import { useAccountMe } from './hooks';
 import { ago, personName } from './model';
@@ -33,8 +35,8 @@ import { fill } from './text';
  * files, daily limit). Contract: src/api/AAPS-API.md (GET /v1/me/aaps, builds, keys, files).
  */
 
-type View = 'gate' | 'empty' | 'overview' | 'wizard' | 'queue' | 'building' | 'done' | 'error' | 'history' | 'keys' | 'limit';
-type Local = { k: Exclude<View, 'gate' | 'queue' | 'building'>; buildId?: string; retry?: AapsBuildDto } | null;
+type View = 'gate' | 'empty' | 'overview' | 'wizard' | 'queue' | 'waiting' | 'building' | 'done' | 'error' | 'history' | 'keys' | 'limit';
+type Local = { k: Exclude<View, 'gate' | 'queue' | 'waiting' | 'building'>; buildId?: string; retry?: AapsBuildDto } | null;
 
 const DAY = 86_400_000;
 /** the backend keeps a key file up to 256 KiB (the whole multipart body up to 320 KB) – only POST /keys/upload takes multipart */
@@ -50,7 +52,7 @@ const mono = "font-['JetBrains_Mono',ui-monospace,monospace]";
 /** what the screen shows when the user has not picked a sub-view */
 export function derivedView(s: AapsStateDto, now: number): View {
   if (!s.eligible) return 'gate';
-  if (s.active) return s.active.status === 'queued' ? 'queue' : 'building';
+  if (s.active) return screenForBuildStatus(s.active.status);
   const fin = (b: AapsBuildDto | null) => (b?.finishedAt ? Date.parse(b.finishedAt) : 0);
   if (s.last?.status === 'error' && now - fin(s.last) < RECENT && fin(s.last) >= fin(s.lastDone)) return 'error';
   if (s.lastDone && now - fin(s.lastDone) < RECENT && s.last?.id === s.lastDone.id) return 'done';
@@ -131,13 +133,25 @@ function Logs({ build, className }: { build: AapsBuildDto; className?: string })
 
 const STAGES = ['queued', 'fetch', 'compile', 'sign', 'done'] as const;
 
+function stageMark(status: AapsBuildDto['status']): 'failed' | 'done' | 'open' {
+  switch (status) {
+    case 'error': return 'failed';
+    case 'done': return 'done';
+    case 'queued':
+    case 'waiting_resources':
+    case 'building':
+    case 'canceled': return 'open';
+    default: return status satisfies never;
+  }
+}
+
 function StageList({ build, T, compact }: { build: AapsBuildDto; T: AapsText; compact?: boolean }) {
   const at = STAGES.indexOf(build.stage);
-  const failed = build.status === 'error';
+  const mark = stageMark(build.status);
   return (
     <ol className="m-0 flex list-none flex-col p-0" data-testid="aaps-stages">
       {STAGES.map((st, i) => {
-        const state = failed ? (i < at ? 'done' : i === at ? 'fail' : 'todo') : build.status === 'done' || i < at ? 'done' : i === at ? 'on' : 'todo';
+        const state = mark === 'failed' ? (i < at ? 'done' : i === at ? 'fail' : 'todo') : mark === 'done' || i < at ? 'done' : i === at ? 'on' : 'todo';
         const detail = fill(T.stageDetail[st], { m: build.waitedMin ?? 0, tag: build.source?.tag ?? build.version, commit: build.source?.commit ?? '…', key: build.keyName });
         return (
           <li key={st} className={cn('flex gap-3.5', compact ? 'items-center py-[9px]' : 'py-2.5')}>
@@ -168,7 +182,7 @@ function Gate({ s, name, T }: { s: AapsStateDto; name: string; T: AapsText }) {
 }
 
 function Empty({ name, versions, onStart, T, lang, disabled }: { name: string; versions: AapsVersionsDto | null; onStart: () => void; T: AapsText; lang: string; disabled?: boolean }) {
-  const latest = versions?.versions.find((v) => v.channel === 'stable');
+  const latest = newestBuildableStable(versions?.versions ?? []);
   return (
     <section className={cn(card, 'items-center gap-5 px-7 py-12 text-center')} data-testid="aaps-empty">
       <div aria-hidden="true" className="box-border flex h-[76px] w-[46px] items-end justify-center rounded-xl border-[3px] border-primary bg-primary-soft pb-1.5"><span className="h-[3px] w-3.5 rounded-xs bg-primary" /></div>
@@ -201,7 +215,7 @@ function Tiles({ s, T }: { s: AapsStateDto; T: AapsText }) {
 }
 
 function Overview({ s, name, now, T, lang, go }: { s: AapsStateDto; name: string; now: number; T: AapsText; lang: string; go: (l: Local) => void }) {
-  const latest = s.latest?.version ?? null;
+  const latest = s.latest && isBuilderAvailable(s.latest) ? s.latest.version : null;
   const shown = s.installed?.version ?? s.lastDone?.version ?? '—';
   const newer = !!latest && shown !== latest;
   const ld = s.lastDone;
@@ -225,7 +239,7 @@ function Overview({ s, name, now, T, lang, go }: { s: AapsStateDto; name: string
           </div>
           <p className="m-0 max-w-[560px] text-[0.875rem] leading-relaxed text-[#C9D1CF] text-pretty">{!newer ? `${T.upToDate} ` : ''}{s.installed ? T.overviewP : T.overviewPNoNs}</p>
           <div className="flex flex-wrap gap-2.5">
-            <button type="button" onClick={() => go({ k: 'wizard' })} className="h-[46px] rounded-xl bg-[#7FDCB5] px-5 text-[0.875rem] font-extrabold text-[#14201E] hover:bg-[#9BE6C6]" data-testid="aaps-start">{fill(T.build, { v: latest ?? '' })}</button>
+            <button type="button" onClick={() => go({ k: 'wizard' })} className="h-[46px] rounded-xl bg-[#7FDCB5] px-5 text-[0.875rem] font-extrabold text-[#14201E] hover:bg-[#9BE6C6] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-primary" data-testid="aaps-start">{latest ? fill(T.build, { v: latest }) : T.buildApk}</button>
             <button type="button" onClick={() => go({ k: 'history' })} className={dark}>{T.history}</button>
             <button type="button" onClick={() => go({ k: 'keys' })} className={dark}>{T.keys}</button>
           </div>
@@ -312,9 +326,23 @@ interface Draft {
 
 const PHONES = ['12+', '11', '9-10', '8', '7', 'unknown'] as const satisfies readonly AapsAndroid[];
 
-/** Wersje, które instalują się na wybranym telefonie. 12+ i „nie wiem” = linia bieżąca; reszta = jeden tag z release notes AAPS. */
+/** Every listed version lacks a builder image: explain that, and do not offer a build. */
+function NoBuilder({ T, onCancel, onVersions }: { T: AapsText; onCancel: () => void; onVersions: (v: AapsVersionsDto) => void }) {
+  return (
+    <section className={cn(card, 'items-center gap-4 px-5 py-10 text-center sm:px-7 sm:py-14')} data-testid="aaps-wizard">
+      <div className="flex w-full max-w-[36rem] flex-col items-center gap-4" data-testid="aaps-no-builder">
+        <h2 className="m-0 text-[1.35rem] font-extrabold tracking-[-0.02em] text-foreground sm:text-[1.5rem]">{T.noBuilderH}</h2>
+        <p className="m-0 text-[0.94rem] leading-relaxed text-foreground text-pretty">{T.noBuilderP}</p>
+        <RefreshVersions T={T} onData={onVersions} />
+        <button type="button" onClick={onCancel} className={btnGhost}>{T.cancel}</button>
+      </div>
+    </section>
+  );
+}
+
+/** Wersje, które instalują się na wybranym telefonie i mają obraz buildera. 12+ i „nie wiem” = linia bieżąca; reszta = jeden tag z release notes AAPS. */
 function versionsForPhone(android: AapsAndroid, all: AapsVersionDto[], showTest: boolean): AapsVersionDto[] {
-  const visible = all.filter((v) => showTest || v.channel !== 'test');
+  const visible = all.filter((v) => isBuilderAvailable(v) && (showTest || v.channel !== 'test'));
   if (android === '12+' || android === 'unknown') return visible.filter((v) => v.minAndroid >= 12);
   const pin: Record<string, string> = { '11': '3.3.2.1', '9-10': '3.2.0.4', '8': '2.8.2.1', '7': '2.6.2' };
   return visible.filter((v) => v.version === pin[android]);
@@ -329,7 +357,7 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
   const [step, setStep] = useState(retry ? 3 : 1);
   const [d, setD] = useState<Draft>(() => ({
     android: '12+',
-    version: retry?.version ?? versions?.versions.find((v) => v.channel === 'stable')?.version ?? '',
+    version: retry?.version ?? newestBuildableStable(versions?.versions ?? [])?.version ?? '',
     showTest: false,
     variant: retry?.variant ?? 'full',
     installed: hasApp ? 'here' : 'no',
@@ -351,16 +379,27 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
   // a changed request gets a new key. A key created in the first attempt is remembered, so a retry never makes a second key.
   const idem = useRef<{ fp: string; key: string } | null>(null);
   const made = useRef<{ fp: string; id: string } | null>(null);
+  const versionAlertRef = useRef<HTMLDivElement>(null);
+  const [versionDetail, setVersionDetail] = useState<string | null>(null);
+  useEffect(() => {
+    if (!versionDetail) return;
+    const node = versionAlertRef.current;
+    node?.focus();
+    node?.scrollIntoView?.({ block: 'nearest' });
+  }, [versionDetail]);
 
-  // the chosen version vanished from the (re)loaded list: fall back to the stable one
-  const stable = versions?.versions.find((v) => v.channel === 'stable')?.version ?? '';
-  if (versions && d.version !== stable && !versions.versions.some((v) => v.version === d.version)) setD((x) => ({ ...x, version: stable }));
-
-  const list = versionsForPhone(d.android, versions?.versions ?? [], d.showTest);
-  if (versions && list.length && !list.some((v) => v.version === d.version)) {
-    const pick = list.find((v) => v.channel === 'stable') ?? list[0]!;
-    setD((x) => ({ ...x, version: pick.version }));
+  // a version that disappeared, or one the builder cannot build, falls back to the newest buildable stable
+  const catalog = versions?.versions ?? [];
+  const none = versions !== null && !hasBuildableVersion(catalog);
+  const list = versionsForPhone(d.android, catalog, d.showTest);
+  if (!none && versions) {
+    let next = d.version;
+    const chosen = catalog.find((v) => v.version === next);
+    if (!chosen || !isBuilderAvailable(chosen)) next = newestBuildableStable(catalog)?.version ?? '';
+    if (list.length && !list.some((v) => v.version === next)) next = newestBuildableStable(list)?.version ?? list[0]!.version;
+    if (next !== d.version) setD((x) => ({ ...x, version: next }));
   }
+  if (none) return <NoBuilder T={T} onCancel={onCancel} onVersions={onVersions} />;
   const sel = list.find((v) => v.version === d.version);
   const nOk = d.consents.filter(Boolean).length;
   const fileBig = !!d.file && d.file.size > MAX_KEY_BYTES;
@@ -372,6 +411,7 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
   async function submit() {
     setBusy(true);
     setProblem(null);
+    setVersionDetail(null);
     try {
       let keyId = d.key;
       if (d.key === 'new' || d.key === 'upload') {
@@ -392,7 +432,8 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
       onDone();
     } catch (e) {
       const p = toProblem(e);
-      if (p.code === 'version_not_allowed') {
+      if (isAapsVersionUnavailable(p)) setVersionDetail(versionUnavailableDetail(p));
+      else if (p.code === 'version_not_allowed') {
         // 400: the tag is not on the allowed list (any more) – back to the choice, with a fresh list
         setGone('version');
         setStep(1);
@@ -440,7 +481,7 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
                   <button key={a} type="button" role="radio" aria-checked={d.android === a} onClick={() => {
                     const next = versionsForPhone(a, versions?.versions ?? [], d.showTest);
                     const keep = next.some((v) => v.version === d.version);
-                    const pick = next.find((v) => v.channel === 'stable') ?? next[0];
+                    const pick = newestBuildableStable(next) ?? next[0];
                     set({ android: a, ...(keep || !pick ? {} : { version: pick.version }) });
                   }} className={cn('rounded-lg px-3 py-[7px] text-[0.8rem] font-semibold', d.android === a ? 'bg-surface text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]' : 'text-muted hover:text-foreground')}>
                     {T.android[a]}
@@ -453,13 +494,19 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
               <legend className={cn(label, 'mb-2 p-0')}>{T.versionL}</legend>
               {!versions ? <Skeleton className="h-16 w-full" /> : null}
               {list.map((v) => (
-                <RadioCard key={v.version} name={`${uid}-ver`} checked={d.version === v.version} onChange={() => { set({ version: v.version }); setGone(null); }} className="items-center">
+                <RadioCard key={v.version} name={`${uid}-ver`} checked={d.version === v.version} onChange={() => { set({ version: v.version }); setGone(null); setVersionDetail(null); }} className="items-center">
                   <span className="flex flex-wrap items-center gap-2"><span className="text-[1rem] font-extrabold">{v.version}</span><Pill tone={v.channel === 'stable' ? 'ok' : v.channel === 'old' ? 'warn' : 'bad'}>{T.channel[v.channel]}</Pill></span>
                   <span className="text-[0.8rem] text-muted">{v.note}</span>
                 </RadioCard>
               ))}
+              {versions && !list.length ? <p className="m-0 text-[0.875rem] leading-relaxed text-foreground" data-testid="aaps-phone-none">{T.phoneNoImage}</p> : null}
               {(d.android === '12+' || d.android === 'unknown') ? (
-                <CheckRow checked={d.showTest} boxed={false} onChange={(v) => set({ showTest: v, version: !v && sel?.channel === 'test' ? list.find((x) => x.channel === 'stable')?.version ?? d.version : d.version })} testId="aaps-show-test">
+                <CheckRow checked={d.showTest} boxed={false} onChange={(v) => {
+                  const next = versionsForPhone(d.android, versions?.versions ?? [], v);
+                  const keep = next.some((x) => x.version === d.version);
+                  const pick = newestBuildableStable(next) ?? next[0];
+                  set({ showTest: v, ...(keep || !pick ? {} : { version: pick.version }) });
+                }} testId="aaps-show-test">
                   <span className="text-[0.8rem] text-muted">{T.showTest}</span>
                 </CheckRow>
               ) : null}
@@ -594,7 +641,22 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
           </>
         ) : null}
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-surface2/50 px-6 py-4">
+      {versionDetail ? (
+        <div className="px-5 pb-1 sm:px-6">
+          <div
+            ref={versionAlertRef}
+            role="alert"
+            tabIndex={-1}
+            data-testid="aaps-version-unavailable"
+            className="rounded-xl outline-none focus:shadow-[0_0_0_3px_var(--primary)]"
+          >
+            <Banner tone="bad" className="mb-0!">
+              <p className="m-0 text-[0.94rem] leading-relaxed">{versionDetail}</p>
+            </Banner>
+          </div>
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-surface2/50 px-5 py-4 sm:px-6">
         <button type="button" onClick={() => { setProblem(null); if (step > 1) setStep(step - 1); else onCancel(); }} className={btnGhost} disabled={busy}>{step > 1 ? T.prev : T.cancel}</button>
         <div className="flex flex-wrap items-center gap-3">
           {step === 3 && nOk < 3 ? <span className="text-[0.75rem] text-g-high">{T.consentMissing}</span> : null}
@@ -602,6 +664,25 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
             {T.next[step - 1]}
           </button>
         </div>
+      </div>
+    </section>
+  );
+}
+
+function Waiting({ b, T, lang, onCancel }: { b: AapsBuildDto; T: AapsText; lang: string; onCancel: () => void }) {
+  const lines = waitingStatusLines(b, { lead: T.waitLead, reasonLine: T.waitReasonLine, next: T.waitNext, attempt: T.waitAttempt, reason: T.waitReason }, lang);
+  return (
+    <section className={cn(card, 'gap-4 p-5 sm:p-[26px]')} data-testid="aaps-waiting">
+      <Banner tone="warn" role="status" aria-live="polite" aria-atomic="true" data-testid="aaps-waiting-status" className="mb-0!">
+        <div className="flex flex-col gap-1.5">
+          <p className="m-0 text-[1.05rem] font-extrabold leading-snug text-pretty text-foreground sm:text-[1.15rem]" data-testid="aaps-waiting-lead">{lines.lead}</p>
+          {lines.reason ? <p className="m-0 text-[0.94rem] font-semibold leading-relaxed text-foreground" data-testid="aaps-waiting-reason">{lines.reason}</p> : null}
+          {lines.next ? <p className="m-0 text-[0.94rem] leading-relaxed text-foreground" data-testid="aaps-waiting-next">{lines.next}</p> : null}
+        </div>
+      </Banner>
+      {b.queue ? <p className="m-0 text-[0.875rem] leading-relaxed text-muted">{b.queue.position}. {T.inQueue}</p> : null}
+      <div className="flex flex-wrap gap-2.5">
+        <button type="button" onClick={onCancel} className={cn(btnDanger, 'focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-primary')} data-testid="aaps-cancel">{T.cancelJob}</button>
       </div>
     </section>
   );
@@ -853,10 +934,42 @@ function ErrorView({ b, T, go }: { b: AapsBuildDto; T: AapsText; go: (l: Local) 
   );
 }
 
+const HISTORY_TONE = {
+  queued: 'info',
+  waiting_resources: 'warn',
+  building: 'info',
+  done: 'ok',
+  error: 'bad',
+  canceled: 'muted',
+} as const satisfies Record<AapsBuildDto['status'], 'ok' | 'warn' | 'bad' | 'info' | 'muted'>;
+
+function historyDetail(b: AapsBuildDto, fileIds: Set<string>, T: AapsText, lang: string): string {
+  switch (b.status) {
+    case 'done': return fileIds.has(b.id) && b.file ? fill(T.hDone, { mb: b.file.sizeMb + 1, date: formatDate(b.file.expiresAt, lang) }) : T.hDoneGone;
+    case 'error': return `${(b.error && T.errorCodes[b.error.code]?.h) || b.error?.message || ''}${b.error && !b.error.countsToLimit ? T.hErrorFree : ''}`;
+    case 'canceled': return T.hCanceled;
+    case 'waiting_resources': return T.status.waiting_resources;
+    case 'queued':
+    case 'building': return fill(T.hRunning, { v: b.version, p: b.progress });
+    default: return b.status satisfies never;
+  }
+}
+
+function historyShowsLogs(status: AapsBuildDto['status']): boolean {
+  switch (status) {
+    case 'error': return true;
+    case 'queued':
+    case 'waiting_resources':
+    case 'building':
+    case 'done':
+    case 'canceled': return false;
+    default: return status satisfies never;
+  }
+}
+
 function History({ s, subId, name, T, lang, go }: { s: AapsStateDto; subId: string; name: string; T: AapsText; lang: string; go: (l: Local) => void }) {
   const api = useApi();
   const builds = useAsync<AapsBuildDto[]>((signal) => api.listAapsBuilds(subId, { signal }), [api, subId]);
-  const tone = { done: 'ok', error: 'bad', canceled: 'muted', queued: 'info', building: 'info' } as const;
   const fileIds = new Set(s.files.map((f) => f.buildId));
   return (
     <section className={cn(card, 'overflow-hidden')} data-testid="aaps-history">
@@ -870,19 +983,14 @@ function History({ s, subId, name, T, lang, go }: { s: AapsStateDto; subId: stri
       <ul className="m-0 list-none p-0">
         {builds.data?.map((b) => {
           const hasFile = b.status === 'done' && fileIds.has(b.id);
-          const det =
-            b.status === 'done' ? (hasFile && b.file ? fill(T.hDone, { mb: b.file.sizeMb + 1, date: formatDate(b.file.expiresAt, lang) }) : T.hDoneGone)
-            : b.status === 'error' ? `${(b.error && T.errorCodes[b.error.code]?.h) || b.error?.message || ''}${b.error && !b.error.countsToLimit ? T.hErrorFree : ''}`
-            : b.status === 'canceled' ? T.hCanceled
-            : fill(T.hRunning, { v: b.version, p: b.progress });
           return (
             <li key={b.id} className="flex flex-wrap items-center gap-3.5 border-t border-border px-[22px] py-3.5" data-testid="aaps-history-row">
               <span className="w-[140px] text-[0.8rem] tabular-nums text-muted">{formatDateTime(b.createdAt, lang)}</span>
               <span className="w-[70px] text-[0.94rem] font-extrabold">{b.version}</span>
-              <Pill tone={tone[b.status]}>{T.status[b.status]}</Pill>
-              <span className="flex-[1_1_140px] text-[0.8rem] text-muted">{det}</span>
+              <Pill tone={HISTORY_TONE[b.status]}>{buildStatusLabel(T.status, b.status)}</Pill>
+              <span className="flex-[1_1_140px] text-[0.8rem] text-muted">{historyDetail(b, fileIds, T, lang)}</span>
               {hasFile ? <button type="button" onClick={() => go({ k: 'done', buildId: b.id })} className="ml-auto h-[34px] rounded-[9px] border border-border bg-surface px-3 text-[0.8rem] font-semibold">{T.hDownload}</button> : null}
-              {b.status === 'error' ? <button type="button" onClick={() => go({ k: 'error', buildId: b.id })} className="ml-auto h-[34px] rounded-[9px] border border-border bg-surface px-3 text-[0.8rem] font-semibold">{T.hLogs}</button> : null}
+              {historyShowsLogs(b.status) ? <button type="button" onClick={() => go({ k: 'error', buildId: b.id })} className="ml-auto h-[34px] rounded-[9px] border border-border bg-surface px-3 text-[0.8rem] font-semibold">{T.hLogs}</button> : null}
             </li>
           );
         })}
@@ -1094,7 +1202,18 @@ function Limit({ s, now, T, go }: { s: AapsStateDto; now: number; T: AapsText; g
 function pillOf(s: AapsStateDto | undefined, T: AapsText): { label: string; line: string; tone: 'muted' | 'warn' | 'info' | 'ok' | 'bad' } {
   if (!s) return { label: '…', line: '', tone: 'muted' };
   if (!s.eligible) return { label: T.pill.na, line: fill(T.pill.naLine, { therapy: s.therapy ?? '—' }), tone: 'muted' };
-  if (s.active) return s.active.status === 'queued' ? { label: T.pill.queued, line: `AAPS ${s.active.version}`, tone: 'info' } : { label: T.pill.building, line: fill(T.pill.buildingLine, { v: s.active.version, p: s.active.progress }), tone: 'info' };
+  if (s.active) {
+    const b = s.active;
+    switch (b.status) {
+      case 'waiting_resources': return { label: T.pill.waiting, line: `AAPS ${b.version}`, tone: 'warn' };
+      case 'queued': return { label: T.pill.queued, line: `AAPS ${b.version}`, tone: 'info' };
+      case 'building': return { label: T.pill.building, line: fill(T.pill.buildingLine, { v: b.version, p: b.progress }), tone: 'info' };
+      case 'done': return { label: T.pill.ready, line: `AAPS ${b.version}`, tone: 'ok' };
+      case 'error': return { label: T.pill.error, line: `AAPS ${b.version}`, tone: 'bad' };
+      case 'canceled': return { label: T.status.canceled, line: `AAPS ${b.version}`, tone: 'muted' };
+      default: return b.status satisfies never;
+    }
+  }
   const have = s.installed?.version ?? s.lastDone?.version;
   if (have && s.latest && have !== s.latest.version) return { label: T.pill.update, line: fill(T.pill.updateLine, { from: have, to: s.latest.version }), tone: 'warn' };
   if (have) return { label: T.pill.current, line: fill(T.pill.currentLine, { v: have }), tone: 'ok' };
@@ -1102,7 +1221,7 @@ function pillOf(s: AapsStateDto | undefined, T: AapsText): { label: string; line
 }
 
 const DEMO: { k: View; demo?: AapsDemoStage }[] = [
-  { k: 'empty', demo: 'empty' }, { k: 'overview', demo: 'overview' }, { k: 'wizard' }, { k: 'queue', demo: 'queue' }, { k: 'building', demo: 'building' },
+  { k: 'empty', demo: 'empty' }, { k: 'overview', demo: 'overview' }, { k: 'wizard' }, { k: 'queue', demo: 'queue' }, { k: 'waiting', demo: 'waiting' }, { k: 'building', demo: 'building' },
   { k: 'done', demo: 'done' }, { k: 'error', demo: 'error' }, { k: 'history' }, { k: 'keys' }, { k: 'limit', demo: 'limit' }, { k: 'gate', demo: 'gate' },
 ];
 
@@ -1159,7 +1278,7 @@ export function AapsPage() {
     else setLocal(l);
     window.scrollTo?.(0, 0);
   };
-  const view: View = !s ? 'empty' : !s.eligible ? 'gate' : s.active && (!local || local.k === 'wizard') ? (s.active.status === 'queued' ? 'queue' : 'building') : local?.k ?? derivedView(s, now);
+  const view: View = !s ? 'empty' : !s.eligible ? 'gate' : s.active && (!local || local.k === 'wizard') ? screenForBuildStatus(s.active.status) : local?.k ?? derivedView(s, now);
   const buildFor = (id?: string): AapsBuildDto | null => (!s ? null : id ? [s.lastDone, s.last].find((b) => b?.id === id) ?? null : view === 'error' ? s.last : s.lastDone);
   // an older build (from the history) is not in the state: fetch it
   const wantId = local?.buildId;
@@ -1200,7 +1319,7 @@ export function AapsPage() {
   } else if (states.status === 'error' && !states.data) {
     body = <ProblemAlert problem={states.error} onRetry={states.reload} />;
   } else if (s && subId) {
-    const back = view !== 'overview' && view !== 'empty' && view !== 'gate' && view !== 'queue' && view !== 'building' && (s.lastDone || s.installed) ? (
+    const back = view !== 'overview' && view !== 'empty' && view !== 'gate' && view !== 'queue' && view !== 'waiting' && view !== 'building' && (s.lastDone || s.installed) ? (
       <button type="button" onClick={() => go({ k: 'overview' })} className="self-start text-[0.875rem] font-semibold text-primary hover:underline" data-testid="aaps-back">{T.back}</button>
     ) : null;
     body = (
@@ -1218,6 +1337,7 @@ export function AapsPage() {
         {view === 'overview' ? <Overview s={s} name={name} now={now} T={T} lang={lang} go={go} /> : null}
         {view === 'wizard' ? <Wizard key={`${subId}-${local?.retry?.id ?? ''}`} s={s} name={name} versions={versions.data ?? null} T={T} lang={lang} subId={subId} retry={local?.retry} builderDown={builderDown} onVersions={versions.setData} onStale={versions.reload} onCancel={() => go(null)} onDone={() => { setLocal(null); setNow(Date.now()); reloadStates(); }} /> : null}
         {view === 'queue' && s.active ? <Queue b={s.active} s={s} name={name} now={now} T={T} lang={lang} builder={builder.data ?? null} onCancel={() => void cancel(s.active!)} /> : null}
+        {view === 'waiting' && s.active ? <Waiting b={s.active} T={T} lang={lang} onCancel={() => void cancel(s.active!)} /> : null}
         {view === 'building' && s.active ? <Building b={s.active} name={name} now={now} T={T} onCancel={() => void cancel(s.active!)} /> : null}
         {view === 'done' && shownBuild ? <Done b={shownBuild} s={s} subId={subId} autoLink={!!fresh && fresh === shownBuild.id} onAutoLink={() => setFresh(null)} name={name} now={now} T={T} lang={lang} host={instance?.url ?? null} legacyHost={instance?.legacyHost ?? null} legacyUntil={instance?.legacyUntil ?? null} go={go} /> : null}
         {view === 'error' && shownBuild ? <ErrorView b={shownBuild} T={T} go={go} /> : null}
@@ -1264,7 +1384,7 @@ export function AapsPage() {
             setLocal(st.k === 'limit' || st.k === 'gate' ? (st.k === 'limit' ? { k: 'limit' } : null) : null);
             setNow(Date.now());
             reloadStates();
-          } else go({ k: st.k as Exclude<View, 'gate' | 'queue' | 'building'> });
+          } else go({ k: st.k as Exclude<View, 'gate' | 'queue' | 'waiting' | 'building'> });
         }} T={T} /> : null}
         {body}
       </div>

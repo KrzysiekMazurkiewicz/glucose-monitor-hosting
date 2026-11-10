@@ -315,7 +315,7 @@ const pl = {
   queueNone: 'Kolejka jest pusta.',
   etaV: 'ok. {n} min',
   recentBuilds: 'Ostatnie buildy',
-  bStatus: { queued: 'W kolejce', building: 'W toku', done: 'Gotowe', error: 'Błąd', canceled: 'Anulowane' },
+  bStatus: { queued: 'W kolejce', waiting_resources: 'Czeka na zasoby', building: 'W toku', done: 'Gotowe', error: 'Błąd', canceled: 'Anulowane' },
   windowH: 'Okno budowania',
   // logs
   logsH: 'Aktywność i logi',
@@ -708,7 +708,7 @@ const en: ConsoleText = {
   queueNone: 'The queue is empty.',
   etaV: 'about {n} min',
   recentBuilds: 'Recent builds',
-  bStatus: { queued: 'Queued', building: 'Running', done: 'Done', error: 'Error', canceled: 'Canceled' },
+  bStatus: { queued: 'Queued', waiting_resources: 'Waiting for resources', building: 'Running', done: 'Done', error: 'Error', canceled: 'Canceled' },
   windowH: 'Build window',
   logsH: 'Activity & logs',
   logsP: 'Your actions, client actions and system events in one place.',
@@ -996,6 +996,7 @@ const de: ConsoleText = {
   whRetriedReview: 'Der Betrag stimmt weiterhin nicht: das Ereignis wartet jetzt auf eine Entscheidung',
   whMore: 'Mehr anzeigen ({n})',
   buildsH: 'APK-Builds',
+  bStatus: { queued: 'Warteschlange', waiting_resources: 'Wartet auf Ressourcen', building: 'Läuft', done: 'Fertig', error: 'Fehler', canceled: 'Abgebrochen' },
   logsH: 'Aktivität & Logs',
   rl: {
     h: 'Abgelehnte Anfragen (429)',

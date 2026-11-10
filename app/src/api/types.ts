@@ -1384,7 +1384,14 @@ export interface AdminEventDto {
 
 export type AapsVariant = 'full' | 'client';
 export type AapsAndroid = '12+' | '11' | '9-10' | '8' | '7' | 'unknown';
-export type AapsBuildStatus = 'queued' | 'building' | 'done' | 'error' | 'canceled';
+/** Status stored on the build and returned by the admin list. The customer payload adds `waiting_resources`. */
+export type AapsStoredBuildStatus = 'queued' | 'building' | 'done' | 'error' | 'canceled';
+/**
+ * Customer build status. `waiting_resources` is computed by the API while the row stays `queued`
+ * (`waitReason` says why). Older names stay: the API did not rename `building` / `done` / `error`.
+ */
+export type AapsBuildStatus = AapsStoredBuildStatus | 'waiting_resources';
+export type AapsWaitReason = 'insufficient_memory' | 'outside_build_window';
 /** where a running build is: in the queue → fetching the sources → compiling → signing → ready */
 export type AapsBuildStage = 'queued' | 'fetch' | 'compile' | 'sign' | 'done';
 
@@ -1396,6 +1403,13 @@ export interface AapsVersionDto {
   /** one line from the release notes */
   note: string;
   minAndroid: number;
+  /**
+   * Whether `AAPS_BUILDER_IMAGES` has a builder image for this version (a prefix such as `3.4` covers `3.4.2.0`).
+   * Absent on an older backend: treat as available. `false` hides the version until the server flips the flag.
+   */
+  builderAvailable?: boolean;
+  /** `null` when the version can be built. `no_builder_image` when it is listed but has no builder image. */
+  unavailableReason?: 'no_builder_image' | null;
 }
 
 export interface AapsVersionsDto {
@@ -1433,6 +1447,15 @@ export interface AapsBuildDto {
   keyId: string;
   keyName: string;
   status: AapsBuildStatus;
+  /**
+   * Why a `waiting_resources` build is not starting. `null` for every other status.
+   * Absent on an older backend (then there is no wait to explain).
+   */
+  waitReason?: AapsWaitReason | null;
+  /** Next start attempt, ISO 8601 UTC. `null` when the build is not waiting, or the next time is unknown. */
+  nextAttemptAt?: Iso | null;
+  /** How many times the host refused to start the build. `0` = no retry yet. Absent on an older backend. */
+  attemptCount?: number;
   stage: AapsBuildStage;
   /** 0–100 while building */
   progress: number;

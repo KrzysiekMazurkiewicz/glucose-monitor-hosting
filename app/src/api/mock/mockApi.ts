@@ -3216,7 +3216,7 @@ export class MockApi implements GlucoApi {
     if (wait > 0) fail('refresh_throttled', 429, 'The version list was refreshed a moment ago', { retryAfterSeconds: Math.ceil(wait / 1000) });
     this.db.aapsRefreshedAt = now;
     this.persist(this.db);
-    return structuredClone(versionsDto(now, now));
+    return structuredClone(versionsDto(now, now, this.db.aapsNoBuilderImage === true));
   }
 
   private windowOf(): AapsBuildWindowDto {
@@ -3254,7 +3254,7 @@ export class MockApi implements GlucoApi {
   async getAapsVersions(o?: CallOptions): Promise<AapsVersionsDto> {
     await this.gate(o);
     this.aapsRegionGate();
-    return structuredClone(versionsDto(Date.now(), this.db.aapsRefreshedAt));
+    return structuredClone(versionsDto(Date.now(), this.db.aapsRefreshedAt, this.db.aapsNoBuilderImage === true));
   }
 
   async listAapsBuilds(subscriptionId: string, o?: CallOptions): Promise<AapsBuildDto[]> {
@@ -3287,7 +3287,17 @@ export class MockApi implements GlucoApi {
     this.requireBuilder();
     if (!a.eligible) fail('aaps_not_eligible', 409, 'AAPS needs a pump or a loop in the person settings');
     // like the backend: a tag that is not on the list of allowed versions is a 400 (not a 422 field error)
-    if (!AAPS_VERSIONS.some((v) => v.version === body.version)) fail('version_not_allowed', 400, 'This version is not on the list of allowed versions');
+    const offered = versionsDto(now, this.db.aapsRefreshedAt, this.db.aapsNoBuilderImage === true).versions;
+    const row = offered.find((v) => v.version === body.version);
+    if (!row) fail('version_not_allowed', 400, 'This version is not on the list of allowed versions');
+    if (row.builderAvailable === false) {
+      throw new ApiError({
+        type: 'https://glucarehub.com/problems/aaps-version-unavailable',
+        title: 'Conflict',
+        status: 409,
+        detail: `Dla wersji AAPS ${body.version} nie ma obrazu buildera. Zlecenie nie zostało dodane do kolejki.`,
+      });
+    }
     const st = stateOf(a, id, this.aapsAll(), [], now);
     if (st.active) fail('aaps_build_active', 409, 'A build for this person is already queued or running');
     if (st.limits.buildsToday >= st.limits.buildsPerDay) fail('aaps_limit_reached', 409, 'The daily build limit of the account is used up', { limit: st.limits.buildsPerDay, resetsAt: st.limits.resetsAt });
@@ -3311,7 +3321,7 @@ export class MockApi implements GlucoApi {
     this.aapsRegionGate(subscriptionId);
     const { a, index } = this.aapsBuild(id, subscriptionId);
     const b = liveBuild(a.builds[index]!, Date.now());
-    if (b.status !== 'queued' && b.status !== 'building') fail('transition_not_allowed', 409, 'Only a queued or running build can be canceled');
+    if (b.status !== 'queued' && b.status !== 'building' && b.status !== 'waiting_resources') fail('transition_not_allowed', 409, 'Only a queued or running build can be canceled');
     a.builds[index] = { ...b, plan: undefined, status: 'canceled', queue: null, etaFinishAt: null, finishedAt: new Date().toISOString() };
     this.persist(this.db);
   }

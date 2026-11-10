@@ -1,6 +1,6 @@
 import { useApi } from '@/api/context';
 import { toProblem, validationFailedText } from '@/api/problem';
-import type { AdminBuildDetailDto, AdminBuildsDto, AdminLogDto, AdminLogWho, AdminRateLimitsDto, AdminSettingsDto, ProblemDetails } from '@/api/types';
+import type { AapsBuildStatus, AdminBuildDetailDto, AdminBuildsDto, AdminLogDto, AdminLogWho, AdminRateLimitsDto, AdminSettingsDto, ProblemDetails } from '@/api/types';
 import { config } from '@/config';
 import { Fragment, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -24,11 +24,24 @@ import { btnGhost, btnPrimary, card, Kpi, mono, PageTitle, Pill, Section, useCon
 
 const B_TONE = {
   queued: 'bg-[#E3ECF8] text-[#2A5DA8]',
+  waiting_resources: 'bg-[#FBF0DE] text-[#9A5B10]',
   building: 'bg-[#EEEAF6] text-[#5B4A8A]',
   done: 'bg-[#E4F4EC] text-[#0B7A52]',
   error: 'bg-[#FBE4E4] text-[#B42A2A]',
   canceled: 'bg-[#ECE8DF] text-[#4A5654]',
-} as const;
+} as const satisfies Record<AapsBuildStatus, string>;
+
+function adminBuildLabel(labels: Record<AapsBuildStatus, string>, status: AapsBuildStatus): string {
+  switch (status) {
+    case 'queued': return labels.queued;
+    case 'waiting_resources': return labels.waiting_resources;
+    case 'building': return labels.building;
+    case 'done': return labels.done;
+    case 'error': return labels.error;
+    case 'canceled': return labels.canceled;
+    default: return status satisfies never;
+  }
+}
 
 export function Builds() {
   const { T, lang } = useConsole();
@@ -104,10 +117,10 @@ export function Builds() {
                           <td className="px-2 py-3">
                             {r.status === 'error' ? (
                               <button type="button" className="inline-flex items-center gap-1.5" aria-expanded={open === r.id} onClick={() => setOpen((x) => (x === r.id ? null : r.id))} data-testid="admin-build-error">
-                                <Pill className={B_TONE.error}>{T.bStatus.error}</Pill>
+                                <Pill className={B_TONE[r.status]}>{adminBuildLabel(T.bStatus, r.status)}</Pill>
                                 <span className="text-[0.75rem] font-semibold text-primary underline">{open === r.id ? E.hide : E.show}</span>
                               </button>
-                            ) : <Pill className={B_TONE[r.status]}>{T.bStatus[r.status]}</Pill>}
+                            ) : <Pill className={B_TONE[r.status]}>{adminBuildLabel(T.bStatus, r.status)}</Pill>}
                             {r.status === 'error' && r.error?.code ? <span className={cn('mt-0.5 block text-[0.7rem] text-muted', mono)}>{r.error.code}{r.error.ref ? ` · ${r.error.ref}` : ''}</span> : null}
                           </td>
                           <td className="px-[22px] py-3 text-right tabular-nums">{r.durationMin != null ? fill(T.bk.avgV, { n: r.durationMin }) : '—'}</td>

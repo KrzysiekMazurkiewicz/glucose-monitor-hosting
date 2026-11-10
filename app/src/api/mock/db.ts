@@ -152,6 +152,8 @@ export interface Db {
   aapsWindow?: AapsBuildWindowDto;
   /** demo / tests: the builder is switched off or its runner is not ready (GET /me/aaps/builder: builderEnabled/available=false; keys and builds answer 503 builder_unavailable) */
   aapsBuilderOff?: boolean;
+  /** demo: every AAPS version is listed with builderAvailable=false (no builder image) */
+  aapsNoBuilderImage?: boolean;
   /** AAPS_BACKUP_REQUIRE_PASSWORD: the key backup needs the key's password (422 without it) */
   aapsBackupRequirePassword?: boolean;
   /** AAPS_ALLOW_CLIENT_VARIANT=false (the backend default): a build with variant `client` is a 422 on `variant` */

@@ -69,9 +69,13 @@ AapsStateDto {
   // e.g. "2026-10"; the build must confirm this version
 }
 
-AapsVersionDto { version, channel: 'stable' | 'old' | 'test', releasedAt, note, minAndroid }
+AapsVersionDto { version, channel: 'stable' | 'old' | 'test', releasedAt, note, minAndroid, builderAvailable?, unavailableReason? }
 AapsVersionsDto { fetchedAt, versions: AapsVersionDto[] }
 // include test versions; the UI hides them behind "Pokaż wersje testowe"
+// builderAvailable (boolean) — whether AAPS_BUILDER_IMAGES has an image for this version.
+//   absent on an older backend → the UI treats the version as available.
+//   false → the wizard hides it (it comes back on its own when the server sets true). No version string is special-cased.
+// unavailableReason: null | "no_builder_image"
 
 AapsKeyDto { id, name, origin: 'generated' | 'uploaded', createdAt, usedInBuilds, fingerprint, inUse }
 // fingerprint = SHA-256 of the signing certificate, in "AA:BB:…" form
@@ -79,7 +83,12 @@ AapsFileDto { buildId, version, variant, sizeMb, createdAt, expiresAt }
 
 AapsBuildDto {
   id, subscriptionId, version, variant: 'full' | 'client', keyId, keyName
-  status: 'queued' | 'building' | 'done' | 'error' | 'canceled'
+  status: 'queued' | 'building' | 'done' | 'error' | 'canceled' | 'waiting_resources'
+  // waiting_resources = the row is still queued, but it is not starting. waitReason says why.
+  // The API did not rename building/done/error. `running` / `succeeded` / `failed` are not sent.
+  waitReason: 'insufficient_memory' | 'outside_build_window' | null  // null unless waiting_resources; absent on an older backend
+  nextAttemptAt: Iso | null   // next start attempt, UTC. null = no clock to show
+  attemptCount: number        // host refusals. 0 = no retry yet (the UI omits "próba 0")
   stage: 'queued' | 'fetch' | 'compile' | 'sign' | 'done'
   progress: 0..100
   createdAt, startedAt, finishedAt
@@ -154,6 +163,7 @@ AapsBuilderDto {
   - `builderEnabled = false` **or** `available = false` → a banner „Budowanie chwilowo niedostępne”; the start button of the empty screen and the
     last wizard step are disabled (the server would answer 503 `builder_unavailable` anyway, which has its own message). Nothing else changes: keys,
     history and downloads still work.
+  - **`waiting_resources`** (the build is still queued in the database): a status of its own, polled with `GET /v1/me/aaps` every 10 s. Three lines: headline „Czeka na wolne zasoby serwera”, then „Powód: …” (`insufficient_memory` → „za mało wolnej pamięci na serwerze”, `outside_build_window` → „poza oknem budowania”), then „Następna próba o HH:mm (próba N).” `nextAttemptAt` is formatted in **Europe/Warsaw** (24 h, `Intl`). A null `nextAttemptAt` omits the clock; `attemptCount` 0 omits „(próba N)”. The lines share one `role="status"` / `aria-live="polite"` region and do not change when a poll repeats the same fields. A queued build that is **outside the window** is `waiting_resources` on the current API, so this screen is what the customer sees then; a payload that still says `queued` keeps the older queue screen below.
   - **"Start o HH:MM"** in a queued build: the window is enabled, `next_window_start` is present and `inWindow = false` → the start time is the
     **later** of `queue.etaStartAt` and `next_window_start` (the backend's ETA is window-aware, so with a long queue it can be after the opening),
     shown in the window's `timezone`. `inWindow = true` → the plain "Start za ok. N min" from `etaStartAt`. If `inWindow` is missing (older backend)
@@ -181,6 +191,7 @@ Problem fields the UI reads (all optional): `limit`, `current`, `resetsAt` (ISO)
 |---|---|---|---|
 | `aaps_not_eligible` | 409 | the person's therapy is not pump / loop | message |
 | `aaps_build_active` | 409 | a build of this person is already queued or running | message |
+| *(type ends with `/problems/aaps-version-unavailable`)* | 409 | the tag is on the list but has no builder image (`builderAvailable: false`) | inline alert with the problem `detail` (not the translated `code`); the form stays usable |
 | `aaps_limit_reached` | 409 | the daily build limit of the **account** is used up; has `limit`, `current`, `resetsAt` | „Limit N buildów na dobę jest wykorzystany. Odnowi się o HH:MM” (time of `resetsAt` in the browser's zone) |
 | `aaps_key_limit_reached` | 409 | too many keys for this **person** (`AAPS_KEYS_MAX`); has `limit` | message with the number: delete an unused key |
 | `aaps_key_invalid` | 422 | the upload is not a keystore, or the password is wrong; `cause` | message |
