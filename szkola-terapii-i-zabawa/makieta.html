@@ -15,6 +15,7 @@
 @font-face{font-family:"Nunito";font-weight:200 1000;font-display:swap;
   src:url(assets/fonts/nunito-latin-wght-normal.woff2) format("woff2");
   unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@property --glow{syntax:"<number>";inherits:false;initial-value:0}
 
 :root{
   --ink:#12303a; --text:#33505a; --muted:#5d7780;
@@ -23,14 +24,14 @@
   --pink:#f49ac1; --pink-700:#b0346f; --pink-100:#fde4ef;
   --butter:#f6f2c6; --butter-50:#fcfae9;
   --line:#e3edef; --bg:#fbfdfd; --white:#fff;
-  --r:20px; --r-sm:12px;
+  --r:20px;
   --shadow:0 1px 2px rgba(18,48,58,.06),0 10px 30px -12px rgba(18,48,58,.18);
   --nav-h:68px;
   --max:1120px;
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
-body{margin:0;font:400 17px/1.65 "Nunito",system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--text);background:var(--bg);padding-top:var(--nav-h)}
+body{margin:0;font:400 17px/1.65 "Nunito",system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--text);background:var(--bg)}
 img{max-width:100%;display:block}
 a{color:var(--teal);text-underline-offset:3px}
 h1,h2,h3,h4{color:var(--ink);line-height:1.15;margin:0 0 .5em;font-weight:800;letter-spacing:-.01em}
@@ -43,23 +44,33 @@ p{margin:0 0 1em}
 .skip:focus{left:8px}
 :focus-visible{outline:3px solid var(--teal-400);outline-offset:3px;border-radius:6px}
 
-/* ---------- mockup ribbon ---------- */
-.ribbon{background:var(--ink);color:#d8eef1;font-size:.82rem;text-align:center;padding:6px 12px;position:relative;z-index:60}
+/* ---------- pasek makiety ---------- */
+.ribbon{background:var(--ink);color:#d8eef1;font-size:.82rem;text-align:center;padding:6px 12px;position:relative;z-index:60;display:flex;gap:6px 14px;justify-content:center;align-items:center;flex-wrap:wrap}
 .ribbon b{color:#fff}
-body{padding-top:0}
-.navwrap{position:sticky;top:0;z-index:50;background:rgba(255,255,255,.86);backdrop-filter:saturate(1.4) blur(14px);-webkit-backdrop-filter:saturate(1.4) blur(14px);border-bottom:1px solid var(--line)}
+.fxbtn{font:800 .78rem/1 "Nunito",sans-serif;background:rgba(255,255,255,.14);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:999px;padding:5px 12px;cursor:pointer;transition:background .2s}
+.fxbtn:hover{background:rgba(255,255,255,.26)}
+.fxbtn[aria-pressed=false]{opacity:.75}
+@media(max-width:640px){.rlong{display:none}.ribbon{padding:8px 12px}}
+
+/* ---------- nawigacja ---------- */
+.navwrap{position:sticky;top:0;z-index:50;background:rgba(255,255,255,.86);backdrop-filter:saturate(1.4) blur(14px);-webkit-backdrop-filter:saturate(1.4) blur(14px);border-bottom:1px solid var(--line);transition:box-shadow .3s}
+.navwrap.scrolled{box-shadow:0 10px 30px -18px rgba(18,48,58,.4)}
+.progress{position:absolute;left:0;right:0;bottom:-1px;height:3px;pointer-events:none}
+.progress i{display:block;height:100%;transform-origin:0 50%;transform:scaleX(0);background:linear-gradient(90deg,var(--teal-400),var(--green),var(--pink))}
 .nav{display:flex;align-items:center;gap:18px;height:var(--nav-h)}
 .brand{display:flex;align-items:center;gap:12px;text-decoration:none;color:var(--ink);font-weight:800;font-size:1.05rem;line-height:1.1;margin-right:auto}
-.brand img{width:44px;height:44px}
+.brand img{width:44px;height:44px;transition:transform .5s cubic-bezier(.3,1.6,.5,1)}
+.brand:hover img{transform:rotate(-14deg) scale(1.08)}
 .brand small{display:block;font-weight:600;color:var(--muted);font-size:.72rem;letter-spacing:.02em;margin-top:2px}
-.links{display:flex;gap:4px;list-style:none;margin:0;padding:0}
-.links a{display:block;padding:9px 14px;border-radius:999px;color:var(--text);text-decoration:none;font-weight:700;font-size:.95rem;transition:background .2s,color .2s}
-.links a:hover{background:var(--teal-50);color:var(--teal)}
-.links a[aria-current=page]{background:var(--teal-100);color:var(--teal)}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;cursor:pointer;font:800 1rem/1 "Nunito",sans-serif;padding:15px 24px;border-radius:999px;text-decoration:none;transition:transform .15s,box-shadow .2s,background .2s}
-.btn:active{transform:translateY(1px)}
+.links{display:flex;gap:4px;list-style:none;margin:0;padding:0;position:relative}
+.links a{position:relative;z-index:1;display:block;padding:9px 14px;border-radius:999px;color:var(--text);text-decoration:none;font-weight:700;font-size:.95rem;transition:color .2s}
+.links a:hover,.links a[aria-current=page]{color:var(--teal)}
+.pill{position:absolute;left:0;top:50%;height:38px;margin-top:-19px;width:0;border-radius:999px;background:var(--teal-100);z-index:0;opacity:0;pointer-events:none;transition:transform .38s cubic-bezier(.2,.9,.25,1.15),width .38s cubic-bezier(.2,.9,.25,1.15),opacity .2s}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;cursor:pointer;font:800 1rem/1 "Nunito",sans-serif;padding:15px 24px;border-radius:999px;text-decoration:none;transition:transform .15s,translate .3s cubic-bezier(.2,.8,.2,1),box-shadow .2s,background .2s}
+.btn.mag-on{transition:transform .15s,translate .08s linear,box-shadow .2s,background .2s}
+.btn:active{transform:translateY(1px) scale(.98)}
 .btn-primary{background:var(--teal);color:#fff;box-shadow:0 8px 20px -8px rgba(11,107,117,.6)}
-.btn-primary:hover{background:#09565e}
+.btn-primary:hover{background:#09565e;box-shadow:0 14px 26px -10px rgba(11,107,117,.7)}
 .btn-ghost{background:#fff;color:var(--teal);border:2px solid var(--teal-100)}
 .btn-ghost:hover{border-color:var(--teal-400)}
 .btn-sm{padding:11px 18px;font-size:.92rem}
@@ -71,15 +82,17 @@ body{padding-top:0}
 .burger[aria-expanded=true] span::after{transform:translateY(-7px) rotate(-45deg)}
 @media(max-width:960px){
   .burger{display:block}
-  .nav .btn-primary{display:none}
+  .nav>.btn-primary{display:none}
+  .pill{display:none}
   .links{position:absolute;top:var(--nav-h);left:0;right:0;flex-direction:column;background:#fff;padding:10px 18px 20px;border-bottom:1px solid var(--line);box-shadow:0 20px 30px -20px rgba(18,48,58,.3);display:none}
   .links.open{display:flex}
   .links a{padding:14px 16px;font-size:1.05rem}
-  .links .mob-cta{display:block}
+  .links a[aria-current=page]{background:var(--teal-100)}
 }
 .mob-cta{display:none}
+@media(max-width:960px){.mob-cta{display:block}}
 
-/* ---------- views ---------- */
+/* ---------- widoki ---------- */
 .view{display:none}
 .view.active{display:block;animation:in .45s ease both}
 @keyframes in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
@@ -91,43 +104,78 @@ section{padding:72px 0}
 .tint{background:linear-gradient(180deg,var(--teal-50),#f5fbfb)}
 .butter{background:var(--butter-50)}
 
+/* ---------- scena ruchu (hero + nagłówki podstron) ---------- */
+.stage{position:relative;isolation:isolate;overflow:hidden}
+#fx-toys{position:absolute;left:0;top:0;width:100%;height:100%;z-index:2;pointer-events:none}
+.phead #fx-toys{z-index:0}
+#fx-ov{position:fixed;left:0;top:0;width:100%;height:100%;z-index:90;pointer-events:none}
+.nofx #fx-toys,.nofx #fx-ov{display:none}
+.glow{position:absolute;inset:0;z-index:0;pointer-events:none;background:radial-gradient(360px circle at var(--cx,72%) var(--cy,30%),rgba(43,182,196,.17),rgba(244,154,193,.07) 48%,transparent 70%)}
+.stage.can-grab{cursor:grab}
+.stage.grabbing,.stage.grabbing *{cursor:grabbing!important}
+html.dragging{-webkit-user-select:none;user-select:none}
+.stage img{-webkit-user-drag:none;user-select:none}
+.hint{position:absolute;z-index:4;left:max(22px,calc((100% - var(--max))/2 + 22px));bottom:62px;background:rgba(255,255,255,.92);border:1px solid var(--line);border-radius:999px;padding:8px 16px;font-weight:800;font-size:.9rem;color:var(--ink);box-shadow:var(--shadow);pointer-events:none;animation:hintbob 2.6s ease-in-out infinite;transition:opacity .5s,visibility .5s}
+.hint.gone{opacity:0;visibility:hidden}
+.nofx .hint{display:none}
+@keyframes hintbob{50%{transform:translateY(-6px)}}
+@media(max-width:900px){.hint{left:50%;translate:-50% 0;bottom:62px;white-space:nowrap}.hero{padding-bottom:104px}}
+
 /* ---------- hero ---------- */
-.hero{position:relative;overflow:hidden;padding:64px 0 80px;background:
+.hero{padding:64px 0 110px;background:
   radial-gradient(60% 80% at 100% 0%,var(--butter) 0,transparent 60%),
   radial-gradient(50% 70% at 0% 100%,var(--teal-100) 0,transparent 60%),var(--white)}
 .hero .grid{display:grid;grid-template-columns:1.05fr .95fr;gap:56px;align-items:center}
-.hero h1 em{font-style:normal;color:var(--teal);background:linear-gradient(transparent 62%,var(--pink-100) 62%)}
+.hero .grid>div:first-child{position:relative;z-index:3}
+.hero h1 em{font-style:normal;color:var(--teal);background:linear-gradient(rgba(244,154,193,.55),rgba(244,154,193,.55)) 0 90%/0% .3em no-repeat;animation:ul 1s .5s cubic-bezier(.2,.8,.2,1) forwards;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+@keyframes ul{to{background-size:100% .3em}}
 .hero .cta{display:flex;flex-wrap:wrap;gap:12px;margin:28px 0 8px}
-.hero-photo{position:relative}
-.hero-photo .frame{border-radius:36px 36px 120px 36px;overflow:hidden;box-shadow:var(--shadow);aspect-ratio:5/4.4;background:var(--teal-100)}
-.hero-photo .frame img{width:100%;height:100%;object-fit:cover}
-.badge{position:absolute;left:-26px;bottom:-26px;width:132px;height:132px;background:#fff;border-radius:50%;box-shadow:var(--shadow);display:grid;place-items:center}
+.blob{position:absolute;border-radius:50%;pointer-events:none;z-index:0}
+.blob.b1{width:560px;height:560px;right:-160px;top:-200px;background:radial-gradient(circle at 40% 40%,rgba(246,220,110,.5),rgba(246,242,198,0) 66%);translate:calc(var(--px,0)*-36px) calc(var(--py,0)*-26px + var(--sy,0)*-.12px)}
+.blob.b2{width:520px;height:520px;left:-180px;bottom:-240px;background:radial-gradient(circle,rgba(43,182,196,.26),rgba(43,182,196,0) 66%);translate:calc(var(--px,0)*30px) calc(var(--py,0)*22px + var(--sy,0)*.08px)}
+.blob.b3{width:300px;height:300px;left:36%;top:-130px;background:radial-gradient(circle,rgba(244,154,193,.28),rgba(244,154,193,0) 66%);translate:calc(var(--px,0)*22px) calc(var(--py,0)*-18px)}
+.hero-photo{position:relative;z-index:1}
+.hero-photo .frame{border-radius:36px 36px 120px 36px;overflow:hidden;box-shadow:var(--shadow);aspect-ratio:5/4.4;background:var(--teal-100);transform:perspective(1100px) rotateY(calc(var(--px,0)*7deg)) rotateX(calc(var(--py,0)*-6deg));will-change:transform}
+.hero-photo .frame img{width:100%;height:100%;object-fit:cover;scale:1.06;translate:calc(var(--px,0)*-10px) calc(var(--py,0)*-8px)}
+.badge{position:absolute;left:-26px;bottom:-26px;width:132px;height:132px;background:#fff;border-radius:50%;box-shadow:var(--shadow);display:grid;place-items:center;translate:calc(var(--px,0)*-18px) calc(var(--py,0)*-14px);rotate:calc(var(--px,0)*10deg)}
 .badge img{width:112px;height:112px}
-.blob{position:absolute;border-radius:50%;z-index:-1}
-.chip-float{position:absolute;right:-10px;top:24px;background:#fff;border-radius:16px;padding:12px 16px;box-shadow:var(--shadow);font-weight:800;color:var(--ink);font-size:.92rem;display:flex;align-items:center;gap:10px;animation:bob 5s ease-in-out infinite}
+.chip-float{position:absolute;background:#fff;border-radius:16px;padding:12px 16px;box-shadow:var(--shadow);font-weight:800;color:var(--ink);font-size:.92rem;display:flex;align-items:center;gap:10px;animation:bob 5s ease-in-out infinite}
 .chip-float i{width:34px;height:34px;border-radius:10px;background:var(--green-100);display:grid;place-items:center;font-style:normal}
+.chip-float.c1{right:-10px;top:24px;translate:calc(var(--px,0)*26px) calc(var(--py,0)*18px)}
+.chip-float.c2{right:30px;bottom:42px;animation-delay:-2.4s;translate:calc(var(--px,0)*-22px) calc(var(--py,0)*-14px)}
+.chip-float.c2 i{background:var(--pink-100)}
 @keyframes bob{50%{transform:translateY(-8px)}}
-@media(max-width:900px){.hero .grid{grid-template-columns:1fr;gap:44px}.hero{padding-top:40px}.badge{left:auto;right:10px;bottom:-30px;width:104px;height:104px}.badge img{width:88px;height:88px}.chip-float{right:8px;top:12px}}
+.nofx .chip-float{animation:none}
+@media(max-width:900px){.hero .grid{grid-template-columns:1fr;gap:44px}.hero{padding-top:40px}.badge{left:auto;right:10px;bottom:-30px;width:104px;height:104px}.badge img{width:88px;height:88px}.chip-float.c1{right:8px;top:12px}.chip-float.c2{display:none}}
 
-/* ---------- facts ---------- */
+/* ---------- fakty ---------- */
 .facts{margin-top:-34px;position:relative;z-index:2}
 .facts ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
-.facts li{background:#fff;border-radius:var(--r);box-shadow:var(--shadow);padding:22px 22px 20px;border:1px solid var(--line)}
+.facts li{background-color:#fff;border-radius:var(--r);box-shadow:var(--shadow);padding:22px 22px 20px;border:1px solid var(--line)}
 .facts strong{display:block;font-size:2.3rem;line-height:1;color:var(--teal);font-weight:900;font-variant-numeric:tabular-nums}
 .facts strong small{font-size:1rem;font-weight:800;color:var(--muted);margin-left:4px}
 .facts span{display:block;margin-top:8px;font-weight:700;color:var(--text);font-size:.95rem;line-height:1.35}
 @media(max-width:860px){.facts ul{grid-template-columns:repeat(2,1fr)}}
 
-/* ---------- cards ---------- */
+/* ---------- kafelki: pochylanie + poświata za kursorem ---------- */
+[data-tilt]{
+  transform:perspective(900px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg)) translateY(var(--ty,0px));
+  background-image:radial-gradient(240px circle at var(--mx,50%) var(--my,0%),rgba(43,182,196,calc(var(--glow)*.16)),transparent 62%);
+  transition:transform .45s cubic-bezier(.2,.8,.2,1),box-shadow .3s,--glow .3s;
+}
+[data-tilt]:hover{--glow:1;--ty:-4px;box-shadow:var(--shadow)}
+[data-tilt].tilting{transition:transform .1s linear,box-shadow .3s,--glow .3s}
+.nofx [data-tilt]{transform:none!important;background-image:none}
 .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
-.card{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:28px;box-shadow:0 1px 2px rgba(18,48,58,.04);transition:transform .25s,box-shadow .25s}
-.card:hover{transform:translateY(-4px);box-shadow:var(--shadow)}
+.card{background-color:#fff;border:1px solid var(--line);border-radius:var(--r);padding:28px;box-shadow:0 1px 2px rgba(18,48,58,.04)}
 .ico{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;font-size:1.5rem;margin-bottom:18px}
 .ico.t{background:var(--teal-100)}.ico.g{background:var(--green-100)}.ico.p{background:var(--pink-100)}.ico.b{background:var(--butter)}
+.card:hover .ico{animation:wiggle .7s ease}
+@keyframes wiggle{20%{transform:rotate(-14deg) scale(1.12)}45%{transform:rotate(11deg) scale(1.12)}70%{transform:rotate(-5deg)}100%{transform:none}}
 .card h3{margin-bottom:.4em}.card p{margin:0;color:var(--text)}
 @media(max-width:860px){.cards{grid-template-columns:1fr}}
 
-/* ---------- split ---------- */
+/* ---------- układy ---------- */
 .split{display:grid;grid-template-columns:1fr 1fr;gap:56px;align-items:center}
 .split.top{align-items:start}
 @media(max-width:860px){.split{grid-template-columns:1fr;gap:32px}}
@@ -135,51 +183,60 @@ section{padding:72px 0}
 .checks li{display:flex;gap:12px;align-items:flex-start;font-weight:600}
 .checks li::before{content:"";flex:none;width:24px;height:24px;border-radius:50%;margin-top:2px;background:var(--green-100) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233d7a26' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12.5l4 4 8-9'/%3E%3C/svg%3E") center/16px no-repeat}
 .photo{border-radius:28px;overflow:hidden;box-shadow:var(--shadow)}
-.photo img{width:100%;aspect-ratio:4/3;object-fit:cover}
+.photo img{width:100%;aspect-ratio:4/3;object-fit:cover;transition:transform .8s cubic-bezier(.2,.8,.2,1)}
+.photo:hover img{transform:scale(1.05)}
 
-/* ---------- path steps ---------- */
+/* ---------- kroki ---------- */
 .steps{counter-reset:s;display:grid;grid-template-columns:repeat(4,1fr);gap:18px;list-style:none;padding:0;margin:0}
-.steps li{counter-increment:s;background:#fff;border-radius:var(--r);padding:26px 22px;border:1px solid var(--line);position:relative}
-.steps li::before{content:counter(s);display:grid;place-items:center;width:42px;height:42px;border-radius:50%;background:var(--teal);color:#fff;font-weight:900;margin-bottom:14px}
+.steps li{counter-increment:s;background-color:#fff;border-radius:var(--r);padding:26px 22px;border:1px solid var(--line);position:relative}
+.steps li::before{content:counter(s);display:grid;place-items:center;width:42px;height:42px;border-radius:50%;background:var(--teal);color:#fff;font-weight:900;margin-bottom:14px;transition:transform .4s cubic-bezier(.3,1.7,.5,1)}
+.steps li:hover::before{transform:scale(1.18) rotate(-8deg)}
 .steps li:nth-child(2)::before{background:var(--green-700)}.steps li:nth-child(3)::before{background:var(--pink-700)}.steps li:nth-child(4)::before{background:var(--ink)}
 .steps b{display:block;color:var(--ink);margin-bottom:4px;font-size:1.05rem}
 @media(max-width:900px){.steps{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:520px){.steps{grid-template-columns:1fr}}
 
-/* ---------- terms ---------- */
+/* ---------- terminy ---------- */
 .terms{list-style:none;margin:0;padding:0;display:grid;gap:12px}
-.term{display:flex;align-items:center;gap:16px;background:#fff;border:1px solid var(--line);border-radius:16px;padding:14px 18px}
+.term{display:flex;align-items:center;gap:16px;background:#fff;border:1px solid var(--line);border-radius:16px;padding:14px 18px;transition:transform .25s,box-shadow .25s}
+.term:hover{transform:translateX(6px);box-shadow:var(--shadow)}
 .term .d{flex:none;width:62px;text-align:center;background:var(--teal-50);border-radius:12px;padding:7px 0;color:var(--teal);font-weight:900;line-height:1.05}
 .term .d small{display:block;font-size:.68rem;letter-spacing:.08em;text-transform:uppercase;font-weight:800;color:var(--teal-600)}
 .term .d span{font-size:1.2rem}
 .term b{color:var(--ink);display:block}.term em{font-style:normal;color:var(--muted);font-size:.9rem}
 .note{font-size:.88rem;color:var(--muted);background:var(--butter-50);border:1px dashed #e4dc9a;border-radius:12px;padding:10px 14px}
 
-/* ---------- page header ---------- */
+/* ---------- nagłówek podstrony ---------- */
 .phead{padding:58px 0 54px;background:radial-gradient(50% 120% at 100% 0%,var(--butter) 0,transparent 60%),radial-gradient(40% 100% at 0% 100%,var(--teal-100) 0,transparent 60%),#fff;border-bottom:1px solid var(--line)}
+.phead .wrap{position:relative;z-index:3}
+.phead .ptext{max-width:720px}
 .phead p{margin:0;font-size:1.15rem;max-width:60ch}
 
-/* ---------- team ---------- */
+/* ---------- zespół ---------- */
 .team{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
-.person{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:28px;text-align:center}
+.person{background-color:#fff;border:1px solid var(--line);border-radius:var(--r);padding:28px;text-align:center}
 .avatar{width:96px;height:96px;border-radius:50%;margin:0 auto 16px;display:grid;place-items:center;font-weight:900;font-size:1.9rem;color:#fff}
+.person:hover .avatar{animation:jelly .8s ease}
+@keyframes jelly{25%{transform:scale(1.14,.88)}50%{transform:scale(.9,1.12)}75%{transform:scale(1.05,.96)}100%{transform:none}}
 .person h3{margin-bottom:2px}
 .person .role{font-weight:800;color:var(--teal);font-size:.9rem;margin-bottom:12px}
 .person ul{list-style:none;padding:0;margin:0 0 14px;color:var(--text);font-size:.95rem}
 .person ul li+li{margin-top:4px}
 @media(max-width:860px){.team{grid-template-columns:1fr}}
 
-/* ---------- price calculator ---------- */
+/* ---------- cennik / kalkulator ---------- */
 .price{background:linear-gradient(160deg,var(--teal) 0,#08505a 100%);color:#d9f1f4;border-radius:28px;padding:34px;box-shadow:0 30px 60px -30px rgba(11,107,117,.7);position:sticky;top:96px}
 .price h3{color:#fff}
-.seg{display:grid;grid-template-columns:1fr 1fr;background:rgba(255,255,255,.12);border-radius:999px;padding:5px;margin:18px 0 22px}
-.seg button{border:0;background:transparent;color:#d9f1f4;font:800 .95rem "Nunito",sans-serif;padding:11px 8px;border-radius:999px;cursor:pointer;transition:background .2s,color .2s}
-.seg button[aria-pressed=true]{background:#fff;color:var(--teal)}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:rgba(255,255,255,.12);border-radius:999px;padding:5px;margin:18px 0 22px;position:relative}
+.seg::before{content:"";position:absolute;top:5px;bottom:5px;left:5px;width:calc(50% - 5px);border-radius:999px;background:#fff;transition:transform .38s cubic-bezier(.2,.9,.25,1.15)}
+.seg[data-mode=rates]::before{transform:translateX(100%)}
+.seg button{position:relative;border:0;background:transparent;color:#d9f1f4;font:800 .95rem "Nunito",sans-serif;padding:11px 8px;border-radius:999px;cursor:pointer;transition:color .25s}
+.seg button[aria-pressed=true]{color:var(--teal)}
 .amount{font-size:3.2rem;font-weight:900;color:#fff;line-height:1;font-variant-numeric:tabular-nums}
 .amount small{font-size:1.05rem;font-weight:700;color:#bfe6ea;margin-left:6px}
 .price .sub{margin:8px 0 18px;color:#bfe6ea;font-weight:600;min-height:1.6em}
 .bar{display:flex;height:14px;border-radius:99px;overflow:hidden;background:rgba(255,255,255,.14);margin-bottom:12px}
-.bar i{display:block;transition:width .5s cubic-bezier(.2,.8,.2,1)}
+.bar i{display:block;transition:width .6s cubic-bezier(.2,.8,.2,1)}
 .bar .b1{background:var(--pink)}.bar .b2{background:var(--green)}
 .legend{display:flex;gap:18px;font-size:.88rem;font-weight:700;color:#bfe6ea;flex-wrap:wrap}
 .legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
@@ -189,7 +246,7 @@ section{padding:72px 0}
 .price small.fine{display:block;margin-top:14px;color:#a7d6db;font-size:.85rem;line-height:1.45}
 @media(max-width:860px){.price{position:static}}
 
-/* ---------- accordion + hour bars ---------- */
+/* ---------- akordeon + paski godzin ---------- */
 .acc{display:grid;gap:12px}
 .acc details{background:#fff;border:1px solid var(--line);border-radius:18px;overflow:hidden;transition:box-shadow .2s}
 .acc details[open]{box-shadow:var(--shadow);border-color:var(--teal-100)}
@@ -205,16 +262,16 @@ section{padding:72px 0}
 .hours .row b{display:flex;justify-content:space-between;color:var(--ink);font-size:.98rem;gap:12px}
 .hours .row b span{color:var(--teal);white-space:nowrap}
 .tags{display:flex;flex-wrap:wrap;gap:10px}
-.tag{background:#fff;border:1px solid var(--line);border-radius:999px;padding:9px 16px;font-weight:700;color:var(--ink);font-size:.95rem}
-.tag.on{background:var(--teal);color:#fff;border-color:var(--teal)}
+.tag{background:#fff;border:1px solid var(--line);border-radius:999px;padding:9px 16px;font-weight:700;color:var(--ink);font-size:.95rem;transition:transform .3s cubic-bezier(.3,1.7,.5,1),background .2s,color .2s}
+.tag:hover{transform:translateY(-4px) rotate(-3deg);background:var(--teal);color:#fff}
 
-/* ---------- eligibility checker ---------- */
+/* ---------- sprawdzacz kwalifikacji ---------- */
 .checker{background:#fff;border:1px solid var(--line);border-radius:28px;padding:30px;box-shadow:var(--shadow)}
 .q{display:flex;gap:14px;align-items:flex-start;padding:16px;border-radius:16px;cursor:pointer;border:2px solid transparent;transition:background .2s,border-color .2s}
 .q:hover{background:var(--teal-50)}
 .q input{position:absolute;opacity:0;pointer-events:none}
-.q .box{flex:none;width:28px;height:28px;border-radius:9px;border:2.5px solid #b7ccd1;margin-top:1px;display:grid;place-items:center;transition:all .2s;background:#fff}
-.q input:checked+.box{background:var(--green-700);border-color:var(--green-700)}
+.q .box{flex:none;width:28px;height:28px;border-radius:9px;border:2.5px solid #b7ccd1;margin-top:1px;display:grid;place-items:center;transition:all .25s cubic-bezier(.3,1.7,.5,1);background:#fff}
+.q input:checked+.box{background:var(--green-700);border-color:var(--green-700);transform:scale(1.12)}
 .q input:checked+.box::after{content:"";width:7px;height:13px;border:solid #fff;border-width:0 3px 3px 0;transform:rotate(45deg) translate(-1px,-1px)}
 .q input:focus-visible+.box{outline:3px solid var(--teal-400);outline-offset:3px}
 .q span.t{font-weight:700;color:var(--ink)}
@@ -223,11 +280,11 @@ section{padding:72px 0}
 .ring b{width:64px;height:64px;border-radius:50%;background:var(--butter-50);display:grid;place-items:center;color:var(--ink);font-size:1.15rem}
 .meter p{margin:0}.meter strong{color:var(--ink);display:block;font-size:1.1rem}
 
-/* ---------- contact ---------- */
+/* ---------- kontakt ---------- */
 .cgrid{display:grid;grid-template-columns:.9fr 1.1fr;gap:28px}
 @media(max-width:860px){.cgrid{grid-template-columns:1fr}}
 .ccard{display:flex;gap:16px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:20px 22px;text-decoration:none;color:var(--ink);transition:transform .2s,box-shadow .2s;margin-bottom:14px}
-.ccard:hover{transform:translateX(4px);box-shadow:var(--shadow)}
+a.ccard:hover{transform:translateX(6px);box-shadow:var(--shadow)}
 .ccard .ico{margin:0;flex:none}
 .ccard small{display:block;color:var(--muted);font-weight:700;font-size:.8rem;text-transform:uppercase;letter-spacing:.08em}
 .ccard b{font-size:1.1rem;word-break:break-word}
@@ -238,13 +295,15 @@ section{padding:72px 0}
 .field textarea{min-height:120px;resize:vertical}
 .field input:focus,.field select:focus,.field textarea:focus{outline:0;border-color:var(--teal-400);box-shadow:0 0 0 4px var(--teal-100);background:#fff}
 .field.bad input,.field.bad textarea{border-color:var(--pink-700)}
+.field.bad{animation:shake .4s}
+@keyframes shake{25%{transform:translateX(-6px)}50%{transform:translateX(5px)}75%{transform:translateX(-3px)}}
 .err{display:none;color:var(--pink-700);font-weight:700;font-size:.88rem;margin-top:5px}
 .field.bad .err{display:block}
 .ok{display:none;text-align:center;padding:28px 10px}
 .ok .big{width:76px;height:76px;border-radius:50%;background:var(--green-100);display:grid;place-items:center;margin:0 auto 16px;font-size:2rem}
 .form.sent form{display:none}.form.sent .ok{display:block}
 
-/* ---------- CTA band + links + footer ---------- */
+/* ---------- pasek CTA, linki, stopka ---------- */
 .band{background:linear-gradient(120deg,var(--pink-100),var(--butter) 55%,var(--green-100));border-radius:32px;padding:46px;display:flex;gap:28px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .band h2{margin:0 0 6px}.band p{margin:0;font-size:1.1rem}
 .quick{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
@@ -264,7 +323,7 @@ footer .brand{color:#fff;margin-bottom:12px}
 footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-top:20px;font-size:.88rem}
 @media(max-width:760px){footer .fg{grid-template-columns:1fr}}
 
-/* mobile sticky action bar */
+/* dolny pasek akcji (telefon) */
 .dock{display:none}
 @media(max-width:760px){
   .dock{display:grid;grid-template-columns:1fr 1fr;gap:10px;position:fixed;left:12px;right:12px;bottom:12px;z-index:40;background:rgba(255,255,255,.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);padding:10px;border-radius:22px;box-shadow:0 12px 40px -8px rgba(18,48,58,.4);border:1px solid var(--line)}
@@ -272,15 +331,23 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
   section{padding:56px 0}
 }
 
-/* reveal */
-.js .rv{opacity:0;transform:translateY(18px);transition:opacity .6s ease,transform .6s ease}
-.js .rv.in{opacity:1;transform:none}
-@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}.js .rv{opacity:1;transform:none}}
+/* odsłanianie przy przewijaniu */
+.js .rv{opacity:0;translate:0 18px;transition:opacity .6s ease var(--d,0s),translate .6s ease var(--d,0s)}
+.js .rv.in{opacity:1;translate:none}
+.js .rv[data-tilt]{transition:opacity .6s ease var(--d,0s),translate .6s ease var(--d,0s),transform .45s cubic-bezier(.2,.8,.2,1),box-shadow .3s,--glow .3s}
+.js .rv[data-tilt].tilting{transition:opacity .6s ease var(--d,0s),translate .6s ease var(--d,0s),transform .1s linear,box-shadow .3s,--glow .3s}
+.cards .rv:nth-child(2),.team .rv:nth-child(2){--d:.1s}
+.cards .rv:nth-child(3),.team .rv:nth-child(3){--d:.2s}
+.steps li:nth-child(2){--d:.08s}.steps li:nth-child(3){--d:.16s}.steps li:nth-child(4){--d:.24s}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}.js .rv{opacity:1;translate:none}.hero h1 em{background-size:100% .3em}}
 </style>
 </head>
 <body>
 <a class="skip" href="#main">Przejdź do treści</a>
-<div class="ribbon"><b>MAKIETA</b> · interaktywny podgląd nowego wyglądu — klikaj menu, kalkulator, program i sprawdzacz wymogów. Treści pochodzą z obecnej strony.</div>
+<div class="ribbon">
+  <span><b>MAKIETA v2</b><span class="rlong"> · poruszaj myszką, łap i rzucaj zabawki w nagłówku, klikaj — wszystko reaguje.</span></span>
+  <button class="fxbtn" id="fxbtn" type="button" aria-pressed="true">✨ Animacje: wł.</button>
+</div>
 
 <div class="navwrap">
   <div class="wrap nav">
@@ -290,6 +357,7 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
     </a>
     <button class="burger" aria-expanded="false" aria-controls="menu" aria-label="Menu"><span></span></button>
     <ul class="links" id="menu">
+      <li class="pill" aria-hidden="true"></li>
       <li><a href="#start" data-go="start">Start</a></li>
       <li><a href="#o-nas" data-go="o-nas">O nas</a></li>
       <li><a href="#szkolenie" data-go="szkolenie">Szkolenie</a></li>
@@ -300,42 +368,49 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
     </ul>
     <a class="btn btn-primary btn-sm" href="#szkolenie" data-go="szkolenie">Zapisz się</a>
   </div>
+  <div class="progress" aria-hidden="true"><i></i></div>
 </div>
 
 <main id="main">
 
 <!-- ================= START ================= -->
 <div class="view" id="v-start">
-  <header class="hero">
+  <header class="hero stage" data-padb="34">
+    <span class="glow" aria-hidden="true"></span>
+    <span class="blob b1" aria-hidden="true"></span>
+    <span class="blob b2" aria-hidden="true"></span>
+    <span class="blob b3" aria-hidden="true"></span>
     <div class="wrap grid">
-      <div>
+      <div data-avoid="14">
         <span class="eyebrow">Certyfikat Terapeuty Zabawą PTTZ</span>
         <h1>Terapia zabawą — <em>profesjonalnie</em> i z sercem do dzieci</h1>
         <p class="lead">Kompleksowe szkolenie, superwizje i wsparcie w certyfikacji dla psychoterapeutów pracujących z dziećmi, młodzieżą i rodzinami.</p>
         <div class="cta">
-          <a class="btn btn-primary" href="#szkolenie" data-go="szkolenie">Zobacz szkolenie →</a>
-          <a class="btn btn-ghost" href="#wymogi" data-go="wymogi">Czy się kwalifikuję?</a>
+          <a class="btn btn-primary magnetic" href="#szkolenie" data-go="szkolenie">Zobacz szkolenie →</a>
+          <a class="btn btn-ghost magnetic" href="#wymogi" data-go="wymogi">Czy się kwalifikuję?</a>
         </div>
       </div>
       <div class="hero-photo">
-        <div class="frame">
+        <div class="frame" data-avoid="-46" data-avoid-min="900">
           <picture>
             <source type="image/webp" srcset="assets/img/sala-900.webp 900w, assets/img/sala-1600.webp 1600w" sizes="(max-width:900px) 92vw, 520px">
-            <img src="assets/img/sala-1600.jpg" alt="Sala terapeutyczna z domkiem dla lalek, sztalugą i stolikiem do zabawy" width="1600" height="1067" fetchpriority="high">
+            <img src="assets/img/sala-1600.jpg" alt="Sala terapeutyczna z domkiem dla lalek, sztalugą i stolikiem do zabawy" width="1600" height="1067" fetchpriority="high" draggable="false">
           </picture>
         </div>
-        <div class="chip-float"><i>🌱</i>Standardy IC-PTA</div>
-        <div class="badge"><img src="assets/img/pttz-badge.webp" alt="Akredytowany Ośrodek Szkolący PTTZ" width="112" height="112"></div>
+        <div class="chip-float c1"><i>🌱</i>Standardy IC-PTA</div>
+        <div class="chip-float c2"><i>📍</i>Wrocław · Świdnica</div>
+        <div class="badge"><img src="assets/img/pttz-badge.webp" alt="Akredytowany Ośrodek Szkolący PTTZ" width="112" height="112" draggable="false"></div>
       </div>
     </div>
+    <div class="hint" id="hint" aria-hidden="true">🧸 Złap zabawkę i rzuć nią!</div>
   </header>
 
   <div class="facts"><div class="wrap">
     <ul>
-      <li><strong data-count="150">150<small>godz.</small></strong><span>warsztatów i wykładów</span></li>
-      <li><strong data-count="35">35<small>godz.</small></strong><span>superwizji klinicznej</span></li>
-      <li><strong data-count="1">1<small>/ mies.</small></strong><span>zjazd weekendowy</span></li>
-      <li><strong>2 miasta</strong><span>Wrocław i Świdnica</span></li>
+      <li data-tilt><strong data-count="150">150<small>godz.</small></strong><span>warsztatów i wykładów</span></li>
+      <li data-tilt><strong data-count="35">35<small>godz.</small></strong><span>superwizji klinicznej</span></li>
+      <li data-tilt><strong data-count="1">1<small>/ mies.</small></strong><span>zjazd weekendowy</span></li>
+      <li data-tilt><strong>2 miasta</strong><span>Wrocław i Świdnica</span></li>
     </ul>
   </div></div>
 
@@ -343,9 +418,9 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
     <div class="wrap">
       <div class="sec-head center rv"><span class="eyebrow">Dlaczego warto</span><h2>Terapia zabawą to osobna, rozwojowo dopasowana forma psychoterapii</h2></div>
       <div class="cards">
-        <article class="card rv"><div class="ico t">🧸</div><h3>Własny model i nauka</h3><p>Odrębny model teoretyczny z solidną bazą naukową — dopasowany do rozwoju dziecka.</p></article>
-        <article class="card rv"><div class="ico g">🌍</div><h3>Międzynarodowe standardy</h3><p>Zajęcia prowadzone zgodnie ze standardami PTTZ i IC-PTA, także przez kadrę z zagranicy.</p></article>
-        <article class="card rv"><div class="ico p">🎓</div><h3>Prosta droga do certyfikatu</h3><p>Profesjonalne przygotowanie do procesu certyfikacji terapeuty zabawą PTTZ.</p></article>
+        <article class="card rv" data-tilt><div class="ico t">🧸</div><h3>Własny model i nauka</h3><p>Odrębny model teoretyczny z solidną bazą naukową — dopasowany do rozwoju dziecka.</p></article>
+        <article class="card rv" data-tilt><div class="ico g">🌍</div><h3>Międzynarodowe standardy</h3><p>Zajęcia prowadzone zgodnie ze standardami PTTZ i IC-PTA, także przez kadrę z zagranicy.</p></article>
+        <article class="card rv" data-tilt><div class="ico p">🎓</div><h3>Prosta droga do certyfikatu</h3><p>Profesjonalne przygotowanie do procesu certyfikacji terapeuty zabawą PTTZ.</p></article>
       </div>
     </div>
   </section>
@@ -362,7 +437,7 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
           <li>Terapia relacji rodzic–dziecko (filial therapy, CPRT)</li>
           <li>Terapia w piaskownicy i analiza twórczości dzieci</li>
         </ul>
-        <p style="margin-top:24px"><a class="btn btn-ghost" href="#program" data-go="program">Pełny program</a></p>
+        <p style="margin-top:24px"><a class="btn btn-ghost magnetic" href="#program" data-go="program">Pełny program</a></p>
       </div>
     </div>
   </section>
@@ -371,10 +446,10 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
     <div class="wrap">
       <div class="sec-head rv"><span class="eyebrow">Ścieżka</span><h2>Cztery kroki do certyfikatu</h2></div>
       <ol class="steps rv">
-        <li><b>Kwalifikacja</b>Sprawdź zasady przyjęcia i złóż wniosek rekrutacyjny.</li>
-        <li><b>Szkolenie</b>Zjazdy weekendowe w akredytowanym ośrodku PTTZ.</li>
-        <li><b>Dokumentacja</b>Zbieraj potwierdzenia godzin pracy klinicznej i superwizji.</li>
-        <li><b>Wniosek</b>Złóż wniosek certyfikacyjny w PTTZ — pomagamy z formalnościami.</li>
+        <li data-tilt="5"><b>Kwalifikacja</b>Sprawdź zasady przyjęcia i złóż wniosek rekrutacyjny.</li>
+        <li data-tilt="5"><b>Szkolenie</b>Zjazdy weekendowe w akredytowanym ośrodku PTTZ.</li>
+        <li data-tilt="5"><b>Dokumentacja</b>Zbieraj potwierdzenia godzin pracy klinicznej i superwizji.</li>
+        <li data-tilt="5"><b>Wniosek</b>Złóż wniosek certyfikacyjny w PTTZ — pomagamy z formalnościami.</li>
       </ol>
     </div>
   </section>
@@ -383,7 +458,7 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
     <div class="wrap">
       <div class="band rv">
         <div><h2>Masz pytania o szkolenie?</h2><p>Napisz lub zadzwoń — pomożemy dobrać ścieżkę.</p></div>
-        <a class="btn btn-primary" href="#kontakt" data-go="kontakt">Skontaktuj się</a>
+        <a class="btn btn-primary magnetic" href="#kontakt" data-go="kontakt">Skontaktuj się</a>
       </div>
     </div>
   </section>
@@ -391,7 +466,7 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
 
 <!-- ================= O NAS ================= -->
 <div class="view" id="v-o-nas">
-  <div class="phead"><div class="wrap"><span class="eyebrow">O nas</span><h1>Rozwijamy terapię zabawą w Polsce</h1><p>Z myślą o dzieciach, młodzieży i rodzinach.</p></div></div>
+  <div class="phead stage"><span class="glow" aria-hidden="true"></span><div class="wrap"><div class="ptext" data-avoid="16"><span class="eyebrow">O nas</span><h1>Rozwijamy terapię zabawą w Polsce</h1><p>Z myślą o dzieciach, młodzieży i rodzinach.</p></div></div></div>
   <section>
     <div class="wrap split top">
       <div class="rv">
@@ -408,12 +483,12 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
     <div class="wrap">
       <div class="sec-head rv"><span class="eyebrow">Zespół</span><h2>Osoby prowadzące szkolenia i superwizje</h2></div>
       <div class="team">
-        <article class="person rv"><div class="avatar" style="background:var(--teal)">JB</div><h3>Joanna Babińska</h3><div class="role">LPC, CPCS, RPT-S</div>
+        <article class="person rv" data-tilt><div class="avatar" style="background:var(--teal)">JB</div><h3>Joanna Babińska</h3><div class="role">LPC, CPCS, RPT-S</div>
           <ul><li>Certyfikowana superwizorka psychoterapii i terapii zabawą</li><li>Pracuje z dziećmi, młodzieżą, dorosłymi i rodzinami</li><li>Dom na Drzewie</li></ul>
           <a class="btn btn-ghost btn-sm" href="tel:+48696193375">696 193 375</a></article>
-        <article class="person rv"><div class="avatar" style="background:var(--green-700)">MT</div><h3>Magdalena Turowicz</h3><div class="role">Terapeutka</div>
+        <article class="person rv" data-tilt><div class="avatar" style="background:var(--green-700)">MT</div><h3>Magdalena Turowicz</h3><div class="role">Terapeutka</div>
           <ul><li>Specjalizacja: terapia zabawą, praca z rodziną</li><li>Warsztaty i szkolenia praktyczne</li></ul></article>
-        <article class="person rv"><div class="avatar" style="background:var(--pink-700)">MK</div><h3>Mateusz Kolaszkiewicz</h3><div class="role">Psychoterapeuta</div>
+        <article class="person rv" data-tilt><div class="avatar" style="background:var(--pink-700)">MK</div><h3>Mateusz Kolaszkiewicz</h3><div class="role">Psychoterapeuta</div>
           <ul><li>Doświadczenie kliniczne w pracy z dziećmi i młodzieżą</li><li>Wsparcie rodzin i opiekunów</li></ul></article>
       </div>
       <p class="note" style="margin-top:20px">Makieta: zdjęcia zespołu na obecnej stronie nie działają (404), więc użyto inicjałów. Po dodaniu zdjęć zastąpią awatary.</p>
@@ -423,15 +498,15 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
 
 <!-- ================= SZKOLENIE ================= -->
 <div class="view" id="v-szkolenie">
-  <div class="phead"><div class="wrap"><span class="eyebrow">Szkolenie</span><h1>Szkolenie — Terapia Zabawą</h1><p>Program przygotowujący do Certyfikatu Terapeuty Zabawą PTTZ, zgodny z międzynarodowymi standardami IC-PTA.</p></div></div>
+  <div class="phead stage"><span class="glow" aria-hidden="true"></span><div class="wrap"><div class="ptext" data-avoid="16"><span class="eyebrow">Szkolenie</span><h1>Szkolenie — Terapia Zabawą</h1><p>Program przygotowujący do Certyfikatu Terapeuty Zabawą PTTZ, zgodny z międzynarodowymi standardami IC-PTA.</p></div></div></div>
   <section>
     <div class="wrap split top">
       <div>
         <div class="cards" style="grid-template-columns:1fr 1fr;margin-bottom:34px">
-          <div class="card rv"><div class="ico t">📚</div><h3>150 godzin</h3><p>warsztatowo-wykładowych</p></div>
-          <div class="card rv"><div class="ico g">🗓️</div><h3>Raz w miesiącu</h3><p>zjazdy weekendowe</p></div>
-          <div class="card rv"><div class="ico p">🎲</div><h3>Praca z dzieckiem</h3><p>warsztaty bezpośredniej pracy</p></div>
-          <div class="card rv"><div class="ico b">🧭</div><h3>35 godzin</h3><p>superwizji klinicznej</p></div>
+          <div class="card rv" data-tilt><div class="ico t">📚</div><h3>150 godzin</h3><p>warsztatowo-wykładowych</p></div>
+          <div class="card rv" data-tilt><div class="ico g">🗓️</div><h3>Raz w miesiącu</h3><p>zjazdy weekendowe</p></div>
+          <div class="card rv" data-tilt><div class="ico p">🎲</div><h3>Praca z dzieckiem</h3><p>warsztaty bezpośredniej pracy</p></div>
+          <div class="card rv" data-tilt><div class="ico b">🧭</div><h3>35 godzin</h3><p>superwizji klinicznej</p></div>
         </div>
         <h2 class="rv">Dla kogo?</h2>
         <ul class="checks rv"><li>Psychoterapeuci po ukończonym szkoleniu</li><li>Psychoterapeuci w trakcie szkolenia</li><li>Poziom zaawansowany</li></ul>
@@ -449,15 +524,15 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
 
       <aside class="price" aria-labelledby="ph">
         <h3 id="ph">Cennik</h3>
-        <div class="seg" role="group" aria-label="Sposób płatności">
+        <div class="seg" id="seg" data-mode="full" role="group" aria-label="Sposób płatności">
           <button type="button" data-mode="full" aria-pressed="true">Całość</button>
           <button type="button" data-mode="rates" aria-pressed="false">W ratach</button>
         </div>
-        <div class="amount" id="amount">15 000 zł</div>
+        <div class="amount" id="amount">15&nbsp;000&nbsp;zł</div>
         <div class="sub" id="sub">Jednorazowo — zajęcia praktyczne oraz superwizja.</div>
         <div class="bar" aria-hidden="true"><i class="b1" id="b1" style="width:0"></i><i class="b2" id="b2" style="width:100%"></i></div>
-        <div class="legend" id="legend"><span class="l2">Całość: 15 000 zł</span></div>
-        <a class="btn" href="#kontakt" data-go="kontakt">Zapisz się</a>
+        <div class="legend" id="legend"><span class="l2">Całość: 15&nbsp;000&nbsp;zł</span></div>
+        <a class="btn magnetic" href="#kontakt" data-go="kontakt">Zapisz się</a>
         <small class="fine">Cena obejmuje zajęcia praktyczne oraz superwizję. Razem 15 000 zł (2 000 zł + 10 × 1 300 zł).</small>
       </aside>
     </div>
@@ -465,14 +540,14 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
   <section class="tint">
     <div class="wrap"><div class="band rv" style="background:#fff;border:1px solid var(--line)">
       <div><h2>Masz pytania?</h2><p>Napisz do nas — chętnie pomożemy dobrać ścieżkę szkolenia.</p></div>
-      <div style="display:flex;gap:12px;flex-wrap:wrap"><a class="btn btn-ghost" href="#program" data-go="program">Program szkolenia</a><a class="btn btn-primary" href="#kontakt" data-go="kontakt">Kontakt</a></div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap"><a class="btn btn-ghost magnetic" href="#program" data-go="program">Program szkolenia</a><a class="btn btn-primary magnetic" href="#kontakt" data-go="kontakt">Kontakt</a></div>
     </div></div>
   </section>
 </div>
 
 <!-- ================= PROGRAM ================= -->
 <div class="view" id="v-program">
-  <div class="phead"><div class="wrap"><span class="eyebrow">Program</span><h1>Wiedza, praktyka kliniczna i superwizja</h1><p>Przygotowanie do Certyfikatu Terapeuty Zabawą PTTZ: całościowy trening, terapia własna, doświadczenie kliniczne oraz superwizja.</p></div></div>
+  <div class="phead stage"><span class="glow" aria-hidden="true"></span><div class="wrap"><div class="ptext" data-avoid="16"><span class="eyebrow">Program</span><h1>Wiedza, praktyka kliniczna i superwizja</h1><p>Przygotowanie do Certyfikatu Terapeuty Zabawą PTTZ: całościowy trening, terapia własna, doświadczenie kliniczne oraz superwizja.</p></div></div></div>
   <section>
     <div class="wrap split top">
       <div>
@@ -519,9 +594,9 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
     <div class="wrap">
       <div class="sec-head rv"><span class="eyebrow">Absolwent</span><h2>Kompetencje po szkoleniu</h2></div>
       <div class="cards">
-        <article class="card rv"><div class="ico t">💬</div><h3>Relacja i proces</h3><p>Budowanie relacji terapeutycznej i planowanie procesu; dokumentacja i ewaluacja terapii.</p></article>
-        <article class="card rv"><div class="ico g">🧩</div><h3>Techniki i diagnoza</h3><p>Rozpoznawanie trudności rozwojowych, podstawy diagnostyki, narzędzia terapii zabawą, praca z traumą.</p></article>
-        <article class="card rv"><div class="ico p">⚖️</div><h3>Etyka i rozwój</h3><p>Praca zgodnie z Kodeksem PTTZ oraz dbałość o własny dobrostan psychiczny.</p></article>
+        <article class="card rv" data-tilt><div class="ico t">💬</div><h3>Relacja i proces</h3><p>Budowanie relacji terapeutycznej i planowanie procesu; dokumentacja i ewaluacja terapii.</p></article>
+        <article class="card rv" data-tilt><div class="ico g">🧩</div><h3>Techniki i diagnoza</h3><p>Rozpoznawanie trudności rozwojowych, podstawy diagnostyki, narzędzia terapii zabawą, praca z traumą.</p></article>
+        <article class="card rv" data-tilt><div class="ico p">⚖️</div><h3>Etyka i rozwój</h3><p>Praca zgodnie z Kodeksem PTTZ oraz dbałość o własny dobrostan psychiczny.</p></article>
       </div>
       <p class="note" style="margin-top:20px">Uwaga redakcyjna: bloki programu sumują się do 155 godz., a oferta podaje 150 godz. — do wyjaśnienia przed publikacją.</p>
     </div>
@@ -530,7 +605,7 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
 
 <!-- ================= WYMOGI ================= -->
 <div class="view" id="v-wymogi">
-  <div class="phead"><div class="wrap"><span class="eyebrow">Wymogi certyfikacyjne</span><h1>Czy kwalifikujesz się do szkolenia?</h1><p>Zaznacz, co już spełniasz — zobaczysz, ile brakuje do przyjęcia.</p></div></div>
+  <div class="phead stage"><span class="glow" aria-hidden="true"></span><div class="wrap"><div class="ptext" data-avoid="16"><span class="eyebrow">Wymogi certyfikacyjne</span><h1>Czy kwalifikujesz się do szkolenia?</h1><p>Zaznacz, co już spełniasz — zobaczysz, ile brakuje do przyjęcia.</p></div></div></div>
   <section>
     <div class="wrap split top">
       <div class="checker rv">
@@ -541,7 +616,7 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
         <label class="q"><input type="checkbox" class="elig"><span class="box"></span><span class="t">Złożyłem/am wniosek rekrutacyjny z wymaganymi dokumentami.</span></label>
         <label class="q"><input type="checkbox" class="elig"><span class="box"></span><span class="t">Odbyłem/am rozmowę wstępną.</span></label>
         <div class="meter" aria-live="polite"><div class="ring" id="ring"><b id="ringv">0/5</b></div><p><strong id="elig-t">Zacznij zaznaczać</strong><span id="elig-d">Wymagane jest spełnienie wszystkich pięciu punktów.</span></p></div>
-        <a class="btn btn-primary" id="elig-cta" href="#kontakt" data-go="kontakt" style="margin-top:10px">Zapytaj o szczegóły</a>
+        <a class="btn btn-primary magnetic" id="elig-cta" href="#kontakt" data-go="kontakt" style="margin-top:10px">Zapytaj o szczegóły</a>
       </div>
       <div>
         <h2 class="rv">Kryteria uzyskania certyfikatu PTTZ</h2>
@@ -572,7 +647,7 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
 
 <!-- ================= KONTAKT ================= -->
 <div class="view" id="v-kontakt">
-  <div class="phead"><div class="wrap"><span class="eyebrow">Kontakt</span><h1>Porozmawiajmy</h1><p>Odpowiemy na pytania o szkolenie, rekrutację i certyfikację.</p></div></div>
+  <div class="phead stage"><span class="glow" aria-hidden="true"></span><div class="wrap"><div class="ptext" data-avoid="16"><span class="eyebrow">Kontakt</span><h1>Porozmawiajmy</h1><p>Odpowiemy na pytania o szkolenie, rekrutację i certyfikację.</p></div></div></div>
   <section>
     <div class="wrap cgrid">
       <div class="rv">
@@ -589,7 +664,7 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
           <div class="field"><label for="f-mail">E-mail</label><input id="f-mail" name="mail" type="email" autocomplete="email" required><div class="err">Podaj poprawny adres e-mail.</div></div>
           <div class="field"><label for="f-topic">Temat</label><select id="f-topic"><option>Zapis na szkolenie</option><option>Pytanie o program</option><option>Certyfikacja PTTZ</option><option>Inne</option></select></div>
           <div class="field"><label for="f-msg">Wiadomość</label><textarea id="f-msg" required></textarea><div class="err">Napisz kilka słów.</div></div>
-          <button class="btn btn-primary" type="submit" style="width:100%">Wyślij wiadomość</button>
+          <button class="btn btn-primary magnetic" type="submit" style="width:100%">Wyślij wiadomość</button>
         </form>
         <div class="ok" role="status"><div class="big">💌</div><h3>Dziękujemy!</h3><p>To makieta — wiadomość nie została wysłana. W wersji docelowej formularz trafi na adres szkoły.</p><button class="btn btn-ghost btn-sm" id="again" type="button">Wypełnij ponownie</button></div>
       </div>
@@ -599,7 +674,7 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
 
 </main>
 
-<!-- shared: quick links -->
+<!-- wspólne: szybkie linki -->
 <section style="padding-top:20px">
   <div class="wrap">
     <div class="quick">
@@ -624,13 +699,417 @@ footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-
 
 <div class="dock"><a class="btn btn-ghost btn-sm" href="tel:+48696193375">📞 Zadzwoń</a><a class="btn btn-primary btn-sm" href="#szkolenie" data-go="szkolenie">Zapisz się</a></div>
 
-<script>
-document.documentElement.classList.add('js');
-const views=['start','o-nas','szkolenie','program','wymogi','kontakt'];
-const burger=document.querySelector('.burger'),menu=document.getElementById('menu');
-const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}}),{threshold:.12});
+<!-- warstwy canvas (HTML5): zabawki w nagłówku + iskry/konfetti nad stroną -->
+<canvas id="fx-toys" aria-hidden="true"></canvas>
+<canvas id="fx-ov" aria-hidden="true"></canvas>
 
-function show(name,scroll=true){
+<script>
+'use strict';
+/* =====================================================================
+   1) NARZĘDZIA I USTAWIENIA
+   ===================================================================== */
+const TAU=Math.PI*2;
+const rand=(a,b)=>a+Math.random()*(b-a);
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+const pick=a=>a[(Math.random()*a.length)|0];
+const root=document.documentElement;
+root.classList.add('js');
+const mqReduce=matchMedia('(prefers-reduced-motion: reduce)');
+const UI_SEL='a,button,input,select,textarea,summary,label,[role=button]';
+const PAL=[{c:'#2bb6c4',d:'#1a97a4'},{c:'#8bcf6a',d:'#67af47'},{c:'#f49ac1',d:'#df70a6'},{c:'#f6dc6e',d:'#e3c446'}];
+const INK='#12303a';
+let fxOn;
+try{const s=localStorage.getItem('stz-fx');fxOn=s===null?!mqReduce.matches:s==='1'}catch(_){fxOn=!mqReduce.matches}
+
+/* =====================================================================
+   2) STAN
+   ===================================================================== */
+let SX=scrollX,SY=scrollY;                                   // przewinięcie (bez wymuszania layoutu)
+const PT={x:-1e4,y:-1e4,vx:0,vy:0,type:'mouse',t:0};         // wskaźnik (mysz / dotyk / rysik)
+const ST={el:null,kind:'hero',w:0,h:0,ch:0,left:0,top:0,dpr:1,toys:[],avoid:[],drag:null,lm:0,t0:0,ro:null,rt:0,vis:false};
+const SC={x:0,y:0,gx:0,gy:0,wx:9,wy:9,wgx:9,wgy:9};         // scena: paralaksa i poświata
+const CV=document.getElementById('fx-toys'),ctx=CV.getContext('2d');
+const OV=document.getElementById('fx-ov'),octx=OV.getContext('2d');
+let parts=[],ovDirty=false;
+
+/* =====================================================================
+   3) WARSTWA NAD STRONĄ: iskry za kursorem i konfetti
+   ===================================================================== */
+function sizeOV(){const d=Math.min(devicePixelRatio||1,1.5);OV.width=Math.round(innerWidth*d);OV.height=Math.round(innerHeight*d);octx.setTransform(d,0,0,d,0,0);ovDirty=false}
+function addPart(o){if(parts.length>320)parts.shift();parts.push(o)}
+function burst(x,y,n,power,cols){
+  if(!fxOn)return;n=n||14;power=power||1;
+  for(let i=0;i<n;i++){
+    const a=rand(0,TAU),s=rand(120,430)*power,p=cols?pick(cols):pick(PAL);
+    addPart({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-150*power,g:820,k:1.7,age:0,life:rand(.8,1.5),size:rand(4,8.5),col:p.c,kind:pick(['c','s','r','r']),rot:rand(0,TAU),vr:rand(-9,9)});
+  }
+}
+function sparkle(x,y){
+  const p=pick(PAL);
+  addPart({x:x+rand(-4,4),y:y+rand(-4,4),vx:rand(-26,26),vy:rand(-46,-6),g:34,k:1.2,age:0,life:rand(.55,.95),size:rand(3,6.5),col:p.c,kind:Math.random()<.45?'s':'c',rot:rand(0,TAU),vr:rand(-3,3)});
+}
+function spark(c,r){c.beginPath();c.moveTo(0,-r);c.quadraticCurveTo(0,0,r,0);c.quadraticCurveTo(0,0,0,r);c.quadraticCurveTo(0,0,-r,0);c.quadraticCurveTo(0,0,0,-r);c.fill()}
+function stepParts(dt){
+  if(!parts.length){if(ovDirty){octx.clearRect(0,0,innerWidth,innerHeight);ovDirty=false}return}
+  octx.clearRect(0,0,innerWidth,innerHeight);ovDirty=true;
+  for(let i=parts.length-1;i>=0;i--){
+    const p=parts[i];p.age+=dt;
+    if(p.age>=p.life){parts[i]=parts[parts.length-1];parts.pop();continue}
+    const k=p.age/p.life,damp=Math.exp(-p.k*dt);
+    p.vx*=damp;p.vy=p.vy*damp+p.g*dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.rot+=p.vr*dt;
+    const s=p.size*(1-.45*k);
+    octx.globalAlpha=Math.min(1,(1-k)*1.6);octx.fillStyle=p.col;
+    if(p.kind==='c'){octx.beginPath();octx.arc(p.x,p.y,s,0,TAU);octx.fill()}
+    else{octx.save();octx.translate(p.x,p.y);octx.rotate(p.rot);if(p.kind==='s')spark(octx,s*1.7);else octx.fillRect(-s,-s*.5,s*2,s);octx.restore()}
+  }
+  octx.globalAlpha=1;
+}
+
+/* =====================================================================
+   4) ZABAWKI (canvas): rysowanie
+   ===================================================================== */
+const circ=(c,x,y,r,f)=>{c.beginPath();c.arc(x,y,r,0,TAU);c.fillStyle=f;c.fill()};
+function rr(c,x,y,w,h,r){c.beginPath();c.moveTo(x+r,y);c.arcTo(x+w,y,x+w,y+h,r);c.arcTo(x+w,y+h,x,y+h,r);c.arcTo(x,y+h,x,y,r);c.arcTo(x,y,x+w,y,r);c.closePath()}
+const DRAW={
+  ball(c,t){const r=t.r;circ(c,0,0,r,t.col);c.save();c.beginPath();c.arc(0,0,r,0,TAU);c.clip();
+    c.fillStyle='rgba(255,255,255,.55)';c.fillRect(-r,-r*.22,r*2,r*.44);
+    c.globalAlpha=.3;c.fillStyle=t.dark;c.fillRect(-r,r*.22,r*2,r);c.restore();
+    circ(c,-r*.36,-r*.44,r*.15,'rgba(255,255,255,.75)')},
+  bear(c,t){const r=t.r*.88;
+    circ(c,-r*.7,-r*.74,r*.38,t.col);circ(c,r*.7,-r*.74,r*.38,t.col);
+    circ(c,-r*.7,-r*.74,r*.2,'rgba(255,255,255,.55)');circ(c,r*.7,-r*.74,r*.2,'rgba(255,255,255,.55)');
+    circ(c,0,0,r,t.col);circ(c,0,r*.34,r*.46,'rgba(255,255,255,.64)');
+    circ(c,-r*.36,-r*.14,r*.09,INK);circ(c,r*.36,-r*.14,r*.09,INK);circ(c,0,r*.2,r*.14,INK);
+    c.strokeStyle=INK;c.lineWidth=r*.07;c.lineCap='round';
+    c.beginPath();c.arc(-r*.12,r*.4,r*.12,0,Math.PI);c.stroke();c.beginPath();c.arc(r*.12,r*.4,r*.12,0,Math.PI);c.stroke()},
+  star(c,t){const R=t.r*.8,ri=R*.5;c.beginPath();
+    for(let i=0;i<10;i++){const a=-Math.PI/2+i*Math.PI/5,q=i%2?ri:R;c[i?'lineTo':'moveTo'](Math.cos(a)*q,Math.sin(a)*q)}
+    c.closePath();c.fillStyle=t.col;c.strokeStyle=t.col;c.lineJoin='round';c.lineWidth=t.r*.26;c.fill();c.stroke();
+    circ(c,-R*.18,-R*.1,R*.12,'rgba(255,255,255,.55)')},
+  ring(c,t){c.beginPath();c.arc(0,0,t.r*.7,0,TAU);c.strokeStyle=t.col;c.lineWidth=t.r*.38;c.stroke();
+    c.beginPath();c.arc(0,0,t.r*.7,-2.6,-1.6);c.strokeStyle='rgba(255,255,255,.6)';c.lineWidth=t.r*.12;c.lineCap='round';c.stroke()},
+  tri(c,t){const R=t.r*.74;c.beginPath();
+    for(let i=0;i<3;i++){const a=-Math.PI/2+i*TAU/3;c[i?'lineTo':'moveTo'](Math.cos(a)*R,Math.sin(a)*R)}
+    c.closePath();c.fillStyle=t.col;c.strokeStyle=t.col;c.lineJoin='round';c.lineWidth=t.r*.32;c.fill();c.stroke()},
+  block(c,t){const s=t.r*1.52,h=s/2,rad=s*.22;
+    rr(c,-h,-h+s*.09,s,s,rad);c.fillStyle=t.dark;c.fill();
+    rr(c,-h,-h,s,s,rad);c.fillStyle=t.col;c.fill();
+    c.fillStyle=t.col===PAL[3].c?INK:'#fff';
+    c.font='900 '+(s*.6).toFixed(1)+'px Nunito,system-ui,sans-serif';c.textAlign='center';c.textBaseline='middle';
+    c.fillText(t.ch||'A',0,s*.04)}
+};
+function drawToy(t){
+  const sc=t.s*(t.grab?1.14:1)*(1+t.pop*.28);if(sc<.02)return;
+  ctx.save();ctx.translate(t.x,t.y+t.r*(t.grab?.62:.3));ctx.scale(1,.34);
+  ctx.beginPath();ctx.arc(0,0,t.r*.9*sc,0,TAU);ctx.fillStyle='rgba(18,48,58,'+(t.grab?.11:.07)+')';ctx.fill();ctx.restore();
+  ctx.save();ctx.translate(t.x,t.y-(t.grab?7:0));ctx.rotate(t.rot);ctx.scale(sc,sc);DRAW[t.k](ctx,t);ctx.restore();
+}
+function drawToys(){
+  ctx.clearRect(0,0,ST.w,ST.ch);
+  for(const t of ST.toys)drawToy(t);                         // przeciągana zabawka jest zawsze na końcu tablicy = na wierzchu
+}
+
+/* =====================================================================
+   5) ZABAWKI: rozmieszczenie i fizyka
+   ===================================================================== */
+const LETTERS='ZABAWA'.split('');
+const easeOutBack=x=>{const a=x-1;return 1+2.70158*a*a*a+1.70158*a*a};
+function circleRect(x,y,r,b){const cx=clamp(x,b.x,b.x+b.w),cy=clamp(y,b.y,b.y+b.h);return Math.hypot(x-cx,y-cy)<r}
+function place(r){
+  for(let a=0;a<90;a++){
+    const x=rand(r+8,ST.w-r-8),y=rand(r+8,ST.h-r-8);
+    if(ST.avoid.some(b=>circleRect(x,y,r,b)))continue;
+    if(ST.toys.some(o=>Math.hypot(o.hx-x,o.hy-y)<o.r+r+36))continue;
+    return{x,y};
+  }
+  return null;
+}
+function buildToys(){
+  ST.toys=[];ST.drag=null;
+  ctx.clearRect(0,0,ST.w,ST.ch);
+  if(!fxOn||ST.w<50||ST.h<50)return;
+  const hero=ST.kind==='hero',narrow=ST.w<700;
+  const n=hero?(narrow?6:clamp(Math.round(ST.w*ST.h/40000),12,24)):(ST.w<760?0:clamp(Math.round(ST.w*ST.h/52000),4,9));
+  const list=[];
+  if(hero&&!narrow)LETTERS.forEach(ch=>list.push({k:'block',ch}));
+  const pool=['ball','bear','star','star','ring','tri','bear','ball','block'];
+  while(list.length<n){const k=pick(pool);list.push(k==='block'?{k,ch:pick(LETTERS)}:{k})}
+  const cols=[...PAL].sort(()=>Math.random()-.5);
+  ST.t0=performance.now()/1000;
+  list.forEach((o,i)=>{
+    const base=narrow?rand(13,20):rand(19,31);
+    const r=o.k==='bear'?base*1.12:o.k==='ring'?base*.95:base;
+    const spot=place(r);if(!spot)return;
+    const p=cols[i%cols.length];
+    ST.toys.push({k:o.k,ch:o.ch,col:p.c,dark:p.d,r,x:spot.x,y:spot.y,hx:spot.x,hy:spot.y,vx:0,vy:0,rot:rand(-.6,.6),vr:0,spin:rand(-.35,.35),ph:rand(0,TAU),fx:rand(.35,.8),fy:rand(.3,.7),ax:rand(5,12),ay:rand(6,14),m:r*r,depth:rand(.4,1.2),grab:false,s:0,pop:0,born:i*.05});
+  });
+}
+function toStage(cx,cy){const x=cx-(ST.left-SX),y=cy-(ST.top-SY);return{x,y,in:x>=0&&y>=0&&x<=ST.w&&y<=ST.h}}
+function hitToy(x,y){
+  for(let i=ST.toys.length-1;i>=0;i--){const t=ST.toys[i];if(t.s<.6)continue;if(Math.hypot(x-t.x,y-t.y)<=t.r*1.05+4)return t}
+  return null;
+}
+function stepToys(dt,time){
+  const toys=ST.toys;if(!toys.length)return;
+  const w=ST.w,h=ST.h,K=5,C=1.6;
+  const px=PT.x-(ST.left-SX),py=PT.y-(ST.top-SY);
+  const near=fxOn&&PT.x>-9e3&&px>-60&&px<w+60&&py>-60&&py<h+60&&!ST.drag;
+  const sp=Math.hypot(PT.vx,PT.vy),boost=1+Math.min(sp,1600)/800;
+  for(const t of toys){
+    t.pop*=Math.exp(-5*dt);
+    t.s=easeOutBack(clamp((time-ST.t0-t.born)/.55,0,1));
+    if(t.grab){                                              // przeciągana: podąża za kursorem, zapamiętujemy prędkość do rzutu
+      const D=ST.drag,tx=px+D.ox,ty=py+D.oy,f=Math.min(1,dt*30);
+      const nx=t.x+(tx-t.x)*f,ny=t.y+(ty-t.y)*f;
+      t.vx=t.vx*.55+((nx-t.x)/dt)*.45;t.vy=t.vy*.55+((ny-t.y)/dt)*.45;
+      t.x=nx;t.y=ny;t.vr+=(clamp(t.vx*.012,-8,8)-t.vr)*Math.min(1,dt*5);t.rot+=t.vr*dt;
+      continue;
+    }
+    const tx=t.hx+Math.sin(time*t.fx+t.ph)*t.ax-SC.x*t.depth*22;       // „dom” zabawki + dryf + paralaksa od myszy
+    const ty=t.hy+Math.cos(time*t.fy+t.ph)*t.ay-SC.y*t.depth*16;
+    t.vx+=((tx-t.x)*K-t.vx*C)*dt;t.vy+=((ty-t.y)*K-t.vy*C)*dt;
+    if(near){                                                // kursor odpycha zabawki
+      const dx=t.x-px,dy=t.y-py,R=t.r+100,d2=dx*dx+dy*dy;
+      if(d2<R*R){const d=Math.sqrt(d2)||.01,k=1-d/R,f=k*k*2800*boost;
+        t.vx+=dx/d*f*dt;t.vy+=dy/d*f*dt;
+        t.vr+=((dx*PT.vy-dy*PT.vx)/(d*(sp+60)))*k*dt*40}
+    }
+    t.x+=t.vx*dt;t.y+=t.vy*dt;
+    t.vr+=(t.spin-t.vr)*Math.min(1,dt*.9);t.rot+=(t.vr+t.vx*.004)*dt;
+  }
+  for(let i=0;i<toys.length;i++){                            // zderzenia
+    const a=toys[i];
+    for(let j=i+1;j<toys.length;j++){
+      const b=toys[j],dx=b.x-a.x,dy=b.y-a.y,min=a.r+b.r,d2=dx*dx+dy*dy;
+      if(d2>=min*min||d2===0)continue;
+      const d=Math.sqrt(d2),nx=dx/d,ny=dy/d,ov=min-d;
+      const ia=a.grab?0:1/a.m,ib=b.grab?0:1/b.m,is=ia+ib;if(!is)continue;
+      a.x-=nx*ov*ia/is;a.y-=ny*ov*ia/is;b.x+=nx*ov*ib/is;b.y+=ny*ov*ib/is;
+      const rvn=(b.vx-a.vx)*nx+(b.vy-a.vy)*ny;
+      if(rvn<0){const j2=-(1.72)*rvn/is;a.vx-=j2*ia*nx;a.vy-=j2*ia*ny;b.vx+=j2*ib*nx;b.vy+=j2*ib*ny;a.vr+=rand(-2,2);b.vr+=rand(-2,2)}
+    }
+  }
+  for(const t of toys){                                      // ściany sceny
+    const m=t.r;
+    if(t.x<m){t.x=m;t.vx=Math.abs(t.vx)*.6}else if(t.x>w-m){t.x=w-m;t.vx=-Math.abs(t.vx)*.6}
+    if(t.y<m){t.y=m;t.vy=Math.abs(t.vy)*.6}else if(t.y>h-m){t.y=h-m;t.vy=-Math.abs(t.vy)*.6}
+  }
+}
+
+/* =====================================================================
+   6) SCENA: paralaksa 3D zdjęcia, poświata za kursorem
+   ===================================================================== */
+function stepScene(dt,time){
+  const px=PT.x-(ST.left-SX),py=PT.y-(ST.top-SY);
+  const live=PT.type!=='touch'&&PT.x>-9e3&&performance.now()-PT.t<5000&&px>-80&&px<ST.w+80&&py>-80&&py<ST.ch+80;
+  let tx,ty,gx,gy;
+  if(live){tx=clamp((px/ST.w-.5)*2,-1,1);ty=clamp((py/ST.ch-.5)*2,-1,1);gx=px;gy=py}
+  else{tx=Math.sin(time*.5)*.4;ty=Math.cos(time*.36)*.3;gx=ST.w*(.62+Math.sin(time*.3)*.12);gy=ST.ch*(.35+Math.cos(time*.27)*.15)}   // spoczynek: delikatne kołysanie
+  const k=Math.min(1,dt*3.5),g=Math.min(1,dt*6);
+  SC.x+=(tx-SC.x)*k;SC.y+=(ty-SC.y)*k;SC.gx+=(gx-SC.gx)*g;SC.gy+=(gy-SC.gy)*g;
+  if(Math.abs(SC.x-SC.wx)>4e-4||Math.abs(SC.y-SC.wy)>4e-4||Math.abs(SC.gx-SC.wgx)>.3||Math.abs(SC.gy-SC.wgy)>.3){
+    const s=ST.el.style;
+    s.setProperty('--px',SC.x.toFixed(4));s.setProperty('--py',SC.y.toFixed(4));
+    s.setProperty('--cx',SC.gx.toFixed(1)+'px');s.setProperty('--cy',SC.gy.toFixed(1)+'px');
+    SC.wx=SC.x;SC.wy=SC.y;SC.wgx=SC.gx;SC.wgy=SC.gy;
+  }
+}
+function resetScene(){
+  if(!ST.el)return;
+  ['--px','--py','--cx','--cy'].forEach(p=>ST.el.style.removeProperty(p));
+  SC.wx=SC.wy=SC.wgx=SC.wgy=9;
+}
+
+/* =====================================================================
+   7) POMIAR SCENY I PODPIĘCIE DO WIDOKU
+   ===================================================================== */
+function measure(force){
+  const el=ST.el;if(!el||!el.getClientRects().length)return;
+  const r=el.getBoundingClientRect(),w=Math.round(r.width),ch=Math.round(r.height),h=ch-(+el.dataset.padb||0);
+  ST.left=r.left+SX;ST.top=r.top+SY;ST.lm=performance.now();
+  if(!force&&Math.abs(w-ST.w)<=24&&Math.abs(ch-ST.ch)<=24)return;
+  ST.w=w;ST.h=h;ST.ch=ch;ST.dpr=Math.min(devicePixelRatio||1,2);
+  CV.width=Math.round(w*ST.dpr);CV.height=Math.round(ch*ST.dpr);ctx.setTransform(ST.dpr,0,0,ST.dpr,0,0);
+  ST.avoid=[...el.querySelectorAll('[data-avoid]')].filter(n=>!n.dataset.avoidMin||w>=+n.dataset.avoidMin).map(n=>{
+    const b=n.getBoundingClientRect(),p=parseFloat(n.dataset.avoid)||0;
+    return{x:b.left-r.left-p,y:b.top-r.top-p,w:b.width+2*p,h:b.height+2*p};
+  });
+  buildToys();
+}
+function attachStage(el){
+  if(!el)return;
+  ST.el=el;ST.kind=el.classList.contains('hero')?'hero':'page';ST.toys=[];ST.drag=null;ST.w=ST.h=ST.ch=0;
+  el.prepend(CV);
+  el.style.setProperty('--sy',SY.toFixed(1));
+  root.classList.remove('dragging');
+  requestAnimationFrame(()=>{
+    measure(true);
+    if(!ST.ro)ST.ro=new ResizeObserver(()=>{clearTimeout(ST.rt);ST.rt=setTimeout(()=>measure(false),120)});
+    ST.ro.disconnect();ST.ro.observe(el);
+  });
+}
+
+/* =====================================================================
+   8) PĘTLA ANIMACJI
+   ===================================================================== */
+let lastT=0;
+function loop(now){
+  requestAnimationFrame(loop);
+  const dt=Math.min(.033,(now-lastT)/1000||.016);lastT=now;
+  if(document.hidden||!fxOn)return;
+  const time=now/1000;
+  if(now-PT.t>40){PT.vx*=Math.exp(-7*dt);PT.vy*=Math.exp(-7*dt)}
+  if(ST.el&&ST.w){
+    if(now-ST.lm>700)measure(false);
+    const top=ST.top-SY;ST.vis=top+ST.ch>0&&top<innerHeight;
+    if(ST.vis){stepScene(dt,time);stepToys(dt,time);drawToys()}
+  }
+  stepParts(dt);
+}
+
+/* =====================================================================
+   9) ZDARZENIA WSKAŹNIKA: ruch, łapanie, rzut, kliknięcie
+   ===================================================================== */
+const hintEl=document.getElementById('hint');
+let hintSeen=false;
+function hideHint(){hintSeen=true;hintEl&&hintEl.classList.add('gone')}
+const TR={x:null,y:null,acc:0};
+function trail(e){
+  if(e.pointerType==='touch'){return}
+  if(TR.x===null){TR.x=e.clientX;TR.y=e.clientY;return}
+  TR.acc+=Math.hypot(e.clientX-TR.x,e.clientY-TR.y);TR.x=e.clientX;TR.y=e.clientY;
+  let n=0;while(TR.acc>24&&n<3){TR.acc-=24;n++;sparkle(e.clientX,e.clientY)}
+  if(TR.acc>240)TR.acc=0;
+}
+function hover(e){
+  if(!ST.el||ST.drag||e.pointerType==='touch')return;
+  let t=null;
+  if(e.target instanceof Element&&!e.target.closest(UI_SEL)){const p=toStage(e.clientX,e.clientY);if(p.in)t=hitToy(p.x,p.y)}
+  ST.el.classList.toggle('can-grab',!!t);
+}
+function impulse(x,y,power){
+  for(const t of ST.toys){
+    if(t.grab)continue;
+    const dx=t.x-x,dy=t.y-y,d=Math.hypot(dx,dy)||1,R=230;
+    if(d<R){const k=1-d/R;t.vx+=dx/d*k*power;t.vy+=dy/d*k*power;t.vr+=rand(-5,5)*k}
+  }
+}
+function startDrag(t,p,e){
+  ST.drag={t,ox:t.x-p.x,oy:t.y-p.y,x0:e.clientX,y0:e.clientY,t0:performance.now()};
+  t.grab=true;t.vx=t.vy=0;
+  ST.toys.splice(ST.toys.indexOf(t),1);ST.toys.push(t);        // na wierzch
+  ST.el.classList.add('grabbing');ST.el.classList.remove('can-grab');root.classList.add('dragging');
+  hideHint();
+  e.preventDefault();
+}
+function endDrag(){
+  const D=ST.drag;if(!D)return;
+  const t=D.t;t.grab=false;
+  const moved=Math.hypot(PT.x-D.x0,PT.y-D.y0),dur=performance.now()-D.t0;
+  if(moved<6&&dur<400){                                       // samo kliknięcie w zabawkę = podskok + konfetti w jej kolorze
+    t.vy-=560;t.vr+=rand(-10,10);t.pop=1;
+    burst(ST.left-SX+t.x,ST.top-SY+t.y,12,.8,[{c:t.col},{c:t.dark},{c:'#fff'}]);
+  }else{
+    const sp=Math.hypot(t.vx,t.vy),max=1800;
+    if(sp>max){t.vx*=max/sp;t.vy*=max/sp}
+  }
+  ST.drag=null;
+  if(ST.el)ST.el.classList.remove('grabbing');
+  root.classList.remove('dragging');
+}
+addEventListener('pointermove',e=>{
+  const now=performance.now();
+  if(PT.x>-9e3){const dt=Math.max(.008,(now-PT.t)/1000);PT.vx=PT.vx*.5+((e.clientX-PT.x)/dt)*.5;PT.vy=PT.vy*.5+((e.clientY-PT.y)/dt)*.5}
+  PT.x=e.clientX;PT.y=e.clientY;PT.type=e.pointerType||'mouse';PT.t=now;
+  if(!fxOn)return;
+  trail(e);hover(e);magnets(e);
+},{passive:true});
+addEventListener('pointerdown',e=>{
+  if(!fxOn||e.button>0)return;
+  const ui=e.target instanceof Element&&e.target.closest(UI_SEL);
+  const p=ST.el?toStage(e.clientX,e.clientY):null;
+  if(!ui&&p&&p.in&&e.pointerType!=='touch'){
+    const t=hitToy(p.x,p.y);
+    if(t){PT.x=e.clientX;PT.y=e.clientY;startDrag(t,p,e);return}
+  }
+  burst(e.clientX,e.clientY,ui?7:12,.9);
+  if(p&&p.in){impulse(p.x,p.y,560);hideHint()}
+});
+addEventListener('pointerup',endDrag);
+addEventListener('pointercancel',endDrag);
+addEventListener('blur',endDrag);
+document.addEventListener('pointerleave',()=>{PT.x=PT.y=-1e4;if(ST.el)ST.el.classList.remove('can-grab')});
+document.addEventListener('selectstart',e=>{if(ST.drag)e.preventDefault()});
+document.addEventListener('dragstart',e=>{if(ST.drag)e.preventDefault()});
+addEventListener('scroll',()=>{SX=scrollX;SY=scrollY;queueScroll()},{passive:true});
+
+/* przewijanie: pasek postępu, cień nawigacji, paralaksa tła */
+const navwrap=document.querySelector('.navwrap'),progressBar=document.querySelector('.progress i');
+let scrollQueued=false;
+function queueScroll(){
+  if(scrollQueued)return;scrollQueued=true;
+  requestAnimationFrame(()=>{
+    scrollQueued=false;
+    const max=root.scrollHeight-innerHeight;
+    progressBar.style.transform='scaleX('+(max>0?clamp(SY/max,0,1):0)+')';
+    navwrap.classList.toggle('scrolled',SY>8);
+    if(ST.el&&fxOn)ST.el.style.setProperty('--sy',SY.toFixed(1));
+  });
+}
+
+/* =====================================================================
+   10) KAFELKI (pochylanie + poświata) I „MAGNETYCZNE” PRZYCISKI
+   ===================================================================== */
+document.querySelectorAll('[data-tilt]').forEach(el=>{
+  el.addEventListener('pointermove',e=>{
+    if(!fxOn||e.pointerType!=='mouse')return;
+    const r=el.getBoundingClientRect(),px=(e.clientX-r.left)/r.width,py=(e.clientY-r.top)/r.height,m=+el.dataset.tilt||7;
+    el.style.setProperty('--ry',((px-.5)*2*m).toFixed(2)+'deg');
+    el.style.setProperty('--rx',((.5-py)*2*m).toFixed(2)+'deg');
+    el.style.setProperty('--mx',(px*100).toFixed(1)+'%');
+    el.style.setProperty('--my',(py*100).toFixed(1)+'%');
+    el.classList.add('tilting');
+  });
+  el.addEventListener('pointerleave',()=>{
+    el.classList.remove('tilting');
+    ['--rx','--ry','--mx','--my'].forEach(p=>el.style.removeProperty(p));
+  });
+});
+let mags=[];
+function refreshMags(){mags=[...document.querySelectorAll('.nav>.btn-primary,.view.active .magnetic')]}
+function magnets(e){
+  if(e.pointerType==='touch'||!mags.length)return;
+  const rs=mags.map(m=>m.getBoundingClientRect());
+  mags.forEach((m,i)=>{
+    const r=rs[i];if(!r.width)return;
+    const dx=e.clientX-(r.left+r.width/2),dy=e.clientY-(r.top+r.height/2),R=Math.max(r.width,r.height)*.5+64,d=Math.hypot(dx,dy);
+    let v='0px 0px';
+    if(d<R){const k=1-d/R;v=clamp(dx*.3*k,-12,12).toFixed(1)+'px '+clamp(dy*.4*k,-9,9).toFixed(1)+'px'}
+    if(m.style.translate!==v){m.style.translate=v;m.classList.toggle('mag-on',d<R)}
+  });
+}
+
+/* =====================================================================
+   11) INTERFEJS: widoki, menu, kalkulator, program, kwalifikacja, formularz
+   ===================================================================== */
+const views=['start','o-nas','szkolenie','program','wymogi','kontakt'];
+const burger=document.querySelector('.burger'),menu=document.getElementById('menu'),pill=menu.querySelector('.pill');
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}}),{threshold:.12});
+const TITLES={start:'Szkoła Terapii Zabawą – makieta','o-nas':'O nas','szkolenie':'Szkolenie','program':'Program','wymogi':'Wymogi certyfikacyjne','kontakt':'Kontakt'};
+
+function movePill(a){
+  if(!pill)return;
+  if(!a||innerWidth<=960||!a.offsetWidth){pill.style.opacity=0;return}
+  pill.style.opacity=1;pill.style.width=a.offsetWidth+'px';pill.style.transform='translateX('+a.offsetLeft+'px)';
+}
+const currentLink=()=>menu.querySelector('a[aria-current=page]');
+const navLink=e=>{const a=e.target.closest&&e.target.closest('a[data-go]');return a&&!a.closest('.mob-cta')?a:null};
+menu.addEventListener('pointerover',e=>{const a=navLink(e);if(a)movePill(a)});
+menu.addEventListener('pointerleave',()=>movePill(currentLink()));
+menu.addEventListener('focusin',e=>{const a=navLink(e);if(a)movePill(a)});
+menu.addEventListener('focusout',()=>movePill(currentLink()));
+
+function show(name,scroll){
   if(!views.includes(name))name='start';
   document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id==='v-'+name));
   document.querySelectorAll('.links a[data-go]').forEach(a=>a.getAttribute('data-go')===name?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
@@ -639,32 +1118,35 @@ function show(name,scroll=true){
   v.querySelectorAll('.rv:not(.in)').forEach(el=>io.observe(el));
   v.querySelectorAll('.hbar i').forEach(i=>{i.style.width='0';requestAnimationFrame(()=>setTimeout(()=>i.style.width=i.dataset.w+'%',120))});
   if(name==='start')countUp();
-  document.title=({start:'Szkoła Terapii Zabawą – makieta','o-nas':'O nas','szkolenie':'Szkolenie','program':'Program','wymogi':'Wymogi certyfikacyjne','kontakt':'Kontakt'}[name])+(name==='start'?'':' · Szkoła Terapii Zabawą');
+  document.title=TITLES[name]+(name==='start'?'':' · Szkoła Terapii Zabawą');
   if(scroll)window.scrollTo({top:0,behavior:'auto'});
+  attachStage(v.querySelector('.stage'));
+  refreshMags();movePill(currentLink());
+  if(hintEl&&hintSeen)hintEl.classList.add('gone');
 }
 document.addEventListener('click',e=>{
   const a=e.target.closest('[data-go]');if(!a)return;
   e.preventDefault();const n=a.dataset.go;
-  history.pushState(null,'','#'+n);show(n);
+  history.pushState(null,'','#'+n);show(n,true);
 });
 addEventListener('popstate',()=>show(location.hash.slice(1),false));
 burger.addEventListener('click',()=>{const o=menu.classList.toggle('open');burger.setAttribute('aria-expanded',o)});
 
-/* count up */
 function countUp(){
   document.querySelectorAll('[data-count]').forEach(el=>{
     const end=+el.dataset.count,small=el.querySelector('small');if(!small||end<10)return;
-    const t0=performance.now();(function f(t){const p=Math.min((t-t0)/900,1),v=Math.round(end*(1-Math.pow(1-p,3)));
-      el.firstChild.nodeValue=v;if(p<1)requestAnimationFrame(f)})(t0);
+    const t0=performance.now();
+    (function f(t){const p=Math.min((t-t0)/900,1),v=Math.round(end*(1-Math.pow(1-p,3)));el.firstChild.nodeValue=v;if(p<1)requestAnimationFrame(f)})(t0);
   });
 }
 
-/* price calculator */
+/* kalkulator płatności */
 (function(){
   const fmt=n=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,' ')+' zł';
-  const amount=document.getElementById('amount'),sub=document.getElementById('sub'),legend=document.getElementById('legend'),b1=document.getElementById('b1'),b2=document.getElementById('b2');
-  document.querySelectorAll('.seg button').forEach(btn=>btn.addEventListener('click',()=>{
-    document.querySelectorAll('.seg button').forEach(b=>b.setAttribute('aria-pressed',b===btn));
+  const seg=document.getElementById('seg'),amount=document.getElementById('amount'),sub=document.getElementById('sub'),legend=document.getElementById('legend'),b1=document.getElementById('b1'),b2=document.getElementById('b2');
+  seg.querySelectorAll('button').forEach(btn=>btn.addEventListener('click',()=>{
+    seg.dataset.mode=btn.dataset.mode;
+    seg.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b===btn));
     if(btn.dataset.mode==='full'){
       amount.innerHTML=fmt(15000);sub.textContent='Jednorazowo — zajęcia praktyczne oraz superwizja.';
       b1.style.width='0%';b2.style.width='100%';legend.innerHTML='<span class="l2">Całość: '+fmt(15000)+'</span>';
@@ -676,29 +1158,64 @@ function countUp(){
   }));
 })();
 
-/* eligibility */
+/* sprawdzacz kwalifikacji (przy 5/5 — konfetti z pierścienia) */
 (function(){
   const boxes=[...document.querySelectorAll('.elig')],ring=document.getElementById('ring'),rv=document.getElementById('ringv'),t=document.getElementById('elig-t'),d=document.getElementById('elig-d'),cta=document.getElementById('elig-cta');
   const msg=[['Zacznij zaznaczać','Wymagane jest spełnienie wszystkich pięciu punktów.'],['Dobry początek','Sprawdź pozostałe punkty — w razie wątpliwości napisz do nas.'],['Już prawie','Brakuje kilku punktów, ale droga jest jasna.'],['Coraz bliżej','Zostały ostatnie kroki formalne.'],['Prawie gotowe','Jeden punkt dzieli Cię od spełnienia zasad przyjęcia.'],['Spełniasz zasady przyjęcia 🎉','Napisz do nas, aby ustalić dalsze kroki.']];
-  const upd=()=>{const n=boxes.filter(b=>b.checked).length;ring.style.setProperty('--v',n/5*100);rv.textContent=n+'/5';t.textContent=msg[n][0];d.textContent=msg[n][1];cta.textContent=n===5?'Zapisz się na szkolenie':'Zapytaj o szczegóły'};
+  let prev=0;
+  const upd=()=>{
+    const n=boxes.filter(b=>b.checked).length;
+    ring.style.setProperty('--v',n/5*100);rv.textContent=n+'/5';t.textContent=msg[n][0];d.textContent=msg[n][1];
+    cta.textContent=n===5?'Zapisz się na szkolenie':'Zapytaj o szczegóły';
+    if(n===5&&prev<5){const r=ring.getBoundingClientRect();burst(r.left+r.width/2,r.top+r.height/2,56,1.3)}
+    prev=n;
+  };
   boxes.forEach(b=>b.addEventListener('change',upd));
 })();
 
-/* form */
+/* formularz */
 (function(){
   const box=document.getElementById('form'),f=box.querySelector('form');
   f.addEventListener('submit',e=>{
     e.preventDefault();let ok=true;
     [['f-name',v=>v.trim().length>1],['f-mail',v=>/^\S+@\S+\.\S+$/.test(v)],['f-msg',v=>v.trim().length>3]].forEach(([id,test])=>{
-      const el=document.getElementById(id),good=test(el.value);el.closest('.field').classList.toggle('bad',!good);if(!good)ok=false});
-    if(ok)box.classList.add('sent');
+      const el=document.getElementById(id),good=test(el.value),fld=el.closest('.field');
+      fld.classList.remove('bad');if(!good){void fld.offsetWidth;fld.classList.add('bad');ok=false}
+    });
+    if(ok){box.classList.add('sent');const r=box.getBoundingClientRect();burst(r.left+r.width/2,r.top+Math.min(r.height/2,260),48,1.2)}
   });
   f.addEventListener('input',e=>e.target.closest('.field')?.classList.remove('bad'));
   document.getElementById('again').addEventListener('click',()=>{box.classList.remove('sent');f.reset()});
 })();
 
+/* przełącznik animacji */
+const fxbtn=document.getElementById('fxbtn');
+function applyFx(){
+  root.classList.toggle('nofx',!fxOn);
+  fxbtn.setAttribute('aria-pressed',String(fxOn));
+  fxbtn.textContent=fxOn?'✨ Animacje: wł.':'✨ Animacje: wył.';
+  if(!fxOn){
+    parts=[];ST.toys=[];ST.drag=null;ctx.clearRect(0,0,ST.w,ST.ch);octx.clearRect(0,0,innerWidth,innerHeight);
+    resetScene();root.classList.remove('dragging');
+    document.querySelectorAll('[data-tilt]').forEach(el=>el.classList.remove('tilting'));
+    document.querySelectorAll('.magnetic').forEach(m=>{m.style.translate=''});
+  }else if(ST.el){measure(true)}
+}
+fxbtn.addEventListener('click',()=>{
+  fxOn=!fxOn;
+  try{localStorage.setItem('stz-fx',fxOn?'1':'0')}catch(_){}
+  applyFx();
+});
+
+/* start */
+addEventListener('resize',()=>{sizeOV();movePill(currentLink());clearTimeout(ST.rt);ST.rt=setTimeout(()=>measure(false),150)});
+if(hintEl&&matchMedia('(hover: none)').matches)hintEl.textContent='✨ Dotknij ekranu — sypnie konfetti!';
 document.getElementById('yr').textContent=new Date().getFullYear();
+sizeOV();applyFx();
 show(location.hash.slice(1),false);
+queueScroll();
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(()=>{movePill(currentLink());measure(false)});
+requestAnimationFrame(loop);
 </script>
 </body>
 </html>
