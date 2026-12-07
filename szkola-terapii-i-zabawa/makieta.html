@@ -1,0 +1,704 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Szkoła Terapii Zabawą – makieta nowej strony</title>
+<meta name="description" content="Interaktywna makieta nowej strony Szkoły Terapii Zabawą: szkolenie do Certyfikatu Terapeuty Zabawą PTTZ, superwizje, wymogi certyfikacyjne.">
+<meta name="theme-color" content="#0b6b75">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/img/favicon-32.png">
+<link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
+<style>
+@font-face{font-family:"Nunito";font-weight:200 1000;font-display:swap;
+  src:url(assets/fonts/nunito-latin-ext-wght-normal.woff2) format("woff2");
+  unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Nunito";font-weight:200 1000;font-display:swap;
+  src:url(assets/fonts/nunito-latin-wght-normal.woff2) format("woff2");
+  unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+
+:root{
+  --ink:#12303a; --text:#33505a; --muted:#5d7780;
+  --teal:#0b6b75; --teal-600:#0f8591; --teal-400:#2bb6c4; --teal-100:#d5f1f4; --teal-50:#ecf9fa;
+  --green:#8bcf6a; --green-700:#3d7a26; --green-100:#e5f5da;
+  --pink:#f49ac1; --pink-700:#b0346f; --pink-100:#fde4ef;
+  --butter:#f6f2c6; --butter-50:#fcfae9;
+  --line:#e3edef; --bg:#fbfdfd; --white:#fff;
+  --r:20px; --r-sm:12px;
+  --shadow:0 1px 2px rgba(18,48,58,.06),0 10px 30px -12px rgba(18,48,58,.18);
+  --nav-h:68px;
+  --max:1120px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:400 17px/1.65 "Nunito",system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--text);background:var(--bg);padding-top:var(--nav-h)}
+img{max-width:100%;display:block}
+a{color:var(--teal);text-underline-offset:3px}
+h1,h2,h3,h4{color:var(--ink);line-height:1.15;margin:0 0 .5em;font-weight:800;letter-spacing:-.01em}
+h1{font-size:clamp(2.2rem,5.2vw,3.7rem)}
+h2{font-size:clamp(1.7rem,3.4vw,2.4rem)}
+h3{font-size:1.25rem}
+p{margin:0 0 1em}
+.wrap{max-width:var(--max);margin:0 auto;padding:0 22px}
+.skip{position:absolute;left:-999px;top:8px;background:var(--ink);color:#fff;padding:10px 16px;border-radius:10px;z-index:100}
+.skip:focus{left:8px}
+:focus-visible{outline:3px solid var(--teal-400);outline-offset:3px;border-radius:6px}
+
+/* ---------- mockup ribbon ---------- */
+.ribbon{background:var(--ink);color:#d8eef1;font-size:.82rem;text-align:center;padding:6px 12px;position:relative;z-index:60}
+.ribbon b{color:#fff}
+body{padding-top:0}
+.navwrap{position:sticky;top:0;z-index:50;background:rgba(255,255,255,.86);backdrop-filter:saturate(1.4) blur(14px);-webkit-backdrop-filter:saturate(1.4) blur(14px);border-bottom:1px solid var(--line)}
+.nav{display:flex;align-items:center;gap:18px;height:var(--nav-h)}
+.brand{display:flex;align-items:center;gap:12px;text-decoration:none;color:var(--ink);font-weight:800;font-size:1.05rem;line-height:1.1;margin-right:auto}
+.brand img{width:44px;height:44px}
+.brand small{display:block;font-weight:600;color:var(--muted);font-size:.72rem;letter-spacing:.02em;margin-top:2px}
+.links{display:flex;gap:4px;list-style:none;margin:0;padding:0}
+.links a{display:block;padding:9px 14px;border-radius:999px;color:var(--text);text-decoration:none;font-weight:700;font-size:.95rem;transition:background .2s,color .2s}
+.links a:hover{background:var(--teal-50);color:var(--teal)}
+.links a[aria-current=page]{background:var(--teal-100);color:var(--teal)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;cursor:pointer;font:800 1rem/1 "Nunito",sans-serif;padding:15px 24px;border-radius:999px;text-decoration:none;transition:transform .15s,box-shadow .2s,background .2s}
+.btn:active{transform:translateY(1px)}
+.btn-primary{background:var(--teal);color:#fff;box-shadow:0 8px 20px -8px rgba(11,107,117,.6)}
+.btn-primary:hover{background:#09565e}
+.btn-ghost{background:#fff;color:var(--teal);border:2px solid var(--teal-100)}
+.btn-ghost:hover{border-color:var(--teal-400)}
+.btn-sm{padding:11px 18px;font-size:.92rem}
+.burger{display:none;width:44px;height:44px;border:0;background:var(--teal-50);border-radius:12px;cursor:pointer;padding:0;position:relative}
+.burger span,.burger span::before,.burger span::after{content:"";position:absolute;left:12px;right:12px;height:2.5px;background:var(--teal);border-radius:2px;transition:transform .25s,opacity .2s}
+.burger span{top:21px}.burger span::before{left:0;right:0;top:-7px}.burger span::after{left:0;right:0;top:7px}
+.burger[aria-expanded=true] span{background:transparent}
+.burger[aria-expanded=true] span::before{transform:translateY(7px) rotate(45deg)}
+.burger[aria-expanded=true] span::after{transform:translateY(-7px) rotate(-45deg)}
+@media(max-width:960px){
+  .burger{display:block}
+  .nav .btn-primary{display:none}
+  .links{position:absolute;top:var(--nav-h);left:0;right:0;flex-direction:column;background:#fff;padding:10px 18px 20px;border-bottom:1px solid var(--line);box-shadow:0 20px 30px -20px rgba(18,48,58,.3);display:none}
+  .links.open{display:flex}
+  .links a{padding:14px 16px;font-size:1.05rem}
+  .links .mob-cta{display:block}
+}
+.mob-cta{display:none}
+
+/* ---------- views ---------- */
+.view{display:none}
+.view.active{display:block;animation:in .45s ease both}
+@keyframes in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+section{padding:72px 0}
+.eyebrow{display:inline-block;font-weight:800;font-size:.8rem;letter-spacing:.12em;text-transform:uppercase;color:var(--teal);background:var(--teal-100);padding:6px 12px;border-radius:999px;margin-bottom:16px}
+.lead{font-size:1.2rem;color:var(--text);max-width:60ch}
+.sec-head{max-width:680px;margin-bottom:40px}
+.sec-head.center{margin-inline:auto;text-align:center}
+.tint{background:linear-gradient(180deg,var(--teal-50),#f5fbfb)}
+.butter{background:var(--butter-50)}
+
+/* ---------- hero ---------- */
+.hero{position:relative;overflow:hidden;padding:64px 0 80px;background:
+  radial-gradient(60% 80% at 100% 0%,var(--butter) 0,transparent 60%),
+  radial-gradient(50% 70% at 0% 100%,var(--teal-100) 0,transparent 60%),var(--white)}
+.hero .grid{display:grid;grid-template-columns:1.05fr .95fr;gap:56px;align-items:center}
+.hero h1 em{font-style:normal;color:var(--teal);background:linear-gradient(transparent 62%,var(--pink-100) 62%)}
+.hero .cta{display:flex;flex-wrap:wrap;gap:12px;margin:28px 0 8px}
+.hero-photo{position:relative}
+.hero-photo .frame{border-radius:36px 36px 120px 36px;overflow:hidden;box-shadow:var(--shadow);aspect-ratio:5/4.4;background:var(--teal-100)}
+.hero-photo .frame img{width:100%;height:100%;object-fit:cover}
+.badge{position:absolute;left:-26px;bottom:-26px;width:132px;height:132px;background:#fff;border-radius:50%;box-shadow:var(--shadow);display:grid;place-items:center}
+.badge img{width:112px;height:112px}
+.blob{position:absolute;border-radius:50%;z-index:-1}
+.chip-float{position:absolute;right:-10px;top:24px;background:#fff;border-radius:16px;padding:12px 16px;box-shadow:var(--shadow);font-weight:800;color:var(--ink);font-size:.92rem;display:flex;align-items:center;gap:10px;animation:bob 5s ease-in-out infinite}
+.chip-float i{width:34px;height:34px;border-radius:10px;background:var(--green-100);display:grid;place-items:center;font-style:normal}
+@keyframes bob{50%{transform:translateY(-8px)}}
+@media(max-width:900px){.hero .grid{grid-template-columns:1fr;gap:44px}.hero{padding-top:40px}.badge{left:auto;right:10px;bottom:-30px;width:104px;height:104px}.badge img{width:88px;height:88px}.chip-float{right:8px;top:12px}}
+
+/* ---------- facts ---------- */
+.facts{margin-top:-34px;position:relative;z-index:2}
+.facts ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.facts li{background:#fff;border-radius:var(--r);box-shadow:var(--shadow);padding:22px 22px 20px;border:1px solid var(--line)}
+.facts strong{display:block;font-size:2.3rem;line-height:1;color:var(--teal);font-weight:900;font-variant-numeric:tabular-nums}
+.facts strong small{font-size:1rem;font-weight:800;color:var(--muted);margin-left:4px}
+.facts span{display:block;margin-top:8px;font-weight:700;color:var(--text);font-size:.95rem;line-height:1.35}
+@media(max-width:860px){.facts ul{grid-template-columns:repeat(2,1fr)}}
+
+/* ---------- cards ---------- */
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:28px;box-shadow:0 1px 2px rgba(18,48,58,.04);transition:transform .25s,box-shadow .25s}
+.card:hover{transform:translateY(-4px);box-shadow:var(--shadow)}
+.ico{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;font-size:1.5rem;margin-bottom:18px}
+.ico.t{background:var(--teal-100)}.ico.g{background:var(--green-100)}.ico.p{background:var(--pink-100)}.ico.b{background:var(--butter)}
+.card h3{margin-bottom:.4em}.card p{margin:0;color:var(--text)}
+@media(max-width:860px){.cards{grid-template-columns:1fr}}
+
+/* ---------- split ---------- */
+.split{display:grid;grid-template-columns:1fr 1fr;gap:56px;align-items:center}
+.split.top{align-items:start}
+@media(max-width:860px){.split{grid-template-columns:1fr;gap:32px}}
+.checks{list-style:none;padding:0;margin:20px 0 0;display:grid;gap:12px}
+.checks li{display:flex;gap:12px;align-items:flex-start;font-weight:600}
+.checks li::before{content:"";flex:none;width:24px;height:24px;border-radius:50%;margin-top:2px;background:var(--green-100) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233d7a26' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12.5l4 4 8-9'/%3E%3C/svg%3E") center/16px no-repeat}
+.photo{border-radius:28px;overflow:hidden;box-shadow:var(--shadow)}
+.photo img{width:100%;aspect-ratio:4/3;object-fit:cover}
+
+/* ---------- path steps ---------- */
+.steps{counter-reset:s;display:grid;grid-template-columns:repeat(4,1fr);gap:18px;list-style:none;padding:0;margin:0}
+.steps li{counter-increment:s;background:#fff;border-radius:var(--r);padding:26px 22px;border:1px solid var(--line);position:relative}
+.steps li::before{content:counter(s);display:grid;place-items:center;width:42px;height:42px;border-radius:50%;background:var(--teal);color:#fff;font-weight:900;margin-bottom:14px}
+.steps li:nth-child(2)::before{background:var(--green-700)}.steps li:nth-child(3)::before{background:var(--pink-700)}.steps li:nth-child(4)::before{background:var(--ink)}
+.steps b{display:block;color:var(--ink);margin-bottom:4px;font-size:1.05rem}
+@media(max-width:900px){.steps{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:520px){.steps{grid-template-columns:1fr}}
+
+/* ---------- terms ---------- */
+.terms{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.term{display:flex;align-items:center;gap:16px;background:#fff;border:1px solid var(--line);border-radius:16px;padding:14px 18px}
+.term .d{flex:none;width:62px;text-align:center;background:var(--teal-50);border-radius:12px;padding:7px 0;color:var(--teal);font-weight:900;line-height:1.05}
+.term .d small{display:block;font-size:.68rem;letter-spacing:.08em;text-transform:uppercase;font-weight:800;color:var(--teal-600)}
+.term .d span{font-size:1.2rem}
+.term b{color:var(--ink);display:block}.term em{font-style:normal;color:var(--muted);font-size:.9rem}
+.note{font-size:.88rem;color:var(--muted);background:var(--butter-50);border:1px dashed #e4dc9a;border-radius:12px;padding:10px 14px}
+
+/* ---------- page header ---------- */
+.phead{padding:58px 0 54px;background:radial-gradient(50% 120% at 100% 0%,var(--butter) 0,transparent 60%),radial-gradient(40% 100% at 0% 100%,var(--teal-100) 0,transparent 60%),#fff;border-bottom:1px solid var(--line)}
+.phead p{margin:0;font-size:1.15rem;max-width:60ch}
+
+/* ---------- team ---------- */
+.team{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.person{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:28px;text-align:center}
+.avatar{width:96px;height:96px;border-radius:50%;margin:0 auto 16px;display:grid;place-items:center;font-weight:900;font-size:1.9rem;color:#fff}
+.person h3{margin-bottom:2px}
+.person .role{font-weight:800;color:var(--teal);font-size:.9rem;margin-bottom:12px}
+.person ul{list-style:none;padding:0;margin:0 0 14px;color:var(--text);font-size:.95rem}
+.person ul li+li{margin-top:4px}
+@media(max-width:860px){.team{grid-template-columns:1fr}}
+
+/* ---------- price calculator ---------- */
+.price{background:linear-gradient(160deg,var(--teal) 0,#08505a 100%);color:#d9f1f4;border-radius:28px;padding:34px;box-shadow:0 30px 60px -30px rgba(11,107,117,.7);position:sticky;top:96px}
+.price h3{color:#fff}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:rgba(255,255,255,.12);border-radius:999px;padding:5px;margin:18px 0 22px}
+.seg button{border:0;background:transparent;color:#d9f1f4;font:800 .95rem "Nunito",sans-serif;padding:11px 8px;border-radius:999px;cursor:pointer;transition:background .2s,color .2s}
+.seg button[aria-pressed=true]{background:#fff;color:var(--teal)}
+.amount{font-size:3.2rem;font-weight:900;color:#fff;line-height:1;font-variant-numeric:tabular-nums}
+.amount small{font-size:1.05rem;font-weight:700;color:#bfe6ea;margin-left:6px}
+.price .sub{margin:8px 0 18px;color:#bfe6ea;font-weight:600;min-height:1.6em}
+.bar{display:flex;height:14px;border-radius:99px;overflow:hidden;background:rgba(255,255,255,.14);margin-bottom:12px}
+.bar i{display:block;transition:width .5s cubic-bezier(.2,.8,.2,1)}
+.bar .b1{background:var(--pink)}.bar .b2{background:var(--green)}
+.legend{display:flex;gap:18px;font-size:.88rem;font-weight:700;color:#bfe6ea;flex-wrap:wrap}
+.legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+.legend .l1::before{background:var(--pink)}.legend .l2::before{background:var(--green)}
+.price .btn{width:100%;margin-top:24px;background:#fff;color:var(--teal)}
+.price .btn:hover{background:var(--butter)}
+.price small.fine{display:block;margin-top:14px;color:#a7d6db;font-size:.85rem;line-height:1.45}
+@media(max-width:860px){.price{position:static}}
+
+/* ---------- accordion + hour bars ---------- */
+.acc{display:grid;gap:12px}
+.acc details{background:#fff;border:1px solid var(--line);border-radius:18px;overflow:hidden;transition:box-shadow .2s}
+.acc details[open]{box-shadow:var(--shadow);border-color:var(--teal-100)}
+.acc summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:16px;padding:20px 22px;font-weight:800;color:var(--ink);font-size:1.08rem}
+.acc summary::-webkit-details-marker{display:none}
+.acc summary .hrs{margin-left:auto;flex:none;background:var(--teal-100);color:var(--teal);border-radius:999px;padding:4px 12px;font-size:.88rem;font-weight:900}
+.acc summary::after{content:"";flex:none;width:12px;height:12px;border-right:3px solid var(--teal);border-bottom:3px solid var(--teal);transform:rotate(45deg) translateY(-3px);transition:transform .25s}
+.acc details[open] summary::after{transform:rotate(225deg) translateY(-3px)}
+.acc .body{padding:0 22px 22px;color:var(--text)}
+.hbar{height:10px;background:var(--teal-50);border-radius:99px;overflow:hidden;margin-top:6px}
+.hbar i{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,var(--teal-400),var(--green));transition:width .9s cubic-bezier(.2,.8,.2,1)}
+.hours{display:grid;gap:18px}
+.hours .row b{display:flex;justify-content:space-between;color:var(--ink);font-size:.98rem;gap:12px}
+.hours .row b span{color:var(--teal);white-space:nowrap}
+.tags{display:flex;flex-wrap:wrap;gap:10px}
+.tag{background:#fff;border:1px solid var(--line);border-radius:999px;padding:9px 16px;font-weight:700;color:var(--ink);font-size:.95rem}
+.tag.on{background:var(--teal);color:#fff;border-color:var(--teal)}
+
+/* ---------- eligibility checker ---------- */
+.checker{background:#fff;border:1px solid var(--line);border-radius:28px;padding:30px;box-shadow:var(--shadow)}
+.q{display:flex;gap:14px;align-items:flex-start;padding:16px;border-radius:16px;cursor:pointer;border:2px solid transparent;transition:background .2s,border-color .2s}
+.q:hover{background:var(--teal-50)}
+.q input{position:absolute;opacity:0;pointer-events:none}
+.q .box{flex:none;width:28px;height:28px;border-radius:9px;border:2.5px solid #b7ccd1;margin-top:1px;display:grid;place-items:center;transition:all .2s;background:#fff}
+.q input:checked+.box{background:var(--green-700);border-color:var(--green-700)}
+.q input:checked+.box::after{content:"";width:7px;height:13px;border:solid #fff;border-width:0 3px 3px 0;transform:rotate(45deg) translate(-1px,-1px)}
+.q input:focus-visible+.box{outline:3px solid var(--teal-400);outline-offset:3px}
+.q span.t{font-weight:700;color:var(--ink)}
+.meter{display:flex;align-items:center;gap:20px;margin:18px 0 6px;padding:20px;border-radius:20px;background:var(--butter-50)}
+.ring{--v:0;flex:none;width:84px;height:84px;border-radius:50%;background:conic-gradient(var(--green-700) calc(var(--v)*1%),#e6e9d2 0);display:grid;place-items:center;transition:background .4s}
+.ring b{width:64px;height:64px;border-radius:50%;background:var(--butter-50);display:grid;place-items:center;color:var(--ink);font-size:1.15rem}
+.meter p{margin:0}.meter strong{color:var(--ink);display:block;font-size:1.1rem}
+
+/* ---------- contact ---------- */
+.cgrid{display:grid;grid-template-columns:.9fr 1.1fr;gap:28px}
+@media(max-width:860px){.cgrid{grid-template-columns:1fr}}
+.ccard{display:flex;gap:16px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:20px 22px;text-decoration:none;color:var(--ink);transition:transform .2s,box-shadow .2s;margin-bottom:14px}
+.ccard:hover{transform:translateX(4px);box-shadow:var(--shadow)}
+.ccard .ico{margin:0;flex:none}
+.ccard small{display:block;color:var(--muted);font-weight:700;font-size:.8rem;text-transform:uppercase;letter-spacing:.08em}
+.ccard b{font-size:1.1rem;word-break:break-word}
+.form{background:#fff;border:1px solid var(--line);border-radius:28px;padding:30px;box-shadow:var(--shadow)}
+.field{margin-bottom:18px}
+.field label{display:block;font-weight:800;color:var(--ink);margin-bottom:6px;font-size:.95rem}
+.field input,.field select,.field textarea{width:100%;font:600 1rem "Nunito",sans-serif;color:var(--ink);background:var(--bg);border:2px solid var(--line);border-radius:14px;padding:13px 16px;transition:border-color .2s,box-shadow .2s}
+.field textarea{min-height:120px;resize:vertical}
+.field input:focus,.field select:focus,.field textarea:focus{outline:0;border-color:var(--teal-400);box-shadow:0 0 0 4px var(--teal-100);background:#fff}
+.field.bad input,.field.bad textarea{border-color:var(--pink-700)}
+.err{display:none;color:var(--pink-700);font-weight:700;font-size:.88rem;margin-top:5px}
+.field.bad .err{display:block}
+.ok{display:none;text-align:center;padding:28px 10px}
+.ok .big{width:76px;height:76px;border-radius:50%;background:var(--green-100);display:grid;place-items:center;margin:0 auto 16px;font-size:2rem}
+.form.sent form{display:none}.form.sent .ok{display:block}
+
+/* ---------- CTA band + links + footer ---------- */
+.band{background:linear-gradient(120deg,var(--pink-100),var(--butter) 55%,var(--green-100));border-radius:32px;padding:46px;display:flex;gap:28px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.band h2{margin:0 0 6px}.band p{margin:0;font-size:1.1rem}
+.quick{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.quick a,.quick .off{display:flex;gap:14px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px;text-decoration:none;color:var(--ink);font-weight:800;line-height:1.25;transition:transform .2s,box-shadow .2s}
+.quick a:hover{transform:translateY(-3px);box-shadow:var(--shadow)}
+.quick .off{opacity:.7;cursor:default}
+.quick .off small{display:block;font-weight:700;color:var(--muted);font-size:.78rem}
+.quick .ico{margin:0;width:44px;height:44px;border-radius:14px;font-size:1.2rem;flex:none}
+@media(max-width:900px){.quick{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:480px){.quick{grid-template-columns:1fr}}
+footer{background:var(--ink);color:#b9d2d8;padding:56px 0 100px;margin-top:40px}
+footer .fg{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:40px}
+footer h4{color:#fff;font-size:1rem;margin-bottom:14px}
+footer a{color:#d8eef1}
+footer ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+footer .brand{color:#fff;margin-bottom:12px}
+footer .copy{border-top:1px solid rgba(255,255,255,.12);margin-top:36px;padding-top:20px;font-size:.88rem}
+@media(max-width:760px){footer .fg{grid-template-columns:1fr}}
+
+/* mobile sticky action bar */
+.dock{display:none}
+@media(max-width:760px){
+  .dock{display:grid;grid-template-columns:1fr 1fr;gap:10px;position:fixed;left:12px;right:12px;bottom:12px;z-index:40;background:rgba(255,255,255,.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);padding:10px;border-radius:22px;box-shadow:0 12px 40px -8px rgba(18,48,58,.4);border:1px solid var(--line)}
+  .dock .btn{padding:14px 10px}
+  section{padding:56px 0}
+}
+
+/* reveal */
+.js .rv{opacity:0;transform:translateY(18px);transition:opacity .6s ease,transform .6s ease}
+.js .rv.in{opacity:1;transform:none}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}.js .rv{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Przejdź do treści</a>
+<div class="ribbon"><b>MAKIETA</b> · interaktywny podgląd nowego wyglądu — klikaj menu, kalkulator, program i sprawdzacz wymogów. Treści pochodzą z obecnej strony.</div>
+
+<div class="navwrap">
+  <div class="wrap nav">
+    <a class="brand" href="#start" data-go="start">
+      <img src="assets/img/logo-256.webp" alt="" width="44" height="44">
+      <span>Szkoła Terapii Zabawą<small>Ośrodek akredytowany PTTZ</small></span>
+    </a>
+    <button class="burger" aria-expanded="false" aria-controls="menu" aria-label="Menu"><span></span></button>
+    <ul class="links" id="menu">
+      <li><a href="#start" data-go="start">Start</a></li>
+      <li><a href="#o-nas" data-go="o-nas">O nas</a></li>
+      <li><a href="#szkolenie" data-go="szkolenie">Szkolenie</a></li>
+      <li><a href="#program" data-go="program">Program</a></li>
+      <li><a href="#wymogi" data-go="wymogi">Wymogi</a></li>
+      <li><a href="#kontakt" data-go="kontakt">Kontakt</a></li>
+      <li class="mob-cta"><a class="btn btn-primary" href="#szkolenie" data-go="szkolenie">Zapisz się</a></li>
+    </ul>
+    <a class="btn btn-primary btn-sm" href="#szkolenie" data-go="szkolenie">Zapisz się</a>
+  </div>
+</div>
+
+<main id="main">
+
+<!-- ================= START ================= -->
+<div class="view" id="v-start">
+  <header class="hero">
+    <div class="wrap grid">
+      <div>
+        <span class="eyebrow">Certyfikat Terapeuty Zabawą PTTZ</span>
+        <h1>Terapia zabawą — <em>profesjonalnie</em> i z sercem do dzieci</h1>
+        <p class="lead">Kompleksowe szkolenie, superwizje i wsparcie w certyfikacji dla psychoterapeutów pracujących z dziećmi, młodzieżą i rodzinami.</p>
+        <div class="cta">
+          <a class="btn btn-primary" href="#szkolenie" data-go="szkolenie">Zobacz szkolenie →</a>
+          <a class="btn btn-ghost" href="#wymogi" data-go="wymogi">Czy się kwalifikuję?</a>
+        </div>
+      </div>
+      <div class="hero-photo">
+        <div class="frame">
+          <picture>
+            <source type="image/webp" srcset="assets/img/sala-900.webp 900w, assets/img/sala-1600.webp 1600w" sizes="(max-width:900px) 92vw, 520px">
+            <img src="assets/img/sala-1600.jpg" alt="Sala terapeutyczna z domkiem dla lalek, sztalugą i stolikiem do zabawy" width="1600" height="1067" fetchpriority="high">
+          </picture>
+        </div>
+        <div class="chip-float"><i>🌱</i>Standardy IC-PTA</div>
+        <div class="badge"><img src="assets/img/pttz-badge.webp" alt="Akredytowany Ośrodek Szkolący PTTZ" width="112" height="112"></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="facts"><div class="wrap">
+    <ul>
+      <li><strong data-count="150">150<small>godz.</small></strong><span>warsztatów i wykładów</span></li>
+      <li><strong data-count="35">35<small>godz.</small></strong><span>superwizji klinicznej</span></li>
+      <li><strong data-count="1">1<small>/ mies.</small></strong><span>zjazd weekendowy</span></li>
+      <li><strong>2 miasta</strong><span>Wrocław i Świdnica</span></li>
+    </ul>
+  </div></div>
+
+  <section>
+    <div class="wrap">
+      <div class="sec-head center rv"><span class="eyebrow">Dlaczego warto</span><h2>Terapia zabawą to osobna, rozwojowo dopasowana forma psychoterapii</h2></div>
+      <div class="cards">
+        <article class="card rv"><div class="ico t">🧸</div><h3>Własny model i nauka</h3><p>Odrębny model teoretyczny z solidną bazą naukową — dopasowany do rozwoju dziecka.</p></article>
+        <article class="card rv"><div class="ico g">🌍</div><h3>Międzynarodowe standardy</h3><p>Zajęcia prowadzone zgodnie ze standardami PTTZ i IC-PTA, także przez kadrę z zagranicy.</p></article>
+        <article class="card rv"><div class="ico p">🎓</div><h3>Prosta droga do certyfikatu</h3><p>Profesjonalne przygotowanie do procesu certyfikacji terapeuty zabawą PTTZ.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section class="tint">
+    <div class="wrap split">
+      <div class="photo rv"><picture><source type="image/webp" srcset="assets/img/sala-900.webp"><img src="assets/img/sala-1600.jpg" alt="Wnętrze sali do pracy z dziećmi" loading="lazy" width="900" height="600"></picture></div>
+      <div class="rv">
+        <span class="eyebrow">Zakres szkolenia</span>
+        <h2>Uczysz się przez praktykę — od pierwszego zjazdu</h2>
+        <ul class="checks">
+          <li>Terapia zorientowana na dziecko (CCPT)</li>
+          <li>Gestalt, Jungowska i Adlerowska terapia zabawą</li>
+          <li>Terapia relacji rodzic–dziecko (filial therapy, CPRT)</li>
+          <li>Terapia w piaskownicy i analiza twórczości dzieci</li>
+        </ul>
+        <p style="margin-top:24px"><a class="btn btn-ghost" href="#program" data-go="program">Pełny program</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="sec-head rv"><span class="eyebrow">Ścieżka</span><h2>Cztery kroki do certyfikatu</h2></div>
+      <ol class="steps rv">
+        <li><b>Kwalifikacja</b>Sprawdź zasady przyjęcia i złóż wniosek rekrutacyjny.</li>
+        <li><b>Szkolenie</b>Zjazdy weekendowe w akredytowanym ośrodku PTTZ.</li>
+        <li><b>Dokumentacja</b>Zbieraj potwierdzenia godzin pracy klinicznej i superwizji.</li>
+        <li><b>Wniosek</b>Złóż wniosek certyfikacyjny w PTTZ — pomagamy z formalnościami.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="butter">
+    <div class="wrap">
+      <div class="band rv">
+        <div><h2>Masz pytania o szkolenie?</h2><p>Napisz lub zadzwoń — pomożemy dobrać ścieżkę.</p></div>
+        <a class="btn btn-primary" href="#kontakt" data-go="kontakt">Skontaktuj się</a>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- ================= O NAS ================= -->
+<div class="view" id="v-o-nas">
+  <div class="phead"><div class="wrap"><span class="eyebrow">O nas</span><h1>Rozwijamy terapię zabawą w Polsce</h1><p>Z myślą o dzieciach, młodzieży i rodzinach.</p></div></div>
+  <section>
+    <div class="wrap split top">
+      <div class="rv">
+        <h2>Nasza misja</h2>
+        <p class="lead">Zapewniamy dzieciom, młodzieży i rodzinom dostęp do profesjonalnej, wysokiej jakości pomocy psychoterapeutycznej poprzez rozwój terapii zabawą w Polsce.</p>
+      </div>
+      <div class="rv">
+        <p>Dążymy do tego, aby terapeuci dziecięcy byli kształceni zgodnie z najwyższymi międzynarodowymi standardami — z solidną bazą naukową, bogatym doświadczeniem praktycznym i etycznym podejściem do pracy z dziećmi i ich rodzinami.</p>
+        <p>Wierzymy, że każde dziecko zasługuje na bezpieczną przestrzeń, w której zabawa staje się drogą do zdrowienia, rozwoju i budowania relacji.</p>
+      </div>
+    </div>
+  </section>
+  <section class="tint">
+    <div class="wrap">
+      <div class="sec-head rv"><span class="eyebrow">Zespół</span><h2>Osoby prowadzące szkolenia i superwizje</h2></div>
+      <div class="team">
+        <article class="person rv"><div class="avatar" style="background:var(--teal)">JB</div><h3>Joanna Babińska</h3><div class="role">LPC, CPCS, RPT-S</div>
+          <ul><li>Certyfikowana superwizorka psychoterapii i terapii zabawą</li><li>Pracuje z dziećmi, młodzieżą, dorosłymi i rodzinami</li><li>Dom na Drzewie</li></ul>
+          <a class="btn btn-ghost btn-sm" href="tel:+48696193375">696 193 375</a></article>
+        <article class="person rv"><div class="avatar" style="background:var(--green-700)">MT</div><h3>Magdalena Turowicz</h3><div class="role">Terapeutka</div>
+          <ul><li>Specjalizacja: terapia zabawą, praca z rodziną</li><li>Warsztaty i szkolenia praktyczne</li></ul></article>
+        <article class="person rv"><div class="avatar" style="background:var(--pink-700)">MK</div><h3>Mateusz Kolaszkiewicz</h3><div class="role">Psychoterapeuta</div>
+          <ul><li>Doświadczenie kliniczne w pracy z dziećmi i młodzieżą</li><li>Wsparcie rodzin i opiekunów</li></ul></article>
+      </div>
+      <p class="note" style="margin-top:20px">Makieta: zdjęcia zespołu na obecnej stronie nie działają (404), więc użyto inicjałów. Po dodaniu zdjęć zastąpią awatary.</p>
+    </div>
+  </section>
+</div>
+
+<!-- ================= SZKOLENIE ================= -->
+<div class="view" id="v-szkolenie">
+  <div class="phead"><div class="wrap"><span class="eyebrow">Szkolenie</span><h1>Szkolenie — Terapia Zabawą</h1><p>Program przygotowujący do Certyfikatu Terapeuty Zabawą PTTZ, zgodny z międzynarodowymi standardami IC-PTA.</p></div></div>
+  <section>
+    <div class="wrap split top">
+      <div>
+        <div class="cards" style="grid-template-columns:1fr 1fr;margin-bottom:34px">
+          <div class="card rv"><div class="ico t">📚</div><h3>150 godzin</h3><p>warsztatowo-wykładowych</p></div>
+          <div class="card rv"><div class="ico g">🗓️</div><h3>Raz w miesiącu</h3><p>zjazdy weekendowe</p></div>
+          <div class="card rv"><div class="ico p">🎲</div><h3>Praca z dzieckiem</h3><p>warsztaty bezpośredniej pracy</p></div>
+          <div class="card rv"><div class="ico b">🧭</div><h3>35 godzin</h3><p>superwizji klinicznej</p></div>
+        </div>
+        <h2 class="rv">Dla kogo?</h2>
+        <ul class="checks rv"><li>Psychoterapeuci po ukończonym szkoleniu</li><li>Psychoterapeuci w trakcie szkolenia</li><li>Poziom zaawansowany</li></ul>
+        <h2 style="margin-top:44px" class="rv">Terminy I semestru</h2>
+        <ul class="terms rv">
+          <li class="term"><div class="d"><small>wrz</small><span>27–28</span></div><div><b>27–28.09.2025</b><em>sobota – niedziela</em></div></li>
+          <li class="term"><div class="d"><small>paź</small><span>18–19</span></div><div><b>18–19.10.2025</b><em>sobota – niedziela</em></div></li>
+          <li class="term"><div class="d"><small>lis</small><span>22–23</span></div><div><b>22–23.11.2025</b><em>sobota – niedziela</em></div></li>
+          <li class="term"><div class="d"><small>lis/gru</small><span>30–1</span></div><div><b>30.11–01.12.2025</b><em>niedziela – poniedziałek</em></div></li>
+        </ul>
+        <p class="note" style="margin-top:14px">Makieta: terminy przepisano z obecnej strony (edycja 2025/26) — przed publikacją do aktualizacji.</p>
+        <h2 style="margin-top:44px" class="rv">Miejsce</h2>
+        <p class="rv"><b>Wrocław i Świdnica.</b> Dokładne lokalizacje i sale szkoleniowe potwierdzamy po zapisie.</p>
+      </div>
+
+      <aside class="price" aria-labelledby="ph">
+        <h3 id="ph">Cennik</h3>
+        <div class="seg" role="group" aria-label="Sposób płatności">
+          <button type="button" data-mode="full" aria-pressed="true">Całość</button>
+          <button type="button" data-mode="rates" aria-pressed="false">W ratach</button>
+        </div>
+        <div class="amount" id="amount">15 000 zł</div>
+        <div class="sub" id="sub">Jednorazowo — zajęcia praktyczne oraz superwizja.</div>
+        <div class="bar" aria-hidden="true"><i class="b1" id="b1" style="width:0"></i><i class="b2" id="b2" style="width:100%"></i></div>
+        <div class="legend" id="legend"><span class="l2">Całość: 15 000 zł</span></div>
+        <a class="btn" href="#kontakt" data-go="kontakt">Zapisz się</a>
+        <small class="fine">Cena obejmuje zajęcia praktyczne oraz superwizję. Razem 15 000 zł (2 000 zł + 10 × 1 300 zł).</small>
+      </aside>
+    </div>
+  </section>
+  <section class="tint">
+    <div class="wrap"><div class="band rv" style="background:#fff;border:1px solid var(--line)">
+      <div><h2>Masz pytania?</h2><p>Napisz do nas — chętnie pomożemy dobrać ścieżkę szkolenia.</p></div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap"><a class="btn btn-ghost" href="#program" data-go="program">Program szkolenia</a><a class="btn btn-primary" href="#kontakt" data-go="kontakt">Kontakt</a></div>
+    </div></div>
+  </section>
+</div>
+
+<!-- ================= PROGRAM ================= -->
+<div class="view" id="v-program">
+  <div class="phead"><div class="wrap"><span class="eyebrow">Program</span><h1>Wiedza, praktyka kliniczna i superwizja</h1><p>Przygotowanie do Certyfikatu Terapeuty Zabawą PTTZ: całościowy trening, terapia własna, doświadczenie kliniczne oraz superwizja.</p></div></div>
+  <section>
+    <div class="wrap split top">
+      <div>
+        <h2 class="rv">Szczegółowy program zajęć</h2>
+        <p class="rv" style="color:var(--muted)">Kliknij blok, aby zobaczyć szczegóły.</p>
+        <div class="acc rv" id="acc">
+          <details open><summary>Teorie terapii zabawą<span class="hrs">65 godz.</span></summary><div class="body">Niedyrektywne i dyrektywne; terapia skoncentrowana na dziecku, relacja dziecko–rodzic.</div></details>
+          <details><summary>Praktyka warsztatowa<span class="hrs">50 godz.</span></summary><div class="body">Komunikacja, zabawa symboliczna, techniki plastyczne, piaskownica.</div></details>
+          <details><summary>Naukowe podstawy terapii zabawą<span class="hrs">30 godz.</span></summary><div class="body">Naukowe podstawy terapii zabawą, analiza przypadków.</div></details>
+          <details><summary>Historia terapii zabawą<span class="hrs">5 godz.</span></summary><div class="body">Historia terapii zabawą.</div></details>
+          <details><summary>Etyka pracy z dzieckiem<span class="hrs">5 godz.</span></summary><div class="body">W tym Kodeks PTTZ.</div></details>
+        </div>
+      </div>
+      <div>
+        <h2 class="rv">Proporcje zajęć</h2>
+        <div class="hours rv" id="hours">
+          <div class="row"><b>Teorie terapii zabawą <span>65 godz.</span></b><div class="hbar"><i data-w="100"></i></div></div>
+          <div class="row"><b>Praktyka warsztatowa <span>50 godz.</span></b><div class="hbar"><i data-w="77"></i></div></div>
+          <div class="row"><b>Naukowe podstawy <span>30 godz.</span></b><div class="hbar"><i data-w="46"></i></div></div>
+          <div class="row"><b>Historia <span>5 godz.</span></b><div class="hbar"><i data-w="8"></i></div></div>
+          <div class="row"><b>Etyka <span>5 godz.</span></b><div class="hbar"><i data-w="8"></i></div></div>
+        </div>
+        <h3 style="margin-top:38px" class="rv">Zakres szkolenia</h3>
+        <div class="tags rv">
+          <span class="tag">CCPT</span><span class="tag">Gestalt Play Therapy</span><span class="tag">Jungian Analytical</span><span class="tag">Adlerian Play Therapy</span><span class="tag">Filial therapy / CPRT</span><span class="tag">Sandtray</span><span class="tag">Trauma</span><span class="tag">ADHD</span><span class="tag">Spektrum autyzmu</span><span class="tag">Żałoba i strata</span>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section class="tint">
+    <div class="wrap split top">
+      <div class="rv">
+        <span class="eyebrow">Superwizja</span><h2>Doświadczenie superwizyjne</h2>
+        <p>Superwizję prowadzi Certyfikowany Superwizor Terapii Zabawą PTTZ (CTZ-S). Obejmuje konsultacje oraz obserwowane sesje.</p>
+        <ul class="checks"><li>Min. 5 sesji obserwowanych i 35 godzin superwizji</li><li>Praca z min. trojgiem dzieci w wieku 3–12 lat</li><li>Start po ukończeniu 50 godzin szkolenia warsztatowego</li></ul>
+      </div>
+      <div class="rv">
+        <span class="eyebrow">Ukończenie</span><h2>Warunki ukończenia</h2>
+        <ul class="checks"><li>100% obecności (z możliwością uzupełnienia nieobecności losowych)</li><li>Egzamin końcowy: praca pisemna i część praktyczna przed komisją</li><li>Uregulowanie wszystkich opłat</li></ul>
+      </div>
+    </div>
+  </section>
+  <section>
+    <div class="wrap">
+      <div class="sec-head rv"><span class="eyebrow">Absolwent</span><h2>Kompetencje po szkoleniu</h2></div>
+      <div class="cards">
+        <article class="card rv"><div class="ico t">💬</div><h3>Relacja i proces</h3><p>Budowanie relacji terapeutycznej i planowanie procesu; dokumentacja i ewaluacja terapii.</p></article>
+        <article class="card rv"><div class="ico g">🧩</div><h3>Techniki i diagnoza</h3><p>Rozpoznawanie trudności rozwojowych, podstawy diagnostyki, narzędzia terapii zabawą, praca z traumą.</p></article>
+        <article class="card rv"><div class="ico p">⚖️</div><h3>Etyka i rozwój</h3><p>Praca zgodnie z Kodeksem PTTZ oraz dbałość o własny dobrostan psychiczny.</p></article>
+      </div>
+      <p class="note" style="margin-top:20px">Uwaga redakcyjna: bloki programu sumują się do 155 godz., a oferta podaje 150 godz. — do wyjaśnienia przed publikacją.</p>
+    </div>
+  </section>
+</div>
+
+<!-- ================= WYMOGI ================= -->
+<div class="view" id="v-wymogi">
+  <div class="phead"><div class="wrap"><span class="eyebrow">Wymogi certyfikacyjne</span><h1>Czy kwalifikujesz się do szkolenia?</h1><p>Zaznacz, co już spełniasz — zobaczysz, ile brakuje do przyjęcia.</p></div></div>
+  <section>
+    <div class="wrap split top">
+      <div class="checker rv">
+        <h3>Zasady przyjęcia</h3>
+        <label class="q"><input type="checkbox" class="elig"><span class="box"></span><span class="t">Mam tytuł magistra: psychologii, medycyny (lub kierunku medycznego) bądź nauk humanistycznych.</span></label>
+        <label class="q"><input type="checkbox" class="elig"><span class="box"></span><span class="t">Ukończyłem/am co najmniej II rok szkolenia w szkole lub ośrodku psychoterapii.</span></label>
+        <label class="q"><input type="checkbox" class="elig"><span class="box"></span><span class="t">Odbywam terapię własną zgodną z wymogami instytucji szkolącej.</span></label>
+        <label class="q"><input type="checkbox" class="elig"><span class="box"></span><span class="t">Złożyłem/am wniosek rekrutacyjny z wymaganymi dokumentami.</span></label>
+        <label class="q"><input type="checkbox" class="elig"><span class="box"></span><span class="t">Odbyłem/am rozmowę wstępną.</span></label>
+        <div class="meter" aria-live="polite"><div class="ring" id="ring"><b id="ringv">0/5</b></div><p><strong id="elig-t">Zacznij zaznaczać</strong><span id="elig-d">Wymagane jest spełnienie wszystkich pięciu punktów.</span></p></div>
+        <a class="btn btn-primary" id="elig-cta" href="#kontakt" data-go="kontakt" style="margin-top:10px">Zapytaj o szczegóły</a>
+      </div>
+      <div>
+        <h2 class="rv">Kryteria uzyskania certyfikatu PTTZ</h2>
+        <ul class="checks rv">
+          <li>Ukończone całościowe szkolenie z psychoterapii (świadectwo)</li>
+          <li>Ukończone szkolenie z terapii zabawą w akredytowanym ośrodku PTTZ</li>
+          <li>Udokumentowane 2000 godzin pracy z pacjentem/klientem</li>
+          <li>Udokumentowane 350 godzin psychoterapii dzieci pod superwizją CTZ-S</li>
+          <li>Członkostwo w Polskim Towarzystwie Terapii Zabawą</li>
+        </ul>
+        <h3 style="margin-top:36px" class="rv">Wskazówki</h3>
+        <ul class="checks rv"><li>Dbaj o spójne i czytelne potwierdzenia godzin (praca, superwizja).</li><li>Zachowuj potwierdzenia udziału w szkoleniach i warsztatach.</li><li>W razie wątpliwości napisz do nas — pomożemy skompletować dokumentację.</li></ul>
+      </div>
+    </div>
+  </section>
+  <section class="tint">
+    <div class="wrap">
+      <div class="sec-head rv"><span class="eyebrow">Dokumenty</span><h2>Dokumenty do pobrania</h2><p>Wzory wniosków i listy wymaganych załączników.</p></div>
+      <div class="quick rv" style="grid-template-columns:repeat(3,1fr)">
+        <div class="off"><div class="ico p">📄</div><div>Wniosek rekrutacyjny (PDF)<small>wkrótce</small></div></div>
+        <div class="off"><div class="ico p">📄</div><div>Lista wymaganych załączników (PDF)<small>wkrótce</small></div></div>
+        <div class="off"><div class="ico g">📊</div><div>Zestawienie godzin (XLSX)<small>wkrótce</small></div></div>
+      </div>
+      <p class="note" style="margin-top:20px">Makieta: pliki z obecnej strony zwracają 404 — po dodaniu przycisk zmieni się w link do pobrania.</p>
+    </div>
+  </section>
+</div>
+
+<!-- ================= KONTAKT ================= -->
+<div class="view" id="v-kontakt">
+  <div class="phead"><div class="wrap"><span class="eyebrow">Kontakt</span><h1>Porozmawiajmy</h1><p>Odpowiemy na pytania o szkolenie, rekrutację i certyfikację.</p></div></div>
+  <section>
+    <div class="wrap cgrid">
+      <div class="rv">
+        <a class="ccard" href="tel:+48696193375"><div class="ico t">📞</div><div><small>Telefon</small><b>+48 696 193 375</b></div></a>
+        <a class="ccard" href="mailto:info@szkolaterapiizabawa.pl"><div class="ico g">✉️</div><div><small>E-mail</small><b>info@szkolaterapiizabawa.pl</b></div></a>
+        <a class="ccard" href="mailto:joanna.m.babinska@gmail.com"><div class="ico p">👩‍🏫</div><div><small>Kierownik szkolenia — Joanna Babińska</small><b>joanna.m.babinska@gmail.com</b></div></a>
+        <div class="ccard" style="cursor:default"><div class="ico b">📍</div><div><small>Miejsce szkoleń</small><b>Wrocław i Świdnica</b></div></div>
+        <p class="note">Makieta: adres „ul. Przykładowa 123, Warszawa” z obecnej strony to wypełniacz — pominięto go.</p>
+      </div>
+      <div class="form rv" id="form">
+        <form novalidate>
+          <h3>Napisz do nas</h3>
+          <div class="field"><label for="f-name">Imię i nazwisko</label><input id="f-name" name="name" autocomplete="name" required><div class="err">Podaj imię i nazwisko.</div></div>
+          <div class="field"><label for="f-mail">E-mail</label><input id="f-mail" name="mail" type="email" autocomplete="email" required><div class="err">Podaj poprawny adres e-mail.</div></div>
+          <div class="field"><label for="f-topic">Temat</label><select id="f-topic"><option>Zapis na szkolenie</option><option>Pytanie o program</option><option>Certyfikacja PTTZ</option><option>Inne</option></select></div>
+          <div class="field"><label for="f-msg">Wiadomość</label><textarea id="f-msg" required></textarea><div class="err">Napisz kilka słów.</div></div>
+          <button class="btn btn-primary" type="submit" style="width:100%">Wyślij wiadomość</button>
+        </form>
+        <div class="ok" role="status"><div class="big">💌</div><h3>Dziękujemy!</h3><p>To makieta — wiadomość nie została wysłana. W wersji docelowej formularz trafi na adres szkoły.</p><button class="btn btn-ghost btn-sm" id="again" type="button">Wypełnij ponownie</button></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+</main>
+
+<!-- shared: quick links -->
+<section style="padding-top:20px">
+  <div class="wrap">
+    <div class="quick">
+      <a href="https://pttz.org.pl/" target="_blank" rel="noopener"><div class="ico t">🏛️</div>Polskie Towarzystwo Terapii Zabawą</a>
+      <div class="off"><div class="ico g">📖</div><div>Biblioteka Wiedzy<small>wkrótce</small></div></div>
+      <div class="off"><div class="ico p">⭐</div><div>Opinie o szkoleniu<small>wkrótce</small></div></div>
+      <div class="off"><div class="ico b">📝</div><div>Wniosek rekrutacyjny (PDF)<small>wkrótce</small></div></div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="fg">
+      <div><a class="brand" href="#start" data-go="start"><img src="assets/img/logo-256.webp" alt="" width="44" height="44"><span>Szkoła Terapii Zabawą</span></a><p>Profesjonalne szkolenia z terapii zabawą, superwizje i wsparcie w certyfikacji PTTZ.</p></div>
+      <div><h4>Strony</h4><ul><li><a href="#o-nas" data-go="o-nas">O nas</a></li><li><a href="#szkolenie" data-go="szkolenie">Szkolenie</a></li><li><a href="#program" data-go="program">Program</a></li><li><a href="#wymogi" data-go="wymogi">Wymogi certyfikacyjne</a></li></ul></div>
+      <div><h4>Kontakt</h4><ul><li><a href="tel:+48696193375">+48 696 193 375</a></li><li><a href="mailto:info@szkolaterapiizabawa.pl">info@szkolaterapiizabawa.pl</a></li><li>Wrocław i Świdnica</li></ul></div>
+    </div>
+    <div class="copy">© <span id="yr">2026</span> Szkoła Terapii Zabawą</div>
+  </div>
+</footer>
+
+<div class="dock"><a class="btn btn-ghost btn-sm" href="tel:+48696193375">📞 Zadzwoń</a><a class="btn btn-primary btn-sm" href="#szkolenie" data-go="szkolenie">Zapisz się</a></div>
+
+<script>
+document.documentElement.classList.add('js');
+const views=['start','o-nas','szkolenie','program','wymogi','kontakt'];
+const burger=document.querySelector('.burger'),menu=document.getElementById('menu');
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}}),{threshold:.12});
+
+function show(name,scroll=true){
+  if(!views.includes(name))name='start';
+  document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id==='v-'+name));
+  document.querySelectorAll('.links a[data-go]').forEach(a=>a.getAttribute('data-go')===name?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
+  menu.classList.remove('open');burger.setAttribute('aria-expanded','false');
+  const v=document.getElementById('v-'+name);
+  v.querySelectorAll('.rv:not(.in)').forEach(el=>io.observe(el));
+  v.querySelectorAll('.hbar i').forEach(i=>{i.style.width='0';requestAnimationFrame(()=>setTimeout(()=>i.style.width=i.dataset.w+'%',120))});
+  if(name==='start')countUp();
+  document.title=({start:'Szkoła Terapii Zabawą – makieta','o-nas':'O nas','szkolenie':'Szkolenie','program':'Program','wymogi':'Wymogi certyfikacyjne','kontakt':'Kontakt'}[name])+(name==='start'?'':' · Szkoła Terapii Zabawą');
+  if(scroll)window.scrollTo({top:0,behavior:'auto'});
+}
+document.addEventListener('click',e=>{
+  const a=e.target.closest('[data-go]');if(!a)return;
+  e.preventDefault();const n=a.dataset.go;
+  history.pushState(null,'','#'+n);show(n);
+});
+addEventListener('popstate',()=>show(location.hash.slice(1),false));
+burger.addEventListener('click',()=>{const o=menu.classList.toggle('open');burger.setAttribute('aria-expanded',o)});
+
+/* count up */
+function countUp(){
+  document.querySelectorAll('[data-count]').forEach(el=>{
+    const end=+el.dataset.count,small=el.querySelector('small');if(!small||end<10)return;
+    const t0=performance.now();(function f(t){const p=Math.min((t-t0)/900,1),v=Math.round(end*(1-Math.pow(1-p,3)));
+      el.firstChild.nodeValue=v;if(p<1)requestAnimationFrame(f)})(t0);
+  });
+}
+
+/* price calculator */
+(function(){
+  const fmt=n=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,' ')+' zł';
+  const amount=document.getElementById('amount'),sub=document.getElementById('sub'),legend=document.getElementById('legend'),b1=document.getElementById('b1'),b2=document.getElementById('b2');
+  document.querySelectorAll('.seg button').forEach(btn=>btn.addEventListener('click',()=>{
+    document.querySelectorAll('.seg button').forEach(b=>b.setAttribute('aria-pressed',b===btn));
+    if(btn.dataset.mode==='full'){
+      amount.innerHTML=fmt(15000);sub.textContent='Jednorazowo — zajęcia praktyczne oraz superwizja.';
+      b1.style.width='0%';b2.style.width='100%';legend.innerHTML='<span class="l2">Całość: '+fmt(15000)+'</span>';
+    }else{
+      amount.innerHTML=fmt(1300)+'<small>/ mies. × 10</small>';sub.textContent='Opłata wstępna '+fmt(2000)+', potem 10 rat po '+fmt(1300)+'.';
+      b1.style.width=(2000/15000*100)+'%';b2.style.width=(13000/15000*100)+'%';
+      legend.innerHTML='<span class="l1">Wstępna: '+fmt(2000)+'</span><span class="l2">10 rat: '+fmt(13000)+'</span>';
+    }
+  }));
+})();
+
+/* eligibility */
+(function(){
+  const boxes=[...document.querySelectorAll('.elig')],ring=document.getElementById('ring'),rv=document.getElementById('ringv'),t=document.getElementById('elig-t'),d=document.getElementById('elig-d'),cta=document.getElementById('elig-cta');
+  const msg=[['Zacznij zaznaczać','Wymagane jest spełnienie wszystkich pięciu punktów.'],['Dobry początek','Sprawdź pozostałe punkty — w razie wątpliwości napisz do nas.'],['Już prawie','Brakuje kilku punktów, ale droga jest jasna.'],['Coraz bliżej','Zostały ostatnie kroki formalne.'],['Prawie gotowe','Jeden punkt dzieli Cię od spełnienia zasad przyjęcia.'],['Spełniasz zasady przyjęcia 🎉','Napisz do nas, aby ustalić dalsze kroki.']];
+  const upd=()=>{const n=boxes.filter(b=>b.checked).length;ring.style.setProperty('--v',n/5*100);rv.textContent=n+'/5';t.textContent=msg[n][0];d.textContent=msg[n][1];cta.textContent=n===5?'Zapisz się na szkolenie':'Zapytaj o szczegóły'};
+  boxes.forEach(b=>b.addEventListener('change',upd));
+})();
+
+/* form */
+(function(){
+  const box=document.getElementById('form'),f=box.querySelector('form');
+  f.addEventListener('submit',e=>{
+    e.preventDefault();let ok=true;
+    [['f-name',v=>v.trim().length>1],['f-mail',v=>/^\S+@\S+\.\S+$/.test(v)],['f-msg',v=>v.trim().length>3]].forEach(([id,test])=>{
+      const el=document.getElementById(id),good=test(el.value);el.closest('.field').classList.toggle('bad',!good);if(!good)ok=false});
+    if(ok)box.classList.add('sent');
+  });
+  f.addEventListener('input',e=>e.target.closest('.field')?.classList.remove('bad'));
+  document.getElementById('again').addEventListener('click',()=>{box.classList.remove('sent');f.reset()});
+})();
+
+document.getElementById('yr').textContent=new Date().getFullYear();
+show(location.hash.slice(1),false);
+</script>
+</body>
+</html>
